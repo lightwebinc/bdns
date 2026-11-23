@@ -1,0 +1,10 @@
+bdns
+Copyright 2026 Lightweb Inc. (https://lightweb.net)
+
+=========================================================================
+
+bdns publishes DNS zones as signed records on a BSV overlay and renders
+them for ordinary DNS servers, so that any operator taking a zone can
+answer for it.
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
