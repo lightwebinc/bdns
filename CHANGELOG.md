@@ -11,6 +11,16 @@ until 1.0, a minor release may change the configuration.
   host keeps the proven token without the transaction of its anchor. The
   reader (`show`, `log`, `prove`, `render`) now reads that transaction
   from its own chain view, held to the anchor's txid.
+- One state that failed a check of C2 to C6, written by a tool that
+  skipped the publisher's checks, stopped its chain for good: hosts refused
+  it, and so refused every later state as `orphan`. A host now admits such
+  a state and keeps it, marked not renderable (`renderable` false and a
+  `check` label in the `state` and `proof` answers, no proof), and the next
+  state follows it. A state that fails C1 is still refused (spec section
+  12.2, rules 15 and 16). `log` and `follow` mark the state and go on;
+  `show` and `prove` on such a latest state print the check and exit 5;
+  `render` keeps the zone as last rendered (`check`) and renders the next
+  good state.
 
 ## 0.1.0 - 2026-11-26
 

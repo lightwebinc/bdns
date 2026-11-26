@@ -427,8 +427,14 @@ func (r *Renderer) believe(ctx context.Context, rd *chainread.Reader) *view {
 	leaves, err := rd.Leaves(ctx, v.tip)
 	if err != nil {
 		var ve *chainread.VerifyError
+		var ce *chainread.CheckError
 		v.reason = ReasonUnreachable
-		if errors.As(err, &ve) {
+		switch {
+		case errors.As(err, &ce):
+			// The state is the chain's and is not rendered: the zone stays
+			// as last rendered until a state that passes (spec section 12.2).
+			v.reason = ReasonCheck
+		case errors.As(err, &ve):
 			v.reason = ReasonVerify
 		}
 		v.err = fmt.Errorf("%s: %w", rd.Host, err)
@@ -517,6 +523,11 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 	out := &verdict{origin: ov}
 	if ov.reason != "" {
 		out.reason, out.err = ov.reason, fmt.Errorf("the origin: %w", ov.err)
+		// A state that fails a check is the chain's: the record set it
+		// names is asked for, so the next state renders at once.
+		if ov.reason == ReasonCheck && ov.tip.St.Origin != nil && bytes.Equal(ov.tip.St.Origin.Genesis, z.cfg.key) {
+			out.base = hex.EncodeToString(ov.tip.St.Origin.Base[:])
+		}
 		return out
 	}
 	o := ov.tip.St.Origin

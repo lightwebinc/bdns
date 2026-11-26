@@ -3,6 +3,7 @@ package zonerec
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 )
 
@@ -203,18 +204,58 @@ func check(object []byte, own bool, maxCount, maxSize int, data, root [32]byte, 
 	if own {
 		for i, l := range leaves {
 			if len(l.Scope) != 0 {
-				return nil, fmt.Errorf("%w: own leaf %d", ErrScope, i)
+				return leaves, &CheckFailure{Number: "C2", Err: fmt.Errorf("%w: own leaf %d", ErrScope, i)}
 			}
 		}
 	}
 	if err := CheckLeaves(leaves); err != nil {
-		return nil, err
+		return leaves, &CheckFailure{Number: checkNumber(err), Err: err}
 	}
 	return leaves, nil
 }
 
+// CheckFailure is a refusal by one of checks C2 to C6 (spec section 8): the
+// leaves object is the state's (C1 holds), and what it holds may not be
+// rendered. A host admits such a state and keeps it for the chain's
+// continuity (spec section 12.2).
+type CheckFailure struct {
+	// Number is the check, "C2" to "C6".
+	Number string
+	Err    error
+}
+
+func (e *CheckFailure) Error() string { return e.Err.Error() }
+func (e *CheckFailure) Unwrap() error { return e.Err }
+
+// Label is the check's label (Reason).
+func (e *CheckFailure) Label() string { return Reason(e.Err) }
+
+// Failed reports whether err is a refusal by one of checks C2 to C6, and
+// which.
+func Failed(err error) (*CheckFailure, bool) {
+	var f *CheckFailure
+	if errors.As(err, &f) {
+		return f, true
+	}
+	return nil, false
+}
+
+// checkNumber is the check of CheckLeaves's refusal.
+func checkNumber(err error) string {
+	switch {
+	case errors.Is(err, ErrRendererType):
+		return "C3"
+	case errors.Is(err, ErrCNAME):
+		return "C4"
+	case errors.Is(err, ErrCut):
+		return "C5"
+	}
+	return "C6"
+}
+
 // Check applies checks C1 and C3 to C6 of spec section 8 to the state and
-// its leaves object, and returns the leaves or the first refusal.
+// its leaves object, and returns the leaves or the first refusal. A refusal
+// by C2 to C6 is a CheckFailure, returned with the leaves.
 func (s *RecordSet) Check(object []byte) ([]*Leaf, error) {
 	return check(object, false, MaxSetCount, MaxSetSize, s.Data, s.Root, s.Size, s.Count)
 }

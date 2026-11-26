@@ -23,7 +23,7 @@ with its own command.
 ## The line
 
 This format is a stable interface. Members are written in this order, and
-none is left out. A later version may add members after `changed`; a
+none is left out but `check`. A later version may add members after `changed`; a
 reader ignores a member it does not know.
 
 ```json
@@ -39,6 +39,7 @@ reader ignores a member it does not know.
 | `added` | array of leaves | leaves this state has that the state before it had none of that name, type and scope |
 | `removed` | array of leaves | leaves the state before it had that this state has not, as they were |
 | `changed` | array of leaves | leaves of a name, type and scope both states have whose TTL or records differ, as this state has them |
+| `check` | string | only when the state fails one of checks C2 to C6 (spec section 8): the check's label, such as `cname`. The state is in the chain and is not rendered |
 
 The three arrays are in the order of the leaves' keys (spec section 4).
 At seq 0 the state before is empty: every leaf is in `added`.
@@ -90,7 +91,10 @@ Before the first line, the whole chain is read from seq 0 and every token
 is held to the chain's rules, as `bdns show` does ([command.md](command.md),
 section 4); `-from` chooses what is printed, not what is verified. Each
 state printed has its leaves object read and held to the state (checks C1
-to C6). A state with a critical extension this version does not know ends
+to C6). A state that fails one of C2 to C6 is printed with `check`, and
+the stream goes on: its changes are in the chain, and the next state's are
+against them. A reader that serves a copy keeps serving the state before
+it until a line with no `check`. A state with a critical extension this version does not know ends
 the stream with an error: its leaves cannot be read.
 
 ## Exit

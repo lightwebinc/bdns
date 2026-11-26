@@ -44,10 +44,17 @@ func readErr(err error) error {
 	return err
 }
 
-// leavesOf is a state's leaves, read and held to the state.
-func leavesOf(ctx context.Context, r *reader, s *chainread.Seen) ([]*zonerec.Leaf, error) {
-	l, err := r.Leaves(ctx, s)
-	return l, readErr(err)
+// opened is a state's leaves, read and held to the state, also when they
+// fail one of checks C2 to C6: then with the check.
+func opened(ctx context.Context, r *reader, s *chainread.Seen) ([]*zonerec.Leaf, *chainread.CheckError, error) {
+	l, check, err := r.Opened(ctx, s)
+	return l, check, readErr(err)
+}
+
+// checkFailed is the error of a read whose state fails one of checks C2
+// to C6: exit 5, as the command's own checks.
+func checkFailed(check *chainread.CheckError, what string) error {
+	return failf(exitCheck, "%v: %s", check, what)
 }
 
 // extend reads the chain's states from seq on (chainread.Reader.Extend).
@@ -132,6 +139,9 @@ type event struct {
 	Txid  string `json:"txid"`
 	Mined bool   `json:"mined"`
 	change
+	// Check is the label of the check of C2 to C6 the state fails: the
+	// chain goes on through it, and it is not rendered.
+	Check string `json:"check,omitempty"`
 }
 
 // eventAt is the event of the state at seq i.
@@ -140,17 +150,23 @@ func eventAt(ctx context.Context, r *reader, i int) (*event, error) {
 	if _, critical := s.St.UnknownCritical(func(uint64) bool { return false }); critical {
 		return nil, failf(exitFailed, "the state at seq %d has a critical extension this version does not know: it cannot be read", i)
 	}
-	cur, err := leavesOf(ctx, r, s)
+	// A state that fails a check is in the chain: its leaves are what the
+	// next state's change is against.
+	cur, check, err := opened(ctx, r, s)
 	if err != nil {
 		return nil, err
 	}
 	var prev []*zonerec.Leaf
 	if i > 0 {
-		if prev, err = leavesOf(ctx, r, r.Chain[i-1]); err != nil {
+		if prev, _, err = opened(ctx, r, r.Chain[i-1]); err != nil {
 			return nil, err
 		}
 	}
-	return &event{Zone: hex.EncodeToString(r.Zone[:]), Seq: s.St.Seq(), Txid: s.Tx.TxID().String(), Mined: s.Mined, change: diff(prev, cur)}, nil
+	ev := &event{Zone: hex.EncodeToString(r.Zone[:]), Seq: s.St.Seq(), Txid: s.Tx.TxID().String(), Mined: s.Mined, change: diff(prev, cur)}
+	if check != nil {
+		ev.Check = check.Label
+	}
+	return ev, nil
 }
 
 // source is what a read command needs of a home: the hosts and the
@@ -299,6 +315,7 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		Base     string     `json:"base,omitempty"`
 		Serial   uint32     `json:"serial,omitempty"`
 		Critical *uint64    `json:"critical,omitempty"`
+		Check    string     `json:"check,omitempty"`
 		Leaves   []leafView `json:"leaves"`
 	}{Zone: hex.EncodeToString(r.Zone[:]), Chain: string(st.Chain), Topic: zonerec.Topic(r.Zone), Host: r.Host, Seq: st.Seq(),
 		Token: s.Outpoint().String(), Mined: s.Mined, Height: s.Height, Lapse: st.Lapse(), Genesis: hex.EncodeToString(st.Genesis()),
@@ -310,19 +327,33 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 	} else {
 		view.Base, view.Serial = hex.EncodeToString(st.Origin.Base[:]), st.Origin.Serial
 	}
+	var check *chainread.CheckError
 	if kind, critical := st.UnknownCritical(func(uint64) bool { return false }); critical {
 		view.Critical = &kind
 	} else {
-		leaves, err := leavesOf(ctx, r, s)
-		if err != nil {
+		var leaves []*zonerec.Leaf
+		if leaves, check, err = opened(ctx, r, s); err != nil {
 			return err
 		}
 		view.Leaves = viewLeaves(leaves)
+		if check != nil {
+			view.Check = check.Label
+		}
+	}
+	// A latest state that fails a check is printed, and exits 5.
+	failed := func() error {
+		if check == nil {
+			return nil
+		}
+		return checkFailed(check, "it is the chain's latest state and is not rendered")
 	}
 	if *asJSON {
 		enc := json.NewEncoder(c.out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(view)
+		if err := enc.Encode(view); err != nil {
+			return err
+		}
+		return failed()
 	}
 	c.printf("%-8s %s", "zone", view.Zone)
 	c.printf("%-8s %s", "chain", view.Chain)
@@ -352,7 +383,7 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 			c.printf("%s", line)
 		}
 	}
-	return nil
+	return failed()
 }
 
 const logSynopsis = `log [-zone ID | -origin ID] [-host URL] [-from SEQ] [-json]
@@ -406,7 +437,11 @@ func (c *cli) cmdLog(ctx context.Context, args []string) error {
 		if s.Mined {
 			mined = fmt.Sprintf("mined at %d", s.Height)
 		}
-		c.printf("seq %d  %s  %s  owner %s  +%d -%d ~%d", ev.Seq, ev.Txid, mined, owner, len(ev.Added), len(ev.Removed), len(ev.Changed))
+		line := fmt.Sprintf("seq %d  %s  %s  owner %s  +%d -%d ~%d", ev.Seq, ev.Txid, mined, owner, len(ev.Added), len(ev.Removed), len(ev.Changed))
+		if ev.Check != "" {
+			line += fmt.Sprintf("  fails check %s (%s): not rendered", chainread.CheckNumber(ev.Check), ev.Check)
+		}
+		c.printf("%s", line)
 		for _, g := range []struct {
 			mark   string
 			leaves []leafView
@@ -602,7 +637,20 @@ func (c *cli) cmdProve(ctx context.Context, args []string) error {
 	}
 	tip := r.Chain[len(r.Chain)-1]
 	if !ans.Renderable || ans.Proof == "" {
-		return fmt.Errorf("%s gives no proof against seq %d: the state has a critical extension it does not know", r.Host, tip.St.Seq())
+		// Why is read here, not taken from the host's answer.
+		for _, s := range r.Chain {
+			if _, critical := s.St.UnknownCritical(func(uint64) bool { return false }); critical {
+				return fmt.Errorf("%s gives no proof against seq %d: the state at seq %d has a critical extension this version does not know", r.Host, tip.St.Seq(), s.St.Seq())
+			}
+		}
+		_, check, err := opened(ctx, r, tip)
+		if err != nil {
+			return err
+		}
+		if check != nil {
+			return checkFailed(check, fmt.Sprintf("it is the chain's latest state, and %s gives no proof against it", r.Host))
+		}
+		return verifyf("%s gives no proof against seq %d, whose leaves pass every check here", r.Host, tip.St.Seq())
 	}
 	raw, err := base64.StdEncoding.DecodeString(ans.Proof)
 	if err != nil {

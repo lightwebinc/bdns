@@ -150,6 +150,9 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 	for _, k := range Kinds {
 		m.Preset("bdns_lookups_total", map[string]string{"kind": k})
 	}
+	for _, k := range []string{"scope", "renderer-type", "cname", "cut", "no-name"} {
+		m.Preset("bdns_unrenderable_total", map[string]string{"check": k})
+	}
 	headersLine := c.HeadersURL
 	if hdrs == nil {
 		hdrs = headers.New(c.HeadersURL)

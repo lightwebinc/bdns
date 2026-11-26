@@ -35,6 +35,21 @@ func verifyf(format string, args ...any) error {
 	return &VerifyError{err: fmt.Errorf(format, args...)}
 }
 
+// CheckError is a state whose leaves object is its own (check C1 holds)
+// and fails one of checks C2 to C6: the chain goes on through it, and it
+// is not rendered (spec section 12.2).
+type CheckError struct {
+	Seq uint64
+	// Number is the check, "C2" to "C6"; Label its label.
+	Number, Label string
+	err           error
+}
+
+func (e *CheckError) Error() string {
+	return fmt.Sprintf("the state at seq %d fails check %s (%s): %v", e.Seq, e.Number, e.Label, e.err)
+}
+func (e *CheckError) Unwrap() error { return e.err }
+
 // CheckNumber is the check of spec section 8 a label is refused by.
 func CheckNumber(label string) string {
 	switch label {
@@ -297,7 +312,14 @@ type Reader struct {
 	// Chain is the states read and verified, from seq 0.
 	Chain []*Seen
 	// objects are the leaves read, by state data.
-	objects map[[32]byte][]*zonerec.Leaf
+	objects map[[32]byte]read
+}
+
+// read is a leaves object read and held to its state: its leaves, and
+// the check of C2 to C6 they fail, if one.
+type read struct {
+	leaves []*zonerec.Leaf
+	check  *CheckError
 }
 
 // Extend reads the states from seq on and verifies each after the one
@@ -365,55 +387,75 @@ func (r *Reader) Extend(ctx context.Context, from uint64) (int, error) {
 }
 
 // Leaves reads a state's leaves object and holds it to the state: its
-// pieces in order, each of this object, then checks C1 to C6.
+// pieces in order, each of this object, then checks C1 to C6. A state that
+// fails one of C2 to C6 is a *CheckError; one that fails C1 a VerifyError.
 func (r *Reader) Leaves(ctx context.Context, s *Seen) ([]*zonerec.Leaf, error) {
-	if l, ok := r.objects[s.St.Data()]; ok {
-		return l, nil
+	l, check, err := r.Opened(ctx, s)
+	switch {
+	case err != nil:
+		return nil, err
+	case check != nil:
+		return nil, check
+	}
+	return l, nil
+}
+
+// Opened is Leaves that also gives the leaves of a state that fails one of
+// checks C2 to C6, with the *CheckError: what the chain holds at that
+// state, which is not rendered. A state's object that is not its own (C1)
+// is an error.
+func (r *Reader) Opened(ctx context.Context, s *Seen) ([]*zonerec.Leaf, *CheckError, error) {
+	key := s.St.Data()
+	if o, ok := r.objects[key]; ok {
+		return o.leaves, o.check, nil
 	}
 	seq := s.St.Seq()
 	outs, err := Outputs(ctx, r.Host, module.Query{Kind: module.KindLeaves, Zone: hex.EncodeToString(r.Zone[:]), Seq: &seq})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	what := fmt.Sprintf("the leaves of seq %d", seq)
 	var object []byte
 	for i, o := range outs {
 		tx, err := transaction.NewTransactionFromBEEF(o.Beef)
 		if err != nil || int(o.OutputIndex) >= len(tx.Outputs) || tx.Outputs[o.OutputIndex].LockingScript == nil {
-			return nil, verifyf("%s: piece %d does not parse", what, i)
+			return nil, nil, verifyf("%s: piece %d does not parse", what, i)
 		}
 		rec, ok := pushdrop.FirstPush(*tx.Outputs[o.OutputIndex].LockingScript)
 		if !ok {
-			return nil, verifyf("%s: piece %d is not a record", what, i)
+			return nil, nil, verifyf("%s: piece %d is not a record", what, i)
 		}
 		p, err := zonerec.DecodePiece(rec)
 		if err != nil {
-			return nil, verifyf("%s: piece %d (%s): %v", what, i, zonerec.Reason(err), err)
+			return nil, nil, verifyf("%s: piece %d (%s): %v", what, i, zonerec.Reason(err), err)
 		}
 		if p.Zone != r.Zone || p.Data != s.St.Data() || p.Size != s.St.Size() || p.Index != uint64(i) { //nolint:gosec // a slice index
-			return nil, verifyf("%s: piece %d is not that piece of the state's object", what, i)
+			return nil, nil, verifyf("%s: piece %d is not that piece of the state's object", what, i)
 		}
 		object = append(object, p.Bytes...)
 	}
 	l, err := s.St.Check(object)
-	if err != nil {
+	var check *CheckError
+	if f, ok := zonerec.Failed(err); ok {
+		check = &CheckError{Seq: seq, Number: f.Number, Label: f.Label(), err: f.Err}
+	} else if err != nil {
 		label := zonerec.Reason(err)
-		return nil, verifyf("%s do not hold to the state, check %s (%s): %v", what, CheckNumber(label), label, err)
+		return nil, nil, verifyf("%s do not hold to the state, check C1 (%s): %v", what, label, err)
 	}
 	if r.objects == nil {
-		r.objects = map[[32]byte][]*zonerec.Leaf{}
+		r.objects = map[[32]byte]read{}
 	}
-	r.objects[s.St.Data()] = l
-	return l, nil
+	r.objects[key] = read{leaves: l, check: check}
+	return l, check, nil
 }
 
 // Forget drops the leaves read for every object but those named: a reader
 // that runs for long keeps only what it still answers from.
 func (r *Reader) Forget(keep ...[32]byte) {
-	kept := map[[32]byte][]*zonerec.Leaf{}
+	kept := map[[32]byte]read{}
 	for _, k := range keep {
-		if l, ok := r.objects[k]; ok {
-			kept[k] = l
+		if o, ok := r.objects[k]; ok {
+			kept[k] = o
 		}
 	}
 	r.objects = kept

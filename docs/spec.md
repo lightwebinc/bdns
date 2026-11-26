@@ -297,6 +297,12 @@ These are not the codec's. They are a pure function of a state and its
 leaves object. They run in number order, each over all the leaves in key
 order, and the first refusal is the result.
 
+| Who | Fails C1 | Fails one of C2 to C6 |
+| --- | --- | --- |
+| a tool that publishes | signs nothing | signs nothing |
+| a host (section 12.2) | refuses the state | admits and keeps it, marked not renderable |
+| a renderer or a reader | does not verify | does not render it; the chain goes on through it |
+
 | # | Label | Refused |
 | --- | --- | --- |
 | C1 | `mismatch`, or the decoder's own | a leaves object that is not `size` bytes or does not hash to `data` (`mismatch`); then one that does not decode as section 5's leaves object within the state's bounds (the decoder's label); then one that does not hold `count` leaves under `root` (`mismatch`) |
@@ -499,10 +505,25 @@ refused (`beef`).
     mined or this one is unmined.
 14. `no-leaves`: the host does not hold every piece of the object of this
     state's `data` and `size`.
-15. The checks C1 to C6 (section 8) over the state and the pieces joined in
-    order, with their labels. For a state with a critical extension of a
-    kind the host does not know, only the first part of C1 (the object is
-    `size` bytes and hashes to `data`, label `mismatch`).
+15. Check C1 (section 8) over the state and the pieces joined in order,
+    with its labels: `mismatch`, or the decoder's own. A state that fails
+    C1 is refused: the host does not hold the object the state commits to,
+    so it has nothing it could keep for the state. For a state with a
+    critical extension of a kind the host does not know, only the first
+    part of C1 (the object is `size` bytes and hashes to `data`, label
+    `mismatch`), and rule 16 is not applied (section 12.4).
+16. Checks C2 to C6 (section 8), with their labels, over the leaves C1
+    read. A state that fails one is **admitted**, not refused, and is
+    marked **not renderable** with the label of the check it fails
+    (`scope`, `renderer-type`, `cname`, `cut` or `no-name`). The token is
+    on chain whatever a host decides, so a host that refused it would
+    refuse every later state of the chain as `orphan`, on every host,
+    for good. Kept, the state holds the chain together: the next state
+    follows it by the rules above and is checked on its own. The mark is
+    of that state alone, unlike a critical extension (section 12.4), which
+    stops the chain at and after it. A host answers a marked state with
+    `renderable` false and `check` naming the label, and gives no proof
+    against it (section 13).
 
 A token's other inputs pay its fee and are not read, but for an unmined
 token's BEEF carrying what they spend.
@@ -584,10 +605,12 @@ A state with a critical extension of a kind the host does not know is
 admitted and kept, so the chain stays whole on every host whatever version
 it runs, and is marked: lookups say it cannot be rendered and give no proof
 against it (section 13). The extension may change what leaves mean, so the
-host holds only the object's bytes to the state (rule 15).
+host holds only the object's bytes to the state (rule 15), and applies no
+check of C2 to C6 (rule 16).
 
 The extension stops the chain, not the state. Every state after it is
-admitted by the rules above, with the checks, and is marked the same way,
+admitted by the rules above, with the checks of rules 15 and 16, and is
+marked the same way,
 also when it carries no such extension: a host and a renderer render
 nothing at or after that state until they run a version that knows the
 kind. They do not skip the state and carry on.
@@ -660,9 +683,14 @@ hexadecimal and not all zero, or a `scope` with no `type`, is an error.
 | `mined` | whether the host knows the token mined (section 12.3) |
 | `height` | its block, when the host knows it |
 | `lapse` | the state's `lapse` |
-| `renderable` | false when the state, or a state before it in the chain, has a critical extension of a kind the host does not know (section 12.4) |
+| `renderable` | false when the state, or a state before it in the chain, has a critical extension of a kind the host does not know (section 12.4), or when the state itself fails one of checks C2 to C6 (rule 16 of section 12.2) |
 | `critical` | the kind of the first such extension in the chain, when there is one |
+| `check` | the label of the check of C2 to C6 the state fails, when it fails one and no critical extension stops the chain at or before it. A state that fails a check marks only itself: the next state's answer has no `check` unless it fails one too |
 | `held` | the highest `seq` the host keeps: above `seq` while an unmined state past its `lapse` is not answered |
+
+A `log` answer is the tokens alone and carries no mark: a reader that
+needs to know whether a state is renderable reads its leaves and applies
+the checks itself.
 
 **The proof answer** is the state answer's members and, when `renderable`
 is true and only then, `count` and `root` (hexadecimal) of that state and

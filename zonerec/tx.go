@@ -266,7 +266,8 @@ func (s *State) UnknownCritical(known func(kind uint64) bool) (uint64, bool) {
 	return s.Set.UnknownCritical(known)
 }
 
-// Check applies checks C1 to C6 to the state and its leaves object.
+// Check applies checks C1 to C6 to the state and its leaves object. A
+// refusal by C2 to C6 is a CheckFailure, returned with the leaves.
 func (s *State) Check(object []byte) ([]*Leaf, error) {
 	if s.Origin != nil {
 		return s.Origin.Check(object)

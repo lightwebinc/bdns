@@ -3,6 +3,7 @@ package module
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -665,11 +666,6 @@ func rawToken(t *testing.T, key zonetest.Party, kind zonerec.Chain, rec []byte) 
 // stored.
 func TestRefusals(t *testing.T) {
 	type sub = zonetest.Submission
-	cbor := func(l *zonerec.Leaf) []*zonerec.Leaf {
-		ls := append(zonetest.Leaves(2), l)
-		zonerec.SortLeaves(ls)
-		return ls
-	}
 	cases := []struct {
 		label  string
 		origin bool
@@ -791,15 +787,12 @@ func TestRefusals(t *testing.T) {
 			tx, beef := n.r.Token(st, tx0, 0, n.r.Owner, true)
 			return sub{Tx: tx, BEEF: beef}
 		}},
-		{"cname", false, func(n *node, tx0 *transaction.Transaction) sub { // check C4: a CNAME at the apex
-			st, o := n.r.State(1, n.r.Owner, cbor(&zonerec.Leaf{Type: zonerec.TypeCNAME, TTL: 60, Data: []zonerec.Data{{zonerec.Rel("www")}}}), lapse)
-			n.pieces(st, o, n.r.Owner)
-			tx, beef := n.r.Token(st, tx0, 0, n.r.Owner, true)
-			return sub{Tx: tx, BEEF: beef}
-		}},
-		{"renderer-type", true, func(n *node, tx0 *transaction.Transaction) sub { // check C3: a SOA leaf
-			st, o := n.r.State(1, n.r.Owner, cbor(&zonerec.Leaf{Type: zonerec.TypeSOA, TTL: 60, Data: []zonerec.Data{{zonerec.Raw([]byte{1})}}}), lapse)
-			n.pieces(st, o, n.r.Owner)
+		{"cbor", true, func(n *node, tx0 *transaction.Transaction) sub { // check C1: an object of the state's data that does not decode
+			junk := []byte{0xff, 0xff}
+			st, _ := n.r.State(1, n.r.Owner, zonetest.Leaves(2), lapse, func(_ *zonerec.RecordSet, o *zonerec.Origin) {
+				o.Data, o.Size = sha256.Sum256(junk), uint64(len(junk))
+			})
+			n.pieces(st, junk, n.r.Owner)
 			tx, beef := n.r.Token(st, tx0, 0, n.r.Owner, true)
 			return sub{Tx: tx, BEEF: beef}
 		}},
@@ -1064,13 +1057,72 @@ func TestUnknownCritical(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	n.wantLog(0, 0, tx0, tx1, tx2)
-	// The same leaves without the extension are refused by check C3. Their
-	// object is the one seq 1 came with, so no piece is sent again.
+	// The same leaves without the extension fail check C3, and are admitted.
+	// Their object is the one seq 1 came with, so no piece is sent again.
+	// The chain is still stopped: the answer names the extension.
 	st3, _ := r.State(3, r.Owner, leaves, lapse)
 	tx3, beef3 := r.Token(st3, tx2, 0, r.Owner, true)
-	n.refused("renderer-type", tx3, beef3)
+	n.must(tx3, beef3)
+	if s := n.wantState(3, tx3, true); s.Renderable || s.Critical == nil || *s.Critical != 9 {
+		t.Fatalf("%+v", s)
+	}
 	again := newNode(t, r, n.st, true)
-	again.wantLog(0, 0, tx0, tx1, tx2)
+	again.wantLog(0, 0, tx0, tx1, tx2, tx3)
+}
+
+// A state that passes C1 and fails one of C2 to C6, written by a tool that
+// skipped the publisher's checks, is admitted and kept: it alone is not
+// renderable, and the next state follows it and is (spec section 12.2).
+func TestUnrenderable(t *testing.T) {
+	apexCNAME := []*zonerec.Leaf{{Type: zonerec.TypeCNAME, TTL: 60, Data: []zonerec.Data{{zonerec.Rel("www")}}}}
+	soa := append(zonetest.Leaves(2), &zonerec.Leaf{Type: zonerec.TypeSOA, TTL: 60, Data: []zonerec.Data{{zonerec.Raw([]byte{1})}}})
+	zonerec.SortLeaves(soa)
+	for _, kind := range zonerec.Chains {
+		for _, c := range []struct {
+			label  string
+			leaves []*zonerec.Leaf
+		}{{"cname", apexCNAME}, {"renderer-type", soa}} {
+			r := zonetest.NewRig(t, kind)
+			n := newNode(t, r, nil, true)
+			tx0 := n.genesis()
+			st1, o1 := r.State(1, r.Owner, c.leaves, lapse)
+			tx1 := n.publish(st1, o1, tx0, 0, r.Owner, true)
+			if n.h.counter["bdns_unrenderable_total/"+c.label] != 1 {
+				t.Fatalf("%s %s: not counted", kind, c.label)
+			}
+			unrenderable := func(n *node, seq uint64, tx *transaction.Transaction) {
+				t.Helper()
+				s := n.wantState(seq, tx, true)
+				if s.Renderable || s.Check != c.label || s.Critical != nil {
+					t.Fatalf("%s %s: state %+v", kind, c.label, s)
+				}
+				p := n.ask(Query{Kind: KindProof, Name: &[]string{"www"}, Type: zonerec.TypeA}).Result.(ProofAnswer)
+				if p.Renderable || p.Check != c.label || p.Proof != "" || p.Root != "" || p.Count != nil || p.Seq != seq {
+					t.Fatalf("%s %s: proof %+v", kind, c.label, p)
+				}
+			}
+			unrenderable(n, 1, tx1)
+			if !bytes.Equal(n.object(nil), o1) {
+				t.Fatal("the leaves object is not kept")
+			}
+			// A restored host learns the verdict from the leaves it holds.
+			unrenderable(newNode(t, r, n.st, true), 1, tx1)
+
+			// The next state follows it, and is renderable.
+			st2, o2 := r.State(2, r.Owner, zonetest.Leaves(3), lapse)
+			tx2 := n.publish(st2, o2, tx1, 0, r.Owner, true)
+			if s := n.wantState(2, tx2, true); !s.Renderable || s.Check != "" {
+				t.Fatalf("%s %s: %+v", kind, c.label, s)
+			}
+			n.proof(Query{Name: &[]string{"www"}, Type: zonerec.TypeA}, st2)
+			n.wantLog(0, 0, tx0, tx1, tx2)
+			again := newNode(t, r, n.st, true)
+			again.wantLog(0, 0, tx0, tx1, tx2)
+			if s := again.wantState(2, tx2, true); !s.Renderable {
+				t.Fatalf("%s %s: restored %+v", kind, c.label, s)
+			}
+		}
+	}
 }
 
 // Every proof question, against a record set and an origin: presence,
