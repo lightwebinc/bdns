@@ -29,7 +29,9 @@ const (
 	OKSigning    = 14 // reserved for the zone's signing keys; empty
 	OKExtensions = 15 // extensions, as a record set's
 	OKLapse      = 16 // Unix seconds after which an unmined state is not believed
-	OKLast       = OKLapse
+	OKGuard      = 17 // optional: the second key from this state on, as a record set's
+	OKGuardSig   = 18 // optional: the previous state's guard's field signature
+	OKLast       = OKGuardSig
 )
 
 // Origin is one state of an origin: a zone apex that answers with a record
@@ -54,6 +56,9 @@ type Origin struct {
 	Signing    [][]byte
 	Extensions []Extension
 	Lapse      uint64
+	// Guard and GuardSig are keys 17 and 18, nil when absent.
+	Guard    []byte
+	GuardSig []byte
 	// Extra holds keys above OKLast, verbatim.
 	Extra cbor.Map
 }
@@ -63,7 +68,7 @@ func (o *Origin) fields() cbor.Map {
 	for i, k := range o.Signing {
 		signing[i] = append([]byte{}, k...)
 	}
-	return cbor.Map{
+	m := cbor.Map{
 		{Key: uint64(OKMagic), Val: MagicOrigin},
 		{Key: uint64(OKID), Val: b32(o.ID)},
 		{Key: uint64(OKSeq), Val: o.Seq},
@@ -82,6 +87,7 @@ func (o *Origin) fields() cbor.Map {
 		{Key: uint64(OKExtensions), Val: extensionValues(o.Extensions)},
 		{Key: uint64(OKLapse), Val: o.Lapse},
 	}
+	return appendGuard(m, OKGuard, OKGuardSig, o.Guard, o.GuardSig)
 }
 
 // Encode writes the record canonically, refusing what DecodeOrigin refuses.
@@ -163,6 +169,9 @@ func DecodeOrigin(raw []byte) (*Origin, error) {
 	if o.Lapse, err = f.Uint(OKLapse, 1, MaxSafe); err != nil {
 		return nil, err
 	}
+	if o.Guard, o.GuardSig, err = readGuard(f, OKGuard, OKGuardSig); err != nil {
+		return nil, err
+	}
 	if o.Seq == 0 && !bytes.Equal(o.Owner, o.Genesis) {
 		return nil, fieldErr(ErrGenesis, OKOwner)
 	}
@@ -202,7 +211,7 @@ func (o *Origin) Precedes(next *Origin) bool {
 //
 // Both inputs are in key order with no key twice. An own leaf with a scope
 // is refused (ErrScope), and so is a result that does not hold to checks C3
-// to C6 read as one zone (CheckAnswer). The origin's domain is not known
+// to C7 read as one zone (CheckAnswer). The origin's domain is not known
 // here: a name that would pass 255 bytes under it is the renderer's to
 // leave out and report.
 func Answer(recordSet, own []*Leaf, originID [32]byte) ([]*Leaf, error) {

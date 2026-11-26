@@ -1071,7 +1071,7 @@ func TestUnknownCritical(t *testing.T) {
 	again.wantLog(0, 0, tx0, tx1, tx2, tx3)
 }
 
-// A state that passes C1 and fails one of C2 to C6, written by a tool that
+// A state that passes C1 and fails one of C2 to C7, written by a tool that
 // skipped the publisher's checks, is admitted and kept: it alone is not
 // renderable, and the next state follows it and is (spec section 12.2).
 func TestUnrenderable(t *testing.T) {

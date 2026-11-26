@@ -45,7 +45,7 @@ func readErr(err error) error {
 }
 
 // opened is a state's leaves, read and held to the state, also when they
-// fail one of checks C2 to C6: then with the check.
+// fail one of checks C2 to C7: then with the check.
 func opened(ctx context.Context, r *reader, s *chainread.Seen) ([]*zonerec.Leaf, *chainread.CheckError, error) {
 	l, check, err := r.Opened(ctx, s)
 	return l, check, readErr(err)
@@ -139,7 +139,7 @@ type event struct {
 	Txid  string `json:"txid"`
 	Mined bool   `json:"mined"`
 	change
-	// Check is the label of the check of C2 to C6 the state fails: the
+	// Check is the label of the check of C2 to C7 the state fails: the
 	// chain goes on through it, and it is not rendered.
 	Check string `json:"check,omitempty"`
 }
@@ -283,7 +283,7 @@ const showSynopsis = `show [-zone ID | -origin ID] [-host URL] [-json]
 The chain's latest state and its records, as an overlay host answers
 them, verified here: every token from seq 0 (identifier, continuity, lock,
 signature, proof against the headers), then the leaves object against the
-state (checks C1 to C6).`
+state (checks C1 to C7).`
 
 func (c *cli) cmdShow(ctx context.Context, args []string) error {
 	fs := c.readFlagSet("show", showSynopsis)

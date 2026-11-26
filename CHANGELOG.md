@@ -5,7 +5,32 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Added
+
+- Spec and `zonerec` for version 2's records (spec sections 4.1, 5.1, 9,
+  10, 11, 12.7). Member and host records ride carriers on the zone's
+  topic, like leaves pieces. Their expiry is bounded: a member or finding
+  at most 1 hour ahead, a challenge text 10 minutes, a host record 1 day.
+  A **member rule** leaf (type 65534) grants keys or opens a name to
+  adverts, checked by the new C7 (`member-rule`). An optional **guard**
+  key (record set keys 13 and 14, origin keys 17 and 18) protects
+  `_bweb`, CAA, member rules and the apex NS: `zonerec.CheckGuard`, label
+  `guard`. New attached kinds and bodies: finding `{1: host key}`, and
+  challenge (kind 8) `{1: texts}` for `_acme-challenge`. The host record
+  gains key 9, its ACME validation methods (RFC 8657). Golden vectors and
+  fuzz targets for each. Version 1 states have none of the new keys and
+  decode as before: the `record_set` and `origin` vectors are unchanged.
+- Hosts and tools apply C7 wherever they applied C2 to C6.
+
 ### Changed
+
+- The member body is `{1: host key}`. The rule moved to the member rule
+  leaf, which the zone's owner writes. The host record's key 9 is new.
+  No host admitted either record, so no record kept anywhere changes.
+- Outputs under the retired tags `62 64 04` and `62 64 05` are now
+  `zonerec.ClaimRetired`, still refused `unsupported`. Admission of
+  attached and host records on carriers is not built yet: hosts still
+  refuse them as `unsupported`.
 
 - A home writes its chains under a **publisher key** made from an HMAC its
   wallet computes, not under the identity: the identity appears in no

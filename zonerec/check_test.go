@@ -159,7 +159,7 @@ func TestCheckState(t *testing.T) {
 	if object, err = s.Commit(bad); err != nil {
 		t.Fatal(err)
 	}
-	// C2 to C6 are a CheckFailure, returned with the leaves: a host admits
+	// C2 to C7 are a CheckFailure, returned with the leaves: a host admits
 	// the state and does not render it.
 	if l, err := s.Check(object); Reason(err) != "renderer-type" || len(l) != len(bad) {
 		t.Errorf("C3 on a committed object: %v", err)

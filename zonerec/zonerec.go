@@ -8,8 +8,8 @@
 // | Record                | Magic      | Carried as                            |
 // | Record set state      | "bdr" 0x01 | a chain token under the set's owner   |
 // | Origin state          | "bdo" 0x01 | a chain token under the origin's owner |
-// | Attached record       | "bda" 0x01 | a PushDrop, signed by its writer      |
-// | Host record           | "bdh" 0x01 | a PushDrop, signed by the host        |
+// | Attached record       | "bda" 0x01 | a carrier, signed by its writer       |
+// | Host record           | "bdh" 0x01 | a carrier, signed by the host         |
 //
 // A leaf is not a record: it is a canonical CBOR array, one per name and
 // type, and a state commits to its leaves by an RFC 6962 root.
@@ -60,6 +60,7 @@ const (
 	MaxAccount      = 512
 	MaxCADomain     = 253
 	MaxSafe         = 1<<53 - 1
+	MaxGuardSig     = 72 // a guard's strict DER signature
 	scopeLen        = 32
 	wildcard        = "*"
 	leafItems       = 5
@@ -84,6 +85,9 @@ var (
 	ErrID        = errors.New("zonerec: the identifier is not the one its genesis key and outpoint give")
 	ErrExtension = errors.New("zonerec: an extension is malformed, or kinds are not distinct and ascending")
 	ErrMember    = errors.New("zonerec: not a member body")
+	ErrFinding   = errors.New("zonerec: not a finding body")
+	ErrChallenge = errors.New("zonerec: not a challenge body")
+	ErrMethods   = errors.New("zonerec: validation methods are malformed, not distinct and ascending, or have no certificate authority")
 	ErrAddress   = errors.New("zonerec: addresses are missing, not 4 or 16 bytes, IPv4-mapped, or not distinct and ascending")
 	ErrProtocol  = errors.New("zonerec: protocols are over the bound, or not distinct and ascending")
 	ErrCA        = errors.New("zonerec: not a certificate authority's domain")
@@ -94,14 +98,19 @@ var (
 )
 
 // The refusals of the checks of spec section 8: C1 ErrMismatch, C2 ErrScope,
-// then C3 to C6 in order.
+// then C3 to C7 in order.
 var (
 	ErrMismatch     = errors.New("zonerec: the leaves object does not match the state")
 	ErrRendererType = errors.New("zonerec: a leaf of a type the renderer writes, or of a type that is not data")
 	ErrCNAME        = errors.New("zonerec: a CNAME at the apex, beside another type, or of more than one record")
 	ErrCut          = errors.New("zonerec: a leaf at or below a delegation")
 	ErrNoName       = errors.New("zonerec: data of a type that names a host holds no name part")
+	ErrMemberRule   = errors.New("zonerec: a member rule leaf is malformed, at a wildcard, or beside fixed addresses")
 )
+
+// ErrGuard is the guard check's refusal (spec section 5.1): a state that
+// changes a protected name without the previous state's guard's signature.
+var ErrGuard = errors.New("zonerec: a protected name changed without the guard's signature")
 
 // reasons labels this package's refusals, in the order Reason tries them.
 var reasons = []struct {
@@ -111,10 +120,11 @@ var reasons = []struct {
 	{ErrLabel, "label"}, {ErrName, "name"}, {ErrPart, "part"}, {ErrData, "data"}, {ErrLeaf, "leaf"},
 	{ErrScope, "scope"}, {ErrOrder, "order"}, {ErrDuplicate, "duplicate"}, {ErrKey, "key"},
 	{ErrGenesis, "genesis"}, {ErrID, "id"}, {ErrExtension, "extension"}, {ErrMember, "member"},
+	{ErrFinding, "finding"}, {ErrChallenge, "challenge"}, {ErrMethods, "methods"},
 	{ErrAddress, "address"}, {ErrProtocol, "protocol"}, {ErrCA, "ca"}, {ErrAccount, "account"},
 	{ErrLocation, "location"}, {ErrProof, "proof"}, {ErrPresent, "present"},
 	{ErrMismatch, "mismatch"}, {ErrRendererType, "renderer-type"}, {ErrCNAME, "cname"}, {ErrCut, "cut"},
-	{ErrNoName, "no-name"},
+	{ErrNoName, "no-name"}, {ErrMemberRule, "member-rule"}, {ErrGuard, "guard"},
 	// Admission (spec section 12).
 	{ErrShape, "shape"}, {ErrBEEF, "beef"}, {ErrZone, "zone"}, {ErrLock, "lock"}, {ErrTokenInput, "token-input"},
 	{ErrAnchor, "anchor"}, {ErrContinuity, "continuity"}, {ErrSerial, "serial"}, {ErrRecovery, "recovery"},

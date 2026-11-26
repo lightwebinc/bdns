@@ -36,11 +36,11 @@ func verifyf(format string, args ...any) error {
 }
 
 // CheckError is a state whose leaves object is its own (check C1 holds)
-// and fails one of checks C2 to C6: the chain goes on through it, and it
+// and fails one of checks C2 to C7: the chain goes on through it, and it
 // is not rendered (spec section 12.2).
 type CheckError struct {
 	Seq uint64
-	// Number is the check, "C2" to "C6"; Label its label.
+	// Number is the check, "C2" to "C7"; Label its label.
 	Number, Label string
 	err           error
 }
@@ -316,7 +316,7 @@ type Reader struct {
 }
 
 // read is a leaves object read and held to its state: its leaves, and
-// the check of C2 to C6 they fail, if one.
+// the check of C2 to C7 they fail, if one.
 type read struct {
 	leaves []*zonerec.Leaf
 	check  *CheckError
@@ -401,8 +401,8 @@ func (r *Reader) Extend(ctx context.Context, from uint64) (int, error) {
 }
 
 // Leaves reads a state's leaves object and holds it to the state: its
-// pieces in order, each of this object, then checks C1 to C6. A state that
-// fails one of C2 to C6 is a *CheckError; one that fails C1 a VerifyError.
+// pieces in order, each of this object, then checks C1 to C7. A state that
+// fails one of C2 to C7 is a *CheckError; one that fails C1 a VerifyError.
 func (r *Reader) Leaves(ctx context.Context, s *Seen) ([]*zonerec.Leaf, error) {
 	l, check, err := r.Opened(ctx, s)
 	switch {
@@ -415,7 +415,7 @@ func (r *Reader) Leaves(ctx context.Context, s *Seen) ([]*zonerec.Leaf, error) {
 }
 
 // Opened is Leaves that also gives the leaves of a state that fails one of
-// checks C2 to C6, with the *CheckError: what the chain holds at that
+// checks C2 to C7, with the *CheckError: what the chain holds at that
 // state, which is not rendered. A state's object that is not its own (C1)
 // is an error.
 func (r *Reader) Opened(ctx context.Context, s *Seen) ([]*zonerec.Leaf, *CheckError, error) {

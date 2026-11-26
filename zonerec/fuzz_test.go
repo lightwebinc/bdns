@@ -22,7 +22,7 @@ func seed(f *testing.F, rs ...interface{ Encode() ([]byte, error) }) {
 func FuzzDecodeRecordSet(f *testing.F) {
 	s, _ := recordSet(f)
 	o, _ := origin(f)
-	seed(f, s, o)
+	seed(f, s, o, guardedSet(f))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if s, err := DecodeRecordSet(b); err == nil {
 			if again, err := s.Encode(); err != nil || !bytes.Equal(again, b) {
@@ -36,7 +36,7 @@ func FuzzDecodeRecordSet(f *testing.F) {
 func FuzzDecodeOrigin(f *testing.F) {
 	s, _ := recordSet(f)
 	o, _ := origin(f)
-	seed(f, s, o)
+	seed(f, s, o, guardedOrigin(f))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if o, err := DecodeOrigin(b); err == nil {
 			if again, err := o.Encode(); err != nil || !bytes.Equal(again, b) {
@@ -47,7 +47,7 @@ func FuzzDecodeOrigin(f *testing.F) {
 }
 
 func FuzzDecodeAttached(f *testing.F) {
-	seed(f, attached(), host(), member())
+	seed(f, attached(), host(), member(), finding(), challenge())
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if a, err := DecodeAttached(b); err == nil {
 			if again, err := a.Encode(); err != nil || !bytes.Equal(again, b) {

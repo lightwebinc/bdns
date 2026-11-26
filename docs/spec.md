@@ -1,6 +1,6 @@
 # bdns record specification
 
-Status: draft for version 1. Private. Nothing here is published, so nothing
+Status: draft for versions 1 and 2. Private. Nothing here is published, so nothing
 is frozen yet; everything here freezes when the first token is minted on a
 chain that is kept.
 
@@ -16,9 +16,10 @@ bcommon's record rules:
 1. At most 16 KiB. A leaves piece (section 12.1) has its own bound.
 2. Valid CBOR, a definite-length map, unsigned-integer keys.
 3. Key 0 is the record's four-byte magic; the last byte is its version.
-4. Then each defined key in key order: present, of its type, within its own
-   rule. A record is refused for the first rule it breaks, with a fixed
-   label (`zonerec.Reason`).
+4. Then each defined key in key order: present (or, for a key its table
+   marks optional, absent), of its type, within its own rule. A record is
+   refused for the first rule it breaks, with a fixed label
+   (`zonerec.Reason`).
 5. Then, in a state record, the rules that join keys, in this order: `owner`
    equals `genesis` at `seq` 0 (label `genesis`), then `id` is the
    identifier section 7 gives (label `id`).
@@ -27,12 +28,23 @@ bcommon's record rules:
 One record has one encoding: an encoder refuses what the decoder refuses,
 and whatever the decoder accepts re-encodes to the same bytes.
 
+**Adding a key.** A later version adds a key to a record only above the
+record's last key, and only as optional: absent from every record an
+earlier version wrote. So a record an earlier version wrote decodes, and
+re-encodes to its own bytes, and an earlier reader reads a later record as
+its own, preserving and ignoring the new keys (rule 6). Version 2 adds the
+record set state's keys 13 and 14 and the origin state's keys 17 and 18
+this way (section 5.1): version 1 states are on a chain already. The member
+body (section 9) and the host record's key 9 (section 10) are amendments,
+not additions: no host has admitted either record, so none is kept
+anywhere.
+
 | Record | Magic | Carried as | Signed by |
 | --- | --- | --- | --- |
 | Record set state | `bdr` 0x01 | a chain token | the record set's owner |
 | Origin state | `bdo` 0x01 | a chain token | the origin's owner |
-| Attached record | `bda` 0x01 | a PushDrop | its writer |
-| Host record | `bdh` 0x01 | a PushDrop | the host |
+| Attached record | `bda` 0x01 | a carrier (section 12.7) | its writer |
+| Host record | `bdh` 0x01 | a carrier (section 12.7) | the host |
 | Leaves piece (section 12.1) | `bdl` 0x01 | a carrier | its writer |
 
 A key is a canonical compressed secp256k1 public key, 33 bytes, never the
@@ -134,9 +146,43 @@ lookup service.
 name prefix: the same proof, with the two neighbors' keys on either side
 of the prefix range.
 
+### 4.1 The member rule leaf
+
+A **member rule** decides which members (section 9) a name answers. It is
+a leaf of type 65,534, the last of RFC 6895's private-use types (65,280 to
+65,534), at that name: in the root and the proofs like any leaf, and
+scoped like any leaf, so one record set may grant one origin keys it does
+not grant another (section 6). It is not a DNS record, and a renderer
+never writes it as one. A zone keeps its own private-use data under the
+other types of that range: a leaf of type 65,534 is a member rule or is
+refused by C7.
+
+| Item | Rule |
+| --- | --- |
+| name | no wildcard label |
+| ttl | 0 |
+| data | exactly one record of exactly one byte part: the rule's byte, then the keys |
+
+| Rule | Byte | Keys after the byte | A member at the name is admitted when |
+| --- | --- | --- | --- |
+| `grant` | 1 | 1 to 64 keys (section 1), 33 bytes each, distinct, ascending | its writer is one of the keys |
+| `advert` | 2 | none | it is a live bweb serving advertisement for the site the name is bound to (the renderer's rule) |
+
+A name with no member rule answers no member. A name with a member rule
+has no A, AAAA or CNAME leaf beside it (check C7, section 8): its
+addresses are its members' or fixed, never both.
+
+Why a leaf of a private type, not a leaf form of its own: the leaf array,
+its key, the root, the proofs, the leaves object and check C1 stay what
+version 1 wrote, so a version 1 host still admits a state that carries a
+member rule and proves it present or absent. A new leaf form would change
+how the leaves object decodes, and a version 1 host would refuse every
+such state at C1, which would stop the chain on it.
+
 ## 5. Record set state
 
-Magic `bdr` 0x01. Last key 12.
+Magic `bdr` 0x01. Last key 14. Keys 13 and 14 are optional (section 1,
+"Adding a key"): a state with neither names no guard.
 
 | Key | Field | Type | Rule |
 | --- | --- | --- | --- |
@@ -152,6 +198,8 @@ Magic `bdr` 0x01. Last key 12.
 | 10 | accepts | array of 32 bytes | 0 to 64 commitments to origins (section 6), distinct, ascending |
 | 11 | extensions | array | 0 to 8 extensions (below) |
 | 12 | lapse | time | an unmined state is not believed after this |
+| 13 | guard | key, optional | the second key, from this state on (section 5.1) |
+| 14 | guard signature | byte string, optional | 1 to 72 bytes: the field signature of the guard of the state before (section 5.1) |
 
 **The leaves object** is the canonical CBOR array of the state's leaves in
 key order. It travels beside the token, not in it, cut into leaves pieces
@@ -169,9 +217,74 @@ extension.
 **A change of owner** is a state whose `owner` differs from the previous
 state's, signed by the previous owner's key.
 
+### 5.1 The guard
+
+A state that names a `guard` makes some names **protected**: a later state
+that changes one needs the guard's field signature as well as the owner's.
+A thief of the owner's key alone then cannot move a name to his own site or
+servers. Record set and origin states each have a guard, over their own
+leaves. An origin's own leaves win over the record set's (section 6), so a
+publisher that protects a name sets a guard on both.
+
+**Protected names.** A leaf is protected when it is:
+
+- at a name whose first label is `_bweb` (the binding, section 11), of any
+  type;
+- of type CAA (257);
+- a member rule (section 4.1);
+- of type NS at the apex.
+
+Version 2 protects these and no more. More protected names would be a
+later version's, written on the chain, so that the check stays a function
+of the chain alone.
+
+**A protected change.** A state changes a protected name when its
+protected leaves, encoded and in key order, are not byte for byte those of
+the guarded state before it (below), or when its `guard` is not that
+state's: named, changed or dropped. So the guard protects itself.
+
+**The guarded state before** a state is the latest earlier state of the
+chain that the guard check did not mark; at `seq` 1 and later it is the
+state before unless that one was marked. Its `guard` is the one that
+counts, never the guard of the last state a node rendered, so every node
+decides alike. A marked state is never the reference: a thief who writes a
+state without the signature, then another that changes nothing beside it,
+is marked twice.
+
+**The signature.** Key 14 is the strict low-S DER signature, under
+`derive(guard, "guard")` of the chain's own protocol (section 7), the
+`guard` being the guarded state before's, over
+
+```text
+SHA-256(tag || record' || spent outpoint)
+```
+
+where `record'` is the state record without key 14 (key 18 for an origin),
+the same canonical map less that one pair, and the spent outpoint is the
+token's (section 7). The owner's token signature covers the record with
+key 14. So a guard's signature is good for one state at one place in the
+chain.
+
+**The check** (`zonerec.CheckGuard`) is a function of the state, the
+guarded state before (none at `seq` 0), their leaves and the outpoint the
+token spends. It marks the state, label `guard`, when:
+
+1. the state carries a guard signature and the guarded state before names
+   no guard, or there is none;
+2. the state carries a guard signature that is not strict low-S DER or does
+   not verify as above;
+3. the state carries no guard signature, the guarded state before names a
+   guard, and the state makes a protected change.
+
+Otherwise it passes, a verified signature on a state that changes nothing
+protected included. A marked state is admitted and not rendered (section
+12.2, rule 17): the token is on chain whatever a host decides, and the
+chain goes on through it.
+
 ## 6. Origin state
 
-Magic `bdo` 0x01. Last key 16.
+Magic `bdo` 0x01. Last key 18. Keys 17 and 18 are optional, as a record
+set's keys 13 and 14.
 
 | Key | Field | Type | Rule |
 | --- | --- | --- | --- |
@@ -191,6 +304,8 @@ Magic `bdo` 0x01. Last key 16.
 | 14 | signing | array of byte strings | reserved for the zone's signing keys; empty in version 1 |
 | 15 | extensions | array | as section 5 |
 | 16 | lapse | time | as section 5 |
+| 17 | guard | key, optional | as section 5's key 13 |
+| 18 | guard signature | byte string, optional | as section 5's key 14, over the record without key 18 |
 
 An origin's own leaves carry an empty `scope`: they stand under this origin
 by being in it (check C2, section 8).
@@ -211,7 +326,7 @@ own leaves. Of leaves of the same name and type, the later in that list
 wins: a scoped leaf over an unscoped one, and the origin's own over both.
 The leaf that wins replaces the other whole; records are not merged.
 
-Checks C3 to C6 (section 8) hold over each state alone and over what an
+Checks C3 to C7 (section 8) hold over each state alone and over what an
 origin answers, read as one zone whatever scope a leaf was written with. An
 origin whose answer breaks one is not rendered, and the renderer says so.
 
@@ -250,14 +365,15 @@ around the tool.
 | BRC-43 protocol, attached and host records | `[1, "bdns member"]` |
 | Token lock and field signature | key id `state` |
 | The outputs of the tree that pays for a chain's first token | key id `chain` |
-| Attached record lock and field signature | key id `attach` |
-| Host record lock and field signature | key id `host` |
+| Attached record carrier lock and field signature, and the trees that fund them, under `[1, "bdns member"]` | key id `attach` |
+| Host record carrier lock and field signature, and the trees that fund them, under `[1, "bdns member"]` | key id `host` |
+| A guard's field signature (section 5.1), under the chain's own protocol | key id `guard` |
 | Leaves piece carrier lock and field signature, and the trees that fund them, under the chain's own protocol | key id `leaves` |
 | Record set token tag | `62 64 01` (`"bd"` 0x01) |
 | Funding-output tag | `62 64 02` |
 | Origin token tag | `62 64 03` |
-| Attached record tag | `62 64 04` |
-| Host record tag | `62 64 05` |
+| Retired: an attached record tag, never written (section 12) | `62 64 04` |
+| Retired: a host record tag, never written (section 12) | `62 64 05` |
 
 Derivations are BRC-42 with BRC-43's `anyone` counterparty, as in bstore
 and bweb.
@@ -297,7 +413,7 @@ These are not the codec's. They are a pure function of a state and its
 leaves object. They run in number order, each over all the leaves in key
 order, and the first refusal is the result.
 
-| Who | Fails C1 | Fails one of C2 to C6 |
+| Who | Fails C1 | Fails one of C2 to C7 |
 | --- | --- | --- |
 | a tool that publishes | signs nothing | signs nothing |
 | a host (section 12.2) | refuses the state | admits and keeps it, marked not renderable |
@@ -311,6 +427,7 @@ order, and the first refusal is the result.
 | C4 | `cname` | a leaf of type CNAME (5) at the apex; one that holds more than one record; one at a name that has a leaf of another type under the same scope |
 | C5 | `cut` | a leaf at or below a name, other than the apex, that has a leaf of type NS (2), but for the exceptions below |
 | C6 | `no-name` | a leaf of type NS, CNAME, MX (15), PTR (12), SRV (33), DNAME (39), SVCB (64) or HTTPS (65) with a record whose data holds no name part |
+| C7 | `member-rule` | a member rule leaf (type 65,534) not of section 4.1's form; or one at a name that has an A, AAAA or CNAME leaf under the same scope |
 
 **C5 in full.** An NS leaf off the apex is a cut.
 
@@ -325,32 +442,59 @@ order, and the first refusal is the result.
    does not carry its domain, so the name cannot be known to be in it.
 5. An NS leaf below a cut is refused.
 
-Over what an origin answers (section 6), C3 to C6 are applied with every
+Over what an origin answers (section 6), C3 to C7 are applied with every
 leaf read as of one scope.
+
+The guard check (section 5.1) is not one of these: it reads two states.
 
 ## 9. Attached record
 
-Magic `bda` 0x01. Last key 6. Specified here so the envelope is fixed;
-version 1 admits no kind.
+Magic `bda` 0x01. Last key 6. It rides a carrier on the topic of the zone
+it attaches to (section 12.7). Version 1 admits no kind; version 2 admits
+member, finding and challenge.
 
 | Key | Field | Type | Rule |
 | --- | --- | --- | --- |
 | 1 | zone | 32 bytes | the identifier of the record set or origin it attaches to |
-| 2 | kind | unsigned | 1 to 65,535. Assigned: 1 member; 2 nameserver advertisement; 3 render receipt; 4 objection; 5 finding; 6 report; 7 outcome |
+| 2 | kind | unsigned | 1 to 65,535. Assigned: 1 member; 2 nameserver advertisement; 3 render receipt; 4 objection; 5 finding; 6 report; 7 outcome; 8 challenge |
 | 3 | writer | key | who signs it |
 | 4 | name | relative name | the name it is about; the empty name for the zone |
-| 5 | expiry | time | not believed after this |
+| 5 | expiry | time | not believed after this; when admitted, at most the kind's bound past the host's clock (below) |
 | 6 | body | byte string | at most 8,192 bytes; its form is the kind's |
 
-A member's body (kind 1) is the canonical CBOR map `{1: host key, 2: rule}`,
-with `rule` 1 for `grant` and 2 for `advert`, and no other key: a different
-body is a different kind. Every other kind's body is opaque to this
-version.
+| Kind | Body | Expiry at most |
+| --- | --- | --- |
+| 1 member | `{1: host key}`: the host (section 10) whose addresses the writer offers for `name` | 1 hour ahead |
+| 5 finding | `{1: host key}`: a host behind `name` that the writer says fails | 1 hour ahead |
+| 8 challenge | `{1: texts}`: 1 to 4 text strings, each 1 to 255 bytes of `A` to `Z`, `a` to `z`, `0` to `9`, `-` and `_` (base64url without padding), distinct, ascending | 10 minutes ahead |
+
+Each body is the canonical CBOR map of exactly its key: a different body is
+a different kind. Every other kind's body is opaque to this version.
+
+**A member** offers its host's addresses for `name`. Which members a name
+answers is the zone's member rule at `name` (section 4.1), not the
+member's: the rule is the owner's to decide, so the body names no rule.
+
+**A finding** makes a renderer run its own challenge of the host at once.
+It removes nothing by itself: a finding is its writer's word, and a removal
+on a word would be a way to evict a rival. Findings are bounded for each
+writer (section 12.7).
+
+**A challenge** holds the texts its writer, a member of `name`, wants at
+`_acme-challenge.<name>` (section 11). It is answered only while its
+writer's member at `name` is admitted. Several texts let one member prove a
+name and its wildcard at once.
+
+The bounds on expiry limit a writer that is lost: a removal is on sight
+anyway (by the zone's next state, or by a failed challenge at the
+renderer).
 
 ## 10. Host record
 
-Magic `bdh` 0x01. Last key 8. Specified here so a member can name a host;
-version 1 admits none.
+Magic `bdh` 0x01. Last key 9. A host record rides a carrier on the topic of
+a zone one of whose members names its host (section 12.7), not a topic of
+its own: it names no zone, and a host offers the same record on every zone
+it serves. Version 1 admits none.
 
 | Key | Field | Type | Rule |
 | --- | --- | --- | --- |
@@ -361,7 +505,8 @@ version 1 admits none.
 | 5 | ca | text | the certificate authority's CAA domain, or empty: a lower-case name in dotted form of at most 253 bytes, with no trailing dot and at least two labels, each 1 to 63 letters, digits and hyphens with no hyphen first or last, the last label not all digits |
 | 6 | account | text | the account URI at that authority, at most 512 bytes, or empty; empty when `ca` is empty (label `account`) |
 | 7 | location | text | an IATA metro code, three upper-case letters, or empty |
-| 8 | expiry | time | not believed after this |
+| 8 | expiry | time | not believed after this; when admitted, at most 1 day past the host's clock |
+| 9 | methods | array of text | 0 to 8 ACME validation methods (RFC 8657), such as `dns-01`, each 1 to 32 bytes of lower-case letters, digits and hyphens, beginning and ending with a letter or digit, distinct, ascending; empty when `ca` is empty (label `methods`) |
 
 ## 11. Texts in DNS
 
@@ -369,6 +514,8 @@ version 1 admits none.
 | --- | --- |
 | The control proof | `_bdns.<domain> TXT "v=bdns1 zone=<z> key=<hex>"`: `<z>` is the origin's 28 letters, `<hex>` its genesis key in 66 lower-case hexadecimal digits |
 | The binding to a bweb site | `_bweb.<name> TXT "v=bweb1 site=<id>"` |
+| The authorities of a front-door name | `<name> CAA 0 issue "<ca>; accounturi=<account>; validationmethods=<method>,<method>"`, one for each distinct `ca`, `account` and `methods` of the admitted members' host records with a `ca`; `accounturi` is left out when `account` is empty, and `validationmethods` when `methods` is. With no such member: `<name> CAA 0 issue ";"` |
+| A challenge text | `_acme-challenge.<name> TXT "<text>"`, one for each text of each live challenge of an admitted member of `<name>` |
 
 ## 12. Admission
 
@@ -376,8 +523,8 @@ A host admits one chain's records on the chain's topic, `tm_bdns_<z>`, for
 each identifier its operator names. One topic is one chain: a record set's
 or an origin's, whichever the identifier is. It admits two things: the
 chain's **state tokens** and the **leaves pieces** that carry each state's
-leaves object. An attached record and a host record are refused
-(`unsupported`): version 1 admits none.
+leaves object. Version 2 also admits attached and host records, each on a
+carrier (section 12.7); version 1 refuses them (`unsupported`).
 
 A verdict depends on the submission's own bytes, the host's block headers,
 the host's clock (for `lapse` alone), and three things the topic holds, and
@@ -397,11 +544,12 @@ not conform. The code is `zonerec.Admit`; each refusal has a fixed label
 (`zonerec.Reason`).
 
 A transaction claims one kind, by its outputs' first push after
-`<key> OP_CHECKSIG`: a token tag (`62 64 01` or `62 64 03`), or a leaves
-piece's magic. A transaction with an output that claims an attached record
-(`62 64 04`) or a host record (`62 64 05`) is refused (`unsupported`). One
-with a token and a piece, or with two tokens, is refused (`shape`). One that
-claims nothing is refused (`not-bdns`).
+`<key> OP_CHECKSIG`: a token tag (`62 64 01` or `62 64 03`), or the magic of
+a leaves piece, an attached record or a host record. A transaction with an
+output that claims a retired tag (`62 64 04` or `62 64 05`, section 7) is
+refused (`unsupported`). One with a token and a piece, or with two tokens,
+is refused (`shape`), and so is one that claims an attached or host record
+beside anything else. One that claims nothing is refused (`not-bdns`).
 
 ### 12.1 The leaves piece
 
@@ -511,11 +659,12 @@ refused (`beef`).
     so it has nothing it could keep for the state. For a state with a
     critical extension of a kind the host does not know, only the first
     part of C1 (the object is `size` bytes and hashes to `data`, label
-    `mismatch`), and rule 16 is not applied (section 12.4).
-16. Checks C2 to C6 (section 8), with their labels, over the leaves C1
+    `mismatch`), and rules 16 and 17 are not applied (section 12.4).
+16. Checks C2 to C7 (section 8), with their labels, over the leaves C1
     read. A state that fails one is **admitted**, not refused, and is
     marked **not renderable** with the label of the check it fails
-    (`scope`, `renderer-type`, `cname`, `cut` or `no-name`). The token is
+    (`scope`, `renderer-type`, `cname`, `cut`, `no-name` or
+    `member-rule`). The token is
     on chain whatever a host decides, so a host that refused it would
     refuse every later state of the chain as `orphan`, on every host,
     for good. Kept, the state holds the chain together: the next state
@@ -524,6 +673,11 @@ refused (`beef`).
     stops the chain at and after it. A host answers a marked state with
     `renderable` false and `check` naming the label, and gives no proof
     against it (section 13).
+17. The guard check (section 5.1), with label `guard`, against the guarded
+    state before, its leaves, and the outpoint rule 6 found. A state that
+    fails is admitted and marked as rule 16 marks, when rule 16 marks
+    nothing: a state carries one label, the first that applies. A host
+    keeps, for each chain, the latest state the check did not mark.
 
 A token's other inputs pay its fee and are not read, but for an unmined
 token's BEEF carrying what they spend.
@@ -606,7 +760,7 @@ admitted and kept, so the chain stays whole on every host whatever version
 it runs, and is marked: lookups say it cannot be rendered and give no proof
 against it (section 13). The extension may change what leaves mean, so the
 host holds only the object's bytes to the state (rule 15), and applies no
-check of C2 to C6 (rule 16).
+check of C2 to C7 (rule 16), nor the guard check (rule 17).
 
 The extension stops the chain, not the state. Every state after it is
 admitted by the rules above, with the checks of rules 15 and 16, and is
@@ -626,7 +780,7 @@ no admitted output is deleted when something spends it.
 
 A host does not check, at admission, that an origin's `base` is a record
 set it carries, that the record set lists the origin's commitment, or
-checks C3 to C6 over what an origin answers: a record set and an origin are
+checks C3 to C7 over what an origin answers: a record set and an origin are
 separate topics, and those are the renderer's checks (section 6). It does
 not check `recovery` beyond its staying the same, or `signing`.
 
@@ -642,6 +796,56 @@ state's pieces and then its token in its mined shape.
 | `BDNS_ZONES` | the identifiers of the record sets and origins the host carries, each 64 lower-case hexadecimal digits, comma separated; at most 4,096. Two identifiers that give one topic are refused |
 | `BDNS_HEADERS_URL` | a header source proofs are checked against; else `OVERLAY_CHAIN_TRACKER_URL` when it is an http or https URL |
 | `BDNS_MAX_BEEF` | the host's BEEF bound, at least 262,144 (the default) |
+
+### 12.7 Attached and host records
+
+Version 2. An attached record of kind member, finding or challenge
+(section 9), and a host record (section 10), each ride a **carrier**, as a
+leaves piece does (section 12.1): a transaction that is never mined, with
+exactly one input, spending one output of the writer's mined funding tree,
+and exactly one output, a PushDrop of one field (the record) with the
+writer's field signature over `SHA-256(record)`, carrying the whole value
+of the output it spends; `nLockTime = 4102444800` with `nSequence = 0`. The
+writer is an attached record's `writer` and a host record's `host`. Under
+`[1, "bdns member"]` (section 7) the output is locked to
+`derive(writer, "attach")` for an attached record and
+`derive(host, "host")` for a host record, and the tree's outputs are
+`<that key> OP_CHECKSIG <62 64 02> OP_DROP`.
+
+A record is honored on sight and needs no block: its signature binds only
+its signer. It lapses at its own `expiry`, and its writer renews it by
+writing it again with a later one. It rides the zone's own topic: a host
+record the topic of the zone whose member names it. So a front-door name
+costs no topic for each host.
+
+The rules, in order:
+
+1. `shape`: not exactly one input and exactly one output.
+2. `beef`: the BEEF is not the carrier and its funding tree with the tree's
+   minimal path (bcommon carrier shape), or is over 196,608 bytes.
+3. The record's own rules (sections 1, 9 and 10), with their labels.
+4. `zone`: an attached record's `zone` is not this topic's identifier.
+5. `unsupported`: an attached record of a kind other than member, finding
+   or challenge.
+6. `mineable`, `unlock`, `lock`, `signature` and `funding`: the leaves
+   piece's rules 5 to 9, under the record's key.
+7. `lapsed`: the host's clock is past `expiry`. `expiry`: `expiry` is
+   more than the record's bound past the host's clock (sections 9 and 10).
+8. `unnamed`: a challenge, when the host keeps no live member of the same
+   writer and `name`; a finding, when it keeps no live member at `name`
+   naming the finding's host; a host record, when it keeps no live member
+   on the topic naming its `host`.
+9. `held`: the host keeps a live record of the same writer, kind and
+   `name` (of the same `host`, for a host record) whose `expiry` is not
+   less than this one's. Otherwise this one replaces it.
+10. `full`: a finding, when the host keeps 16 live findings of its writer on
+    the topic.
+
+A host keeps a record until its `expiry` or until a later one replaces it,
+and nothing else removes it. A writer that leaves stops renewing; the
+zone's owner removes a member on sight by its next state (section 4.1).
+Admission does not read the member rule: it is the record set's, which may
+be another topic, and the renderer applies it.
 
 ## 13. Lookup
 
@@ -683,9 +887,9 @@ hexadecimal and not all zero, or a `scope` with no `type`, is an error.
 | `mined` | whether the host knows the token mined (section 12.3) |
 | `height` | its block, when the host knows it |
 | `lapse` | the state's `lapse` |
-| `renderable` | false when the state, or a state before it in the chain, has a critical extension of a kind the host does not know (section 12.4), or when the state itself fails one of checks C2 to C6 (rule 16 of section 12.2) |
+| `renderable` | false when the state, or a state before it in the chain, has a critical extension of a kind the host does not know (section 12.4), or when the state itself fails one of checks C2 to C7 (rule 16 of section 12.2) or the guard check (rule 17) |
 | `critical` | the kind of the first such extension in the chain, when there is one |
-| `check` | the label of the check of C2 to C6 the state fails, when it fails one and no critical extension stops the chain at or before it. A state that fails a check marks only itself: the next state's answer has no `check` unless it fails one too |
+| `check` | the label of the check of C2 to C7, or `guard`, the state fails, when it fails one and no critical extension stops the chain at or before it. A state that fails a check marks only itself: the next state's answer has no `check` unless it fails one too |
 | `held` | the highest `seq` the host keeps: above `seq` while an unmined state past its `lapse` is not answered |
 
 A `log` answer is the tokens alone and carries no mark: a reader that

@@ -218,7 +218,7 @@ func checkRefusal(err error, under string) error {
 }
 
 // prepare commits a draft to its leaves and applies the static checks:
-// C1 to C6 over the state, then C3 to C6 over what each origin this home
+// C1 to C7 over the state, then C3 to C7 over what each origin this home
 // holds would answer with it. Nothing is signed.
 func (h *home) prepare(d *draft) error {
 	zonerec.SortLeaves(d.leaves)
