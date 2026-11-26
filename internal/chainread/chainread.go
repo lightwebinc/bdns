@@ -376,11 +376,25 @@ func (r *Reader) Extend(ctx context.Context, from uint64) (int, error) {
 			break
 		}
 	}
-	if n := len(r.Chain); n > 0 && !r.Chain[n-1].Mined && r.Proof != nil {
-		tip := r.Chain[n-1]
-		if mp, height, err := r.Proof(ctx, tip.Tx.TxID().String()); err == nil && mp != nil {
-			tip.Mined, tip.Height = true, height
-			mark(uint64(n - 1))
+	// A host may hold a mined token in the unmined form it first took, and
+	// the next state mined and alone, which proves nothing of it: the
+	// chain view is asked once for each state still unmined, the latest
+	// and any before it, and its proof held to the headers.
+	if r.Proof != nil {
+		for i, s := range r.Chain {
+			if s.Mined {
+				continue
+			}
+			txid := s.Tx.TxID()
+			mp, height, err := r.Proof(ctx, txid.String())
+			if err != nil || mp == nil {
+				continue
+			}
+			if ok, err := mp.Verify(ctx, txid, r.Headers); err != nil || !ok {
+				continue
+			}
+			s.Mined, s.Height = true, height
+			mark(uint64(i)) //nolint:gosec // a slice index
 		}
 	}
 	return first, nil

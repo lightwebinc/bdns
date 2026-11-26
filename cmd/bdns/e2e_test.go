@@ -378,6 +378,13 @@ ftp IN CNAME www.example.com.
 	if out := r.ok("prove", "-scope", second, "shop", "A"); !strings.Contains(out, "192.0.2.81") {
 		t.Fatalf("prove a scoped leaf:\n%s", out)
 	}
+	// -scope takes the domain the home keeps, as set does.
+	if out := r.ok("prove", "-scope", "example.com", "shop", "A"); !strings.Contains(out, "192.0.2.80") || strings.Contains(out, "192.0.2.81") {
+		t.Fatalf("prove a leaf scoped by domain:\n%s", out)
+	}
+	if out := r.exits(exitUsage, "prove", "-scope", "example.net", "shop", "A"); !strings.Contains(out, `kept under "example.net"`) {
+		t.Fatalf("prove -scope of a domain the home does not keep:\n%s", out)
+	}
 	if out := r.ok("prove", "shop", "A"); !strings.Contains(out, "absent   shop A") {
 		t.Fatalf("the unscoped leaf is absent:\n%s", out)
 	}
@@ -916,5 +923,89 @@ func TestUnrenderableState(t *testing.T) {
 	r.ok("prove", "api", "A")
 	if not := n.pass(); len(not) != 0 || n.zone("example.com") == good || !strings.Contains(n.zone("example.com"), "api 60 IN A 192.0.2.9\n") {
 		t.Fatalf("after the good state: %v\n%s", not, n.zone("example.com"))
+	}
+}
+
+func (e *engine) setDown(down bool) {
+	e.mu.Lock()
+	e.down = down
+	e.mu.Unlock()
+}
+
+// A host that missed states is brought level by one confirm: each state it
+// lacks is sent mined, oldest first, with its pieces from the home, from
+// another host, or minted again with -repiece.
+func TestConfirmBringsHostLevel(t *testing.T) {
+	r := newRig(t)
+	b := newEngine(t, r.chain, func() time.Time { return r.now })
+	bsrv := httptest.NewServer(b)
+	t.Cleanup(bsrv.Close)
+	if out, errw, code := r.run("init", "-network", "regtest", "-chain", "asset:"+r.url, "-settle", "arcade:"+r.url+"/arcade",
+		"-headers", r.url, "-hosts", r.engURL+","+bsrv.URL); code != 0 {
+		t.Fatalf("init: %d %s%s", code, out, errw)
+	}
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	set := r.onlyChain(r.state(), string(zonerec.ChainRecordSet))
+	// Every state on host b is read as mined: one it holds unmined is
+	// proven by the chain view, also when the state after it was sent
+	// mined, alone.
+	onB := func(want uint64) {
+		t.Helper()
+		out := r.ok("log", "-zone", set, "-host", bsrv.URL)
+		if n := strings.Count("\n"+out, "\nseq "); n != int(want)+1 || strings.Contains(out, "unmined") {
+			t.Fatalf("host b holds %d states, want %d:\n%s", n, want+1, out)
+		}
+	}
+	miss := func(names ...string) {
+		t.Helper()
+		b.setDown(true)
+		for _, n := range names {
+			r.exits(exitHosts, "set", n, "60", "A", "192.0.2.7")
+		}
+		b.setDown(false)
+	}
+
+	// Two states missed: the home keeps both, and their pieces.
+	miss("a", "b")
+	out := r.ok("confirm", "-zone", set)
+	if !strings.Contains(out, "host "+bsrv.URL+": record set "+short(set)+" seq 2 to 2: brought level: 1 earlier state(s) sent mined, 1 leaves piece(s)") ||
+		!strings.Contains(out, "seq 3: 1 leaves piece(s), token") {
+		t.Fatalf("confirm after two missed states:\n%s", out)
+	}
+	onB(3)
+	// Level now: nothing more is sent.
+	if out := r.ok("confirm", "-zone", set); strings.Contains(out, "brought level") {
+		t.Fatalf("a second confirm:\n%s", out)
+	}
+
+	// Three missed: the earliest is read back through the chain view, and
+	// its pieces come from the other host.
+	miss("c", "d", "e")
+	if out := r.ok("confirm", "-zone", set); !strings.Contains(out, "seq 4 to 5: brought level: 2 earlier state(s) sent mined, 2 leaves piece(s)") {
+		t.Fatalf("confirm after three missed states:\n%s", out)
+	}
+	onB(6)
+
+	// No other host to give the earliest state's pieces: confirm says so,
+	// and -repiece mints them again from objects/, one leaves output each.
+	miss("f", "g", "h")
+	r.eng.setDown(true)
+	if out := r.exits(exitHosts, "confirm", "-zone", set); !strings.Contains(out, "bringing it level: seq 7") || !strings.Contains(out, "confirm -repiece") {
+		t.Fatalf("confirm with no source of pieces:\n%s", out)
+	}
+	before := r.pool().LeavesRecordSet.Ready
+	if out := r.exits(exitHosts, "confirm", "-repiece", "-zone", set); !strings.Contains(out, "seq 7 to 8: brought level: 2 earlier state(s) sent mined, 2 leaves piece(s)") {
+		t.Fatalf("confirm -repiece:\n%s", out)
+	}
+	if after := r.pool().LeavesRecordSet.Ready; after != before-1 {
+		t.Fatalf("leaves outputs %d, were %d: one piece was minted again", after, before)
+	}
+	r.eng.setDown(false)
+	r.ok("confirm", "-zone", set)
+	onB(9)
+	if out := r.ok("show", "-zone", set, "-host", bsrv.URL); !strings.Contains(out, "seq      9") || !strings.Contains(out, "h 60 A 192.0.2.7\n") {
+		t.Fatalf("show on host b:\n%s", out)
 	}
 }

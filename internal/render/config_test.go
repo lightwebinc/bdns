@@ -47,7 +47,8 @@ func TestDocumentedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(c.Zones) != 2 || len(c.Backends) != 2 || c.Engine.AskTTLSeconds != 600 || c.PollMS != 2000 || c.Zones[1].SOA.MName != "ns1.example.net" ||
-		c.Backends[0].CatalogZone != DefaultCatalogZone || len(*c.Backends[0].Reload) != 2 {
+		c.Backends[0].CatalogZone != DefaultCatalogZone || len(*c.Backends[0].Reload) != 2 ||
+		c.Zones[0].RecordSet != "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0" || c.Zones[1].RecordSet != "" {
 		t.Fatalf("%+v", c)
 	}
 	// The documented Knot DNS configuration is the one the integration
@@ -148,6 +149,9 @@ func TestConfigCheck(t *testing.T) {
 		"a short origin":             func(c map[string]any) { zone(c, 0)["origin"] = "abcd" },
 		"a key that is no point":     func(c map[string]any) { zone(c, 0)["key"] = "02" + strings.Repeat("11", 32) },
 		"no key":                     func(c map[string]any) { delete(zone(c, 0), "key") },
+		"a short record set":         func(c map[string]any) { zone(c, 0)["record_set"] = "abcd" },
+		"a record set in upper case": func(c map[string]any) { zone(c, 0)["record_set"] = strings.ToUpper(zone(c, 0)["record_set"].(string)) },
+		"the origin as record set":   func(c map[string]any) { zone(c, 0)["record_set"] = zone(c, 0)["origin"] },
 		"a domain twice":             func(c map[string]any) { zone(c, 1)["domain"] = "Example.COM." },
 		"an origin twice":            func(c map[string]any) { zone(c, 1)["origin"] = zone(c, 0)["origin"] },
 		"a relative soa name":        func(c map[string]any) { zone(c, 1)["soa"] = map[string]any{"mname": "ns1"} },

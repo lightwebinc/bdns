@@ -82,8 +82,8 @@ type zone struct {
 	known  bool
 	// state names the states last rendered.
 	state string
-	// base is the origin's record set once an origin state named it; it
-	// outlives a pass that could not read the origin, so the record set's
+	// base is the origin's record set: the configured record_set at
+	// first, and once an origin state named it, that one. It outlives a pass that could not read the origin, so the record set's
 	// topic is not dropped and asked for again.
 	base    string
 	asked   string
@@ -114,7 +114,8 @@ func New(c *Config) (*Renderer, error) {
 		return nil, fmt.Errorf("refuse_file: %w", err)
 	}
 	for _, z := range c.Zones {
-		r.zones = append(r.zones, &zone{cfg: z})
+		// A configured record set is asked for from the start.
+		r.zones = append(r.zones, &zone{cfg: z, base: z.RecordSet})
 	}
 	for _, b := range c.Backends {
 		switch b.Kind {
@@ -285,8 +286,8 @@ func keepAsking(ctx context.Context, a *engineask.Asker, after <-chan struct{}) 
 }
 
 // askFor keeps the engine carrying z's topics: the origin's from the
-// start, so its states can arrive, and its record set's once an origin
-// state names it. One ask an origin, id bdns-<origin>; a change replaces
+// start, so its states can arrive, and its record set's from the start
+// when the configuration names it, else once an origin state names it. One ask an origin, id bdns-<origin>; a change replaces
 // it at once under the same id. An ask is never withdrawn: a restart asks
 // again within its lifetime, and a zone taken out of the file lapses. It
 // reports whether the ask changed.
@@ -541,6 +542,11 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 	}
 	base := hex.EncodeToString(o.Base[:])
 	out.base = base
+	if z.cfg.RecordSet != "" && base != z.cfg.RecordSet {
+		// The ask follows the origin; the zone waits for the operator.
+		out.reason, out.err = ReasonNoRecordSet, fmt.Errorf("the origin's base is %s, not the configured record_set %s", base, z.cfg.RecordSet)
+		return out
+	}
 	if entry, ok := r.refused(z, o.Owner); ok {
 		v := refusal(entry)
 		v.base = base
