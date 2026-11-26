@@ -1,0 +1,525 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/wallet"
+
+	"github.com/lightwebinc/bcommon/bwallet"
+	"github.com/lightwebinc/bcommon/feepolicy"
+	"github.com/lightwebinc/bcommon/funding"
+	"github.com/lightwebinc/bcommon/mint"
+	"github.com/lightwebinc/bcommon/wirewallet"
+	"github.com/lightwebinc/bstore/chaincfg"
+
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+// A home is one publisher's directory (mode 0700):
+//
+//	config.json  the chain view, the settlement leg, the header source, the
+//	             overlay hosts and the pool's target depths
+//	wallet/      the identity and its coin (bcommon's embedded wallet); with
+//	             wallet_url the identity is a wallet's on this machine and
+//	             only the coin is here
+//	state.json   the pool of ready outputs and the chains this home writes
+//	objects/     each state's leaves object, by its SHA-256
+//	pieces/      the carriers of the latest states' leaves pieces
+//	lock         held by the one process that has the home open
+
+// Profile is the wallet's profile: the fund key, counterparty self, and the
+// basket its coin is listed under. Changing it strands the coin a wallet
+// holds.
+var Profile = bwallet.Profile{
+	FundProtocol:   wallet.Protocol{SecurityLevel: zonerec.SecurityLevel, Protocol: "bdns fund"},
+	FundKeyID:      "fund",
+	FundBasket:     "bdns fund",
+	Version:        "bdns-1",
+	LegacyPoolFile: "bdns-pool.json", // no earlier name: never exists
+}
+
+// Originator is the name the wallet is asked under.
+const Originator = "bdns"
+
+// defaultLapse is how long an unmined state is believed when the
+// configuration names no time.
+const defaultLapse = 6 * time.Hour
+
+// Config is a home's config.json; an unknown key is refused.
+type Config struct {
+	// ArcadeKey is the bearer token of an arcade or ARC leg.
+	ArcadeKey string `json:"arcade_key,omitempty"`
+	// Chain is the chain view (woc:main, woc:test, asset:URL); empty is
+	// woc:<network>.
+	Chain string `json:"chain,omitempty"`
+	// Fee is the miner fee policy; absent is 100 satoshis per 1,000 bytes.
+	Fee *feepolicy.Config `json:"fee,omitempty"`
+	// Headers is the header source proofs are checked against; empty is
+	// woc:<network>.
+	Headers string `json:"headers,omitempty"`
+	// Hosts are the overlay hosts every state is submitted to; reads ask
+	// the first that answers.
+	Hosts []string `json:"hosts"`
+	// LapseSeconds is how long an unmined state is believed (default 21600).
+	LapseSeconds uint64 `json:"lapse_seconds,omitempty"`
+	// Network is main, test or regtest.
+	Network string `json:"network"`
+	// Pool is how deep bdns fund builds the pool.
+	Pool Depths `json:"pool"`
+	// RPCUser and RPCPassFile authenticate an rpc: leg.
+	RPCPassFile string `json:"rpc_pass_file,omitempty"`
+	RPCUser     string `json:"rpc_user,omitempty"`
+	// Settle is the settlement leg (arcade:URL, arc:URL, rpc:URL); empty is
+	// the network's public arcade.
+	Settle string `json:"settle,omitempty"`
+	// WalletURL is a BRC-100 wallet on this machine that holds the
+	// identity; empty, the identity is the key file under wallet/.
+	WalletURL string `json:"wallet_url,omitempty"`
+}
+
+func configPath(dir string) string { return filepath.Join(dir, "config.json") }
+func statePath(dir string) string  { return filepath.Join(dir, "state.json") }
+func walletDir(dir string) string  { return filepath.Join(dir, "wallet") }
+
+func loadConfig(dir string) (*Config, error) {
+	raw, err := os.ReadFile(configPath(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, usagef("no home at %s: bdns init creates it", dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return nil, usagef("%s: %v", configPath(dir), err)
+	}
+	if err := c.check(); err != nil {
+		return nil, usagef("%s: %v", configPath(dir), err)
+	}
+	return &c, nil
+}
+
+func (c *Config) spec() (chaincfg.Spec, error) {
+	s := chaincfg.Spec{Network: c.Network, Chain: c.Chain, Settle: c.Settle, ArcadeKey: c.ArcadeKey, RPCUser: c.RPCUser,
+		RPCID: "bdns", Headers: c.Headers, Fee: c.Fee}
+	if c.RPCPassFile != "" {
+		raw, err := os.ReadFile(c.RPCPassFile)
+		if err != nil {
+			return s, fmt.Errorf("rpc_pass_file: %w", err)
+		}
+		s.RPCPass = strings.TrimSpace(string(raw))
+	}
+	return s, nil
+}
+
+func (c *Config) check() error {
+	s, err := c.spec()
+	if err != nil {
+		return err
+	}
+	if err := s.Check(); err != nil {
+		return err
+	}
+	for _, h := range c.Hosts {
+		if !strings.HasPrefix(h, "http://") && !strings.HasPrefix(h, "https://") {
+			return fmt.Errorf("host %q is not an http or https URL", h)
+		}
+	}
+	if c.WalletURL != "" {
+		if err := wirewallet.CheckURL(c.WalletURL); err != nil {
+			return fmt.Errorf("wallet_url: %w", err)
+		}
+	}
+	return c.Pool.check()
+}
+
+func (c *Config) lapse() time.Duration {
+	if c.LapseSeconds == 0 {
+		return defaultLapse
+	}
+	return time.Duration(c.LapseSeconds) * time.Second //nolint:gosec // seconds
+}
+
+func writeFile(path string, raw []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(raw); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir makes a directory's entries durable: a file renamed into it is
+// there after a power loss only once the directory itself is synced.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+func saveConfig(dir string, c *Config) error {
+	raw, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(configPath(dir), append(raw, '\n'))
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, x := range strings.Split(s, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, strings.TrimRight(x, "/"))
+		}
+	}
+	return out
+}
+
+// errInUse is a home another bdns process holds open.
+var errInUse = errors.New("the home is in use by another bdns process; one at a time opens it")
+
+// lock takes the home for this process. The pool and the wallet's coin are
+// files written whole, so two processes that each hold them in memory
+// would hand out one output twice.
+func lock(dir string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a file descriptor
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errInUse
+		}
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// Tx is a transaction the home keeps: its bytes, and its proof once mined.
+type Tx struct {
+	Txid    string `json:"txid"`
+	RawHex  string `json:"rawHex"`
+	BumpHex string `json:"bumpHex,omitempty"`
+	Height  uint32 `json:"height,omitempty"`
+}
+
+// tx rebuilds the transaction, with its proof when it has one.
+func (t *Tx) tx() (*transaction.Transaction, error) {
+	tx, err := funding.Rebuild(t.RawHex, t.BumpHex, "")
+	if err != nil {
+		return nil, fmt.Errorf("transaction %s in the state: %w", t.Txid, err)
+	}
+	return tx, nil
+}
+
+// State is state.json: the pool's splits and the chains this home writes.
+type State struct {
+	Identity string            `json:"identity"`
+	Splits   []*Split          `json:"splits,omitempty"`
+	Chains   map[string]*Chain `json:"chains,omitempty"`
+	// Taken are wallet coins a command took and has not yet recorded a
+	// signed transaction for (pool.go, reserve).
+	Taken []*Intent `json:"taken,omitempty"`
+	// Spent are outputs a dropped transaction took that the network shows
+	// spent by another: they are handed out to nothing again.
+	Spent []SpentElsewhere `json:"spent,omitempty"`
+}
+
+// home is an opened home. It holds the directory until close.
+type home struct {
+	c      *cli
+	dir    string
+	cfg    *Config
+	w      wallet.Interface // signs: the embedded wallet, or one over the wire
+	signer *bwallet.Signer
+	coin   *bwallet.Pool
+	view   *chaincfg.View
+	st     *State
+	unlock func()
+
+	fees    *mint.Fees
+	tip     uint32
+	tipRead bool
+	resent  map[string]bool // tokens sent to the settlement leg again in this run
+}
+
+func (h *home) close() { h.unlock() }
+
+// identity opens the home's identity and coin.
+func identity(ctx context.Context, dir string, cfg *Config) (wallet.Interface, *bwallet.Signer, *bwallet.Pool, error) {
+	mainnet := cfg.Network == "main"
+	if cfg.WalletURL == "" {
+		e, err := bwallet.Open(walletDir(dir), Profile)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("wallet (run bdns init first): %w", err)
+		}
+		e.Mainnet, e.Originator = mainnet, Originator
+		return e, e.Signer(), e.Pool, nil
+	}
+	w, err := wirewallet.Dial(Originator, cfg.WalletURL, 30*time.Second)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("wallet_url: %w", err)
+	}
+	id, err := wirewallet.IdentityKeyOf(ctx, w, Originator)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("the wallet at %s: %w", cfg.WalletURL, err)
+	}
+	pool, err := bwallet.OpenPool(walletDir(dir), Profile)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return w, &bwallet.Signer{Interface: w, Identity: id, Originator: Originator, Mainnet: mainnet, Profile: Profile}, pool, nil
+}
+
+// open opens the home for a command. It reaches nothing but a wallet named
+// by wallet_url.
+func (c *cli) open(ctx context.Context, dir string) (*home, error) {
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	h := &home{c: c, dir: dir, cfg: cfg, unlock: unlock}
+	fail := func(err error) (*home, error) {
+		unlock()
+		return nil, err
+	}
+	if h.w, h.signer, h.coin, err = identity(ctx, dir, cfg); err != nil {
+		return fail(err)
+	}
+	spec, err := cfg.spec()
+	if err != nil {
+		return fail(err)
+	}
+	if h.view, err = chaincfg.Open(spec); err != nil {
+		return fail(err)
+	}
+	h.st = &State{Identity: h.signer.IdentityHex(), Chains: map[string]*Chain{}}
+	raw, err := os.ReadFile(statePath(dir))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fail(err)
+	default:
+		if err := json.Unmarshal(raw, h.st); err != nil {
+			return fail(fmt.Errorf("%s: %w", statePath(dir), err))
+		}
+		if h.st.Identity != h.signer.IdentityHex() {
+			return fail(fmt.Errorf("%s belongs to identity %s, not this wallet's %s", statePath(dir), h.st.Identity, h.signer.IdentityHex()))
+		}
+		if h.st.Chains == nil {
+			h.st.Chains = map[string]*Chain{}
+		}
+	}
+	if err := h.reconcile(); err != nil {
+		return fail(err)
+	}
+	return h, nil
+}
+
+// save writes state.json. Everything a command signs is saved before it
+// is sent.
+func (h *home) save() error {
+	raw, err := json.MarshalIndent(h.st, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFile(statePath(h.dir), append(raw, '\n')); err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
+	return nil
+}
+
+// genesis is the identity key as a record names it.
+func (h *home) genesis() []byte { return h.signer.Identity.Compressed() }
+
+// feePolicy is the fee policy in force, read once.
+func (h *home) feePolicy(ctx context.Context) mint.Fees {
+	if h.fees == nil {
+		f := h.view.Fees(ctx)
+		h.fees = &f
+	}
+	return *h.fees
+}
+
+// height is the chain's height, which says when coinbase coin (a regtest
+// chain's only) may be spent. A chain that does not answer reads as height
+// 0: coinbase is then not spendable.
+func (h *home) height(ctx context.Context) uint32 {
+	if !h.tipRead {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if tip, err := h.view.Tip.CurrentHeight(ctx); err == nil {
+			h.tip = tip
+		}
+		h.tipRead = true
+	}
+	return h.tip
+}
+
+// chainIDs are the identifiers of the chains held of one kind, sorted.
+func (h *home) chainIDs(kind zonerec.Chain) []string {
+	var out []string
+	for id, c := range h.st.Chains {
+		if c.Kind == string(kind) {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// parseID reads an identifier: 64 hexadecimal digits.
+func parseID(s string) ([32]byte, bool) {
+	b, err := hex.DecodeString(strings.ToLower(s))
+	if err != nil || len(b) != 32 {
+		return [32]byte{}, false
+	}
+	return [32]byte(b), true
+}
+
+// resolve reads a chain named on the command line: its identifier, or the
+// domain this home keeps for it. Empty is the one chain of kind held.
+func (h *home) resolve(name string, kind zonerec.Chain) (string, *Chain, error) {
+	what := "record set"
+	if kind == zonerec.ChainOrigin {
+		what = "origin"
+	}
+	if name == "" {
+		ids := h.chainIDs(kind)
+		if len(ids) != 1 {
+			return "", nil, usagef("this home holds %d %ss: name one", len(ids), what)
+		}
+		return ids[0], h.st.Chains[ids[0]], nil
+	}
+	if id, ok := parseID(name); ok {
+		k := hex.EncodeToString(id[:])
+		if c := h.st.Chains[k]; c != nil && c.Kind == string(kind) {
+			return k, c, nil
+		}
+		return "", nil, usagef("this home holds no %s %s", what, k)
+	}
+	want := strings.TrimSuffix(strings.ToLower(name), ".")
+	var found []string
+	for _, id := range h.chainIDs(kind) {
+		if h.st.Chains[id].Domain == want {
+			found = append(found, id)
+		}
+	}
+	if len(found) != 1 {
+		return "", nil, usagef("%d %ss of this home are kept under %q: use the identifier", len(found), what, name)
+	}
+	return found[0], h.st.Chains[found[0]], nil
+}
+
+const initSynopsis = `init -hosts URLS [-network main|test|regtest] [flags]
+
+Create the home: the identity's wallet and config.json. An existing wallet
+is kept; an existing config.json is not overwritten. Back up the home: the
+wallet is the identity every chain it mints is signed with.`
+
+func (c *cli) cmdInit(ctx context.Context, args []string) error {
+	fs := c.flagSet("init", initSynopsis)
+	network := fs.String("network", "main", "main, test, or regtest (a chain you run)")
+	chain := fs.String("chain", "", "the chain view: woc:main, woc:test or asset:URL (default woc:<network>)")
+	settle := fs.String("settle", "", "the settlement leg: arcade:URL, arc:URL or rpc:URL (default the network's public arcade)")
+	hdr := fs.String("headers", "", "the header source proofs are checked against (default woc:<network>)")
+	hosts := fs.String("hosts", "", "overlay hosts, comma separated")
+	walletURL := fs.String("wallet", "", "a BRC-100 wallet on this machine that holds the identity (default: a key file in the home)")
+	rest, err := fs.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return usagef("init takes flags only")
+	}
+	dir := *fs.home
+	// A new home names its overlay hosts; one that has a config.json keeps it.
+	if _, err := os.Stat(configPath(dir)); err != nil && len(splitList(*hosts)) == 0 {
+		return usagef("init needs -hosts: the overlay hosts every state is submitted to")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// A directory that was there keeps its mode through MkdirAll.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cfg := &Config{Network: *network, Chain: *chain, Settle: *settle, Headers: *hdr, Hosts: splitList(*hosts), WalletURL: *walletURL, Pool: defaultDepths}
+	_, statErr := os.Stat(configPath(dir))
+	if statErr == nil {
+		if cfg, err = loadConfig(dir); err != nil {
+			return err
+		}
+	} else if err := cfg.check(); err != nil {
+		return usagef("%v", err)
+	}
+	switch {
+	case cfg.WalletURL != "":
+		_, signer, _, err := identity(ctx, dir, cfg)
+		if err != nil {
+			return err
+		}
+		c.printf("identity %s (the wallet at %s)", signer.IdentityHex(), cfg.WalletURL)
+	default:
+		if w, err := bwallet.Open(walletDir(dir), Profile); err == nil {
+			c.printf("identity %s (exists)", w.Signer().IdentityHex())
+		} else {
+			w, err := bwallet.Create(walletDir(dir), Profile)
+			if err != nil {
+				return fmt.Errorf("init: %w", err)
+			}
+			c.printf("identity %s", w.Signer().IdentityHex())
+		}
+	}
+	if statErr == nil {
+		c.printf("config %s (exists, kept)", configPath(dir))
+		return nil
+	}
+	if err := saveConfig(dir, cfg); err != nil {
+		return err
+	}
+	c.printf("config %s", configPath(dir))
+	return nil
+}

@@ -1,0 +1,7 @@
+{"zone":"<id1>","seq":0,"txid":"<id2>","mined":true,"added":[],"removed":[],"changed":[]}
+{"zone":"<id1>","seq":1,"txid":"<id3>","mined":true,"added":[{"name":"www","type":"A","ttl":300,"records":["192.0.2.1","192.0.2.2"]}],"removed":[],"changed":[]}
+{"zone":"<id1>","seq":2,"txid":"<id4>","mined":true,"added":[{"name":"@","type":"MX","ttl":3600,"records":["10 mail","20 backup.example.net."]}],"removed":[],"changed":[]}
+{"zone":"<id1>","seq":3,"txid":"<id5>","mined":true,"added":[{"name":"@","type":"TXT","ttl":300,"records":["\"v=spf1 -all\""]}],"removed":[],"changed":[]}
+{"zone":"<id1>","seq":4,"txid":"<id6>","mined":true,"added":[{"name":"mail","type":"AAAA","ttl":300,"records":["2001:db8::25"]}],"removed":[],"changed":[]}
+{"zone":"<id1>","seq":5,"txid":"<id7>","mined":true,"added":[],"removed":[],"changed":[{"name":"www","type":"A","ttl":600,"records":["192.0.2.1"]}]}
+{"zone":"<id1>","seq":6,"txid":"<id8>","mined":true,"added":[],"removed":[{"name":"mail","type":"AAAA","ttl":300,"records":["2001:db8::25"]}],"changed":[]}

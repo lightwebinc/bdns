@@ -1,22 +1,184 @@
-// Command bdns publishes DNS zones as chains of signed records and renders
-// them for a DNS server. Nothing but -version is built yet.
+// Command bdns is a zone publisher's tool: it mints a zone's chains, changes
+// their records, and reads them back from an overlay host, verified here.
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
 )
 
 var version = "dev"
 
+// The exit codes (docs/command.md).
+const (
+	exitFailed  = 1 // anything not named below
+	exitUsage   = 2 // a command line that cannot be run
+	exitUnmined = 3 // a transaction this command needs mined has no block yet
+	exitPool    = 4 // the pool of ready outputs is too shallow
+	exitCheck   = 5 // a static check refused the state; nothing was signed
+	exitVerify  = 6 // what a host answered does not verify
+	exitHosts   = 7 // an overlay host did not take what was published
+)
+
+// exitError is an error with its exit code.
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+
+func failf(code int, format string, args ...any) error {
+	return &exitError{code: code, err: fmt.Errorf(format, args...)}
+}
+
+func usagef(format string, args ...any) error { return failf(exitUsage, format, args...) }
+
+const usage = `bdns <command> [flags]
+
+  init      create a home: the identity's wallet and config.json
+  fund      take a payment into the wallet and build the pool of ready outputs
+  pool      the pool's depths
+  create    mint a record set and one origin over it
+  origin    add: a second origin over a record set
+  set       write one record set (name, TTL, type, records)
+  delete    remove a record set, or every record of a name
+  import    replace the records with an RFC 1035 master file's
+  confirm   take a mined state's proof and send its mined form to the hosts
+  show      the latest state and its records, verified
+  log       the chain's states and what each changed
+  follow    stream changes as JSON lines
+  prove     a proof that a name is there, or is not, verified
+  version   print the version
+
+Every command takes -home DIR (default $BDNS_HOME, else ~/.bdns) and
+-h for its own flags. docs/command.md has the whole of it.`
+
+// cli is one run of the command: where it reads and writes, its clock and
+// how often a wait asks again.
+type cli struct {
+	stdin  io.Reader
+	out    io.Writer
+	errw   io.Writer
+	now    func() time.Time
+	poll   time.Duration
+	random io.Reader // nil is crypto/rand
+}
+
+func (c *cli) printf(format string, args ...any) { fmt.Fprintf(c.out, format+"\n", args...) }
+func (c *cli) notef(format string, args ...any)  { fmt.Fprintf(c.errw, format+"\n", args...) }
+
 func main() {
-	v := flag.Bool("version", false, "print the version and exit")
-	flag.Parse()
-	if *v {
-		fmt.Println(version)
-		return
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	c := &cli{stdin: os.Stdin, out: os.Stdout, errw: os.Stderr, now: time.Now, poll: 5 * time.Second}
+	code := c.run(ctx, os.Args[1:])
+	stop()
+	os.Exit(code)
+}
+
+// run runs one command line and returns its exit code.
+func (c *cli) run(ctx context.Context, args []string) int {
+	err := c.dispatch(ctx, args)
+	if err == nil || errors.Is(err, errHelp) {
+		return 0
 	}
-	fmt.Fprintln(os.Stderr, "bdns: no commands yet")
-	os.Exit(2)
+	fmt.Fprintln(c.errw, "bdns:", err)
+	var e *exitError
+	if errors.As(err, &e) {
+		return e.code
+	}
+	return exitFailed
+}
+
+func (c *cli) dispatch(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usagef("no command\n%s", usage)
+	}
+	switch args[0] {
+	case "help", "-h", "-help", "--help":
+		c.printf("%s", usage)
+		return nil
+	case "version", "-version", "--version":
+		c.printf("bdns %s", version)
+		return nil
+	case "init":
+		return c.cmdInit(ctx, args[1:])
+	case "fund":
+		return c.cmdFund(ctx, args[1:])
+	case "pool":
+		return c.cmdPool(ctx, args[1:])
+	case "create":
+		return c.cmdCreate(ctx, args[1:])
+	case "origin":
+		if len(args) < 2 || args[1] != "add" {
+			return usagef("origin takes one command: bdns origin add")
+		}
+		return c.cmdOriginAdd(ctx, args[2:])
+	case "set":
+		return c.cmdSet(ctx, args[1:])
+	case "delete":
+		return c.cmdDelete(ctx, args[1:])
+	case "import":
+		return c.cmdImport(ctx, args[1:])
+	case "confirm":
+		return c.cmdConfirm(ctx, args[1:])
+	case "show":
+		return c.cmdShow(ctx, args[1:])
+	case "log":
+		return c.cmdLog(ctx, args[1:])
+	case "follow":
+		return c.cmdFollow(ctx, args[1:])
+	case "prove":
+		return c.cmdProve(ctx, args[1:])
+	}
+	return usagef("unknown command %q\n%s", args[0], usage)
+}
+
+// flags is a command's flag set, with the home every command takes.
+type flags struct {
+	*flag.FlagSet
+	home *string
+}
+
+func defaultHome() string {
+	if h := os.Getenv("BDNS_HOME"); h != "" {
+		return h
+	}
+	if d, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(d, ".bdns")
+	}
+	return ".bdns"
+}
+
+func (c *cli) flagSet(name, synopsis string) *flags {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(c.errw)
+	fs.Usage = func() {
+		fmt.Fprintf(c.errw, "usage: bdns %s\n", synopsis)
+		fs.PrintDefaults()
+	}
+	return &flags{FlagSet: fs, home: fs.String("home", defaultHome(), "the home directory")}
+}
+
+// errHelp ends a command that printed its usage.
+var errHelp = errors.New("help")
+
+// parse reads the flags and returns what follows them.
+func (f *flags) parse(args []string) ([]string, error) {
+	if err := f.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil, errHelp
+		}
+		return nil, &exitError{code: exitUsage, err: err}
+	}
+	return f.Args(), nil
 }

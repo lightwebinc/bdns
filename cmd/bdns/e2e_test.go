@@ -1,0 +1,817 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bsv-blockchain/go-sdk/transaction"
+
+	"github.com/lightwebinc/bcommon/bwallet"
+	"github.com/lightwebinc/bcommon/testchain"
+	"github.com/lightwebinc/bcommon/wirewallet"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files")
+
+// rig is a chain that checks scripts, an overlay host that runs bdns's
+// module, and a home the command is run against in this process.
+type rig struct {
+	t      *testing.T
+	chain  *testchain.Chain
+	url    string
+	eng    *engine
+	engURL string
+	home   string
+	now    time.Time
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	r := &rig{t: t, chain: testchain.New(700), now: time.Unix(1_800_000_000, 0), home: filepath.Join(t.TempDir(), "home")}
+	srv := httptest.NewServer(r.chain)
+	t.Cleanup(srv.Close)
+	r.url = srv.URL
+	r.eng = newEngine(t, r.chain, func() time.Time { return r.now })
+	esrv := httptest.NewServer(r.eng)
+	t.Cleanup(esrv.Close)
+	r.engURL = esrv.URL
+	return r
+}
+
+// run runs one command line against the rig's home: what it printed, what
+// it noted, and its exit code.
+func (r *rig) run(args ...string) (string, string, int) {
+	r.t.Helper()
+	return r.runIn(r.home, args...)
+}
+
+func (r *rig) runIn(home string, args ...string) (string, string, int) {
+	r.t.Helper()
+	var out, errw bytes.Buffer
+	c := &cli{stdin: strings.NewReader(""), out: &out, errw: &errw, now: func() time.Time { return r.now }, poll: 20 * time.Millisecond}
+	line := append([]string{args[0], "-home", home}, args[1:]...)
+	if args[0] == "origin" {
+		line = append([]string{"origin", "add", "-home", home}, args[2:]...)
+	}
+	code := c.run(context.Background(), line)
+	return out.String(), errw.String(), code
+}
+
+// ok runs a command that must succeed and returns what it printed.
+func (r *rig) ok(args ...string) string {
+	r.t.Helper()
+	out, errw, code := r.run(args...)
+	if code != 0 {
+		r.t.Fatalf("bdns %s: exit %d\n%s%s", strings.Join(args, " "), code, out, errw)
+	}
+	return out
+}
+
+// exits runs a command that must end with code and returns everything it
+// wrote.
+func (r *rig) exits(code int, args ...string) string {
+	r.t.Helper()
+	out, errw, got := r.run(args...)
+	if got != code {
+		r.t.Fatalf("bdns %s: exit %d, want %d\n%s%s", strings.Join(args, " "), got, code, out, errw)
+	}
+	return out + errw
+}
+
+func (r *rig) init(home string) {
+	r.t.Helper()
+	if out, errw, code := r.runIn(home, "init", "-network", "regtest", "-chain", "asset:"+r.url, "-settle", "arcade:"+r.url+"/arcade",
+		"-headers", r.url, "-hosts", r.engURL); code != 0 {
+		r.t.Fatalf("init: %d %s%s", code, out, errw)
+	}
+}
+
+// fund pays the home's fund address with matured coinbase and builds the
+// pool.
+func (r *rig) fund() {
+	r.t.Helper()
+	m := regexp.MustCompile(`fund address ([mn][1-9A-HJ-NP-Za-km-z]{25,34})`).FindStringSubmatch(r.ok("fund", "-no-split"))
+	if m == nil {
+		r.t.Fatal("fund printed no address")
+	}
+	if _, err := r.chain.Generate(2, m[1]); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.chain.Generate(testchain.Maturity, "mfWxJ45yp2SFn7UciZyNpvDKrzbhyfKrY8"); err != nil {
+		r.t.Fatal(err)
+	}
+	out := r.ok("fund", "-from", "700", "-wait", "10s")
+	if !strings.Contains(out, "2 coinbase output(s) taken") || !strings.Contains(out, "split ") {
+		r.t.Fatalf("fund: %s", out)
+	}
+}
+
+type poolView struct {
+	RecordSets      depth `json:"record_sets"`
+	Origins         depth `json:"origins"`
+	LeavesRecordSet depth `json:"leaves_record_set"`
+	LeavesOrigin    depth `json:"leaves_origin"`
+	Fees            depth `json:"fees"`
+}
+
+func (r *rig) pool() poolView {
+	r.t.Helper()
+	var v poolView
+	if err := json.Unmarshal([]byte(r.ok("pool", "-json")), &v); err != nil {
+		r.t.Fatal(err)
+	}
+	return v
+}
+
+var hex64 = regexp.MustCompile(`[0-9a-f]{64}`)
+
+// normal replaces each identifier and txid by a name in the order they
+// first appear, so a golden file does not depend on the test's keys.
+func normal(s string) string {
+	names := map[string]string{}
+	return hex64.ReplaceAllStringFunc(s, func(x string) string {
+		if names[x] == "" {
+			names[x] = fmt.Sprintf("<id%d>", len(names)+1)
+		}
+		return names[x]
+	})
+}
+
+func golden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", name)
+	if *update {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("%s differs (run go test ./cmd/bdns -update after a deliberate change)\ngot:\n%s\nwant:\n%s", name, got, want)
+	}
+}
+
+// The commands end to end against a chain that checks scripts and a host
+// that applies the admission rules: a home made and funded, a zone
+// created, records set, read back, proven, deleted and imported, a state
+// refused before it is signed, a state that waits for a block, and two
+// origins over one record set.
+func TestCommands(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	if out := r.ok("init"); !strings.Contains(out, "(exists)") || !strings.Contains(out, "kept") {
+		t.Fatalf("a second init: %s", out)
+	}
+	if st, err := os.Stat(r.home); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("home: %v %v", st, err)
+	}
+
+	// An empty pool fails fast: no funding is made inline, and the depths
+	// are printed.
+	out := r.exits(exitPool, "create", "-domain", "example.com")
+	if !strings.Contains(out, "too shallow") || !strings.Contains(out, "record set chain outputs   0 ready") || r.chain.Sent != 0 {
+		t.Fatalf("create on an empty pool: %s (sent %d)", out, r.chain.Sent)
+	}
+
+	r.fund()
+	p := r.pool()
+	if p.RecordSets.Ready != 1 || p.Origins.Ready != 2 || p.LeavesRecordSet.Ready != 16 || p.LeavesOrigin.Ready != 16 || p.Fees.Ready < 8 || p.Fees.Pending != 0 {
+		t.Fatalf("pool after fund: %+v", p)
+	}
+	// A pool that is deep enough is left alone.
+	sent := r.chain.Sent
+	if out := r.ok("fund"); strings.Contains(out, "split ") || r.chain.Sent != sent {
+		t.Fatalf("a second fund built something: %s", out)
+	}
+
+	out = r.ok("create", "-domain", "example.com")
+	m := regexp.MustCompile(`record set ([0-9a-f]{64})\ntopic      (tm_bdns_[a-z]{28})\norigin     ([0-9a-f]{64})\ntopic      (tm_bdns_[a-z]{28})\n` +
+		`txt        _bdns\.example\.com\. TXT "v=bdns1 zone=([a-z]{28}) key=(0[23][0-9a-f]{64})"\n`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("create printed:\n%s", out)
+	}
+	set, origin := m[1], m[3]
+	if m[4] != "tm_bdns_"+m[5] || strings.Count(out, "admitted") != 2 {
+		t.Fatalf("create printed:\n%s", out)
+	}
+	if p := r.pool(); p.RecordSets.Ready != 0 || p.Origins.Ready != 1 || p.LeavesRecordSet.Ready != 15 || p.LeavesOrigin.Ready != 15 {
+		t.Fatalf("pool after create: %+v", p)
+	}
+
+	// Records, in zone file form. Each state is built on a mined one: the
+	// chain mines what it is sent, and the next command takes the proof.
+	r.ok("set", "www", "300", "A", "192.0.2.1", "192.0.2.2")
+	r.ok("set", "@", "3600", "MX", "10 mail", "20 backup.example.net.")
+	r.ok("set", "@", "300", "TXT", `"v=spf1 -all"`)
+	r.ok("set", "mail", "300", "AAAA", "2001:db8::25")
+	r.ok("set", "-origin", "example.com", "api", "60", "A", "192.0.2.9")
+	if out := r.ok("set", "www", "300", "A", "192.0.2.2", "192.0.2.1"); !strings.Contains(out, "no change") {
+		t.Fatalf("the same record set again: %s", out)
+	}
+
+	out = r.ok("show")
+	for _, want := range []string{"zone     " + set, "chain    record-set", "seq      4", "mined    yes", "@ 3600 MX 10 mail\n", "@ 3600 MX 20 backup.example.net.\n",
+		`@ 300 TXT "v=spf1 -all"`, "mail 300 AAAA 2001:db8::25\n", "www 300 A 192.0.2.1\n", "www 300 A 192.0.2.2\n"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("show lacks %q:\n%s", want, out)
+		}
+	}
+	var shown struct {
+		Seq    uint64
+		Mined  bool
+		Base   string
+		Serial uint32
+		Leaves []leafView
+	}
+	if err := json.Unmarshal([]byte(r.ok("show", "-origin", "example.com", "-json")), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if shown.Seq != 1 || shown.Base != set || shown.Serial != 2 || len(shown.Leaves) != 1 || shown.Leaves[0].Name != "api" || shown.Leaves[0].Records[0] != "192.0.2.9" {
+		t.Fatalf("show -origin: %+v", shown)
+	}
+
+	out = r.ok("log")
+	if strings.Count(out, "\nseq ") != 4 || !strings.HasPrefix(out, "seq 0 ") || !strings.Contains(out, "  + www 300 A 192.0.2.1\n") || !strings.Contains(out, "+1 -0 ~0") {
+		t.Fatalf("log:\n%s", out)
+	}
+
+	// A change and a removal, for the stream.
+	r.ok("set", "www", "600", "A", "192.0.2.1")
+	r.ok("delete", "mail", "AAAA")
+	if out := r.exits(exitFailed, "delete", "mail"); !strings.Contains(out, "nothing to delete") {
+		t.Fatalf("deleting what is not there: %s", out)
+	}
+	follow := r.ok("follow", "-once")
+	golden(t, "follow.golden", normal(follow))
+	lines := strings.Split(strings.TrimSpace(follow), "\n")
+	if len(lines) != 7 {
+		t.Fatalf("follow printed %d lines", len(lines))
+	}
+	if tail := r.ok("follow", "-once", "-from", "5"); tail != strings.Join(lines[5:], "\n")+"\n" {
+		t.Fatalf("follow -from 5:\n%s", tail)
+	}
+
+	// Proofs, verified here; a kept proof verifies against a kept state.
+	if out := r.ok("prove", "www", "A"); !strings.Contains(out, "present  www A\n  www 600 A 192.0.2.1\n") || !strings.Contains(out, "verified against root") {
+		t.Fatalf("prove www A:\n%s", out)
+	}
+	if out := r.ok("prove", "www"); !strings.Contains(out, "present  www\n") {
+		t.Fatalf("prove www:\n%s", out)
+	}
+	dir := t.TempDir()
+	proof, state := filepath.Join(dir, "proof"), filepath.Join(dir, "state")
+	if out := r.ok("prove", "-out", proof, "-state-out", state, "nowhere", "A"); !strings.Contains(out, "absent   nowhere A") {
+		t.Fatalf("prove nowhere A:\n%s", out)
+	}
+	if out := r.ok("prove", "-verify", proof, "-state", state); !strings.Contains(out, "absent   nowhere A") {
+		t.Fatalf("prove -verify:\n%s", out)
+	}
+	// The same proof against another state does not hold.
+	other := filepath.Join(dir, "other")
+	r.ok("prove", "-origin", origin, "-state-out", other, "api", "A")
+	if out := r.exits(exitVerify, "prove", "-verify", proof, "-state", other); !strings.Contains(out, "does not hold") {
+		t.Fatalf("a proof against another state: %s", out)
+	}
+
+	// A state a static check refuses is never signed: nothing is taken
+	// from the pool, nothing is recorded and nothing is sent.
+	before, _ := os.ReadFile(statePath(r.home))
+	sent, admitted := r.chain.Sent, r.eng.admitted
+	if out := r.exits(exitCheck, "set", "@", "300", "CNAME", "www"); !strings.Contains(out, "check C4 (cname)") || !strings.Contains(out, "nothing was signed") {
+		t.Fatalf("a CNAME at the apex: %s", out)
+	}
+	if out := r.exits(exitCheck, "set", "www", "300", "SOA", "ns hostmaster 1 7200 900 1209600 300"); !strings.Contains(out, "check C3 (renderer-type)") {
+		t.Fatalf("an SOA: %s", out)
+	}
+	if after, _ := os.ReadFile(statePath(r.home)); !bytes.Equal(before, after) || r.chain.Sent != sent || r.eng.admitted != admitted {
+		t.Fatal("a refused state left a trace")
+	}
+
+	// A master file for the domain, into one state.
+	zone := filepath.Join(dir, "example.com.zone")
+	if err := os.WriteFile(zone, []byte(`$TTL 300
+@   IN SOA ns1 hostmaster 1 7200 900 1209600 300
+@   IN NS  ns1
+@   IN NS  ns2.example.net.
+ns1 IN A   192.0.2.53
+www IN A   192.0.2.1
+www.example.com. 300 IN AAAA 2001:db8::1
+ftp IN CNAME www.example.com.
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.exits(0, "import", zone); !strings.Contains(out, "left out 1 SOA record(s)") || !strings.Contains(out, "5 record set(s) read") {
+		t.Fatalf("import: %s", out)
+	}
+	out = r.ok("show")
+	for _, want := range []string{"@ 300 NS ns1\n", "@ 300 NS ns2.example.net.\n", "ftp 300 CNAME www\n", "www 300 AAAA 2001:db8::1\n", "ns1 300 A 192.0.2.53\n"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("show after import lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "MX") || strings.Contains(out, "SOA") {
+		t.Fatalf("import kept what it replaces:\n%s", out)
+	}
+
+	// A state that has no block yet is answered at once, and the next
+	// state waits for it: the command says so and does not wait.
+	r.chain.SetHold(true)
+	r.ok("set", "a", "60", "A", "192.0.2.10")
+	if out := r.ok("show"); !strings.Contains(out, "mined    no: believed until") || !strings.Contains(out, "a 60 A 192.0.2.10\n") {
+		t.Fatalf("an unmined state:\n%s", out)
+	}
+	if out := r.exits(exitUnmined, "set", "b", "60", "A", "192.0.2.11"); !strings.Contains(out, "not mined yet") {
+		t.Fatalf("a state on an unmined one: %s", out)
+	}
+	if out := r.exits(exitUnmined, "confirm"); !strings.Contains(out, "not mined yet") {
+		t.Fatalf("confirm before the block: %s", out)
+	}
+	r.chain.Mine()
+	r.chain.SetHold(false)
+	if out := r.ok("confirm"); !strings.Contains(out, "mined at height") || !strings.Contains(out, "(mined)") {
+		t.Fatalf("confirm after the block: %s", out)
+	}
+	r.ok("set", "b", "60", "A", "192.0.2.11")
+
+	// A second origin over the record set, and a leaf scoped to each.
+	out = r.ok("origin", "add", "-domain", "example.org")
+	m = regexp.MustCompile(`origin     ([0-9a-f]{64})\n`).FindStringSubmatch(out)
+	if m == nil || !strings.Contains(out, `txt        _bdns.example.org. TXT "v=bdns1 zone=`) {
+		t.Fatalf("origin add printed:\n%s", out)
+	}
+	second := m[1]
+	r.ok("set", "-scope", "example.com", "shop", "60", "A", "192.0.2.80")
+	r.ok("set", "-scope", second, "shop", "60", "A", "192.0.2.81")
+	r.ok("set", "-origin", "example.org", "own", "60", "TXT", `"second"`)
+	out = r.ok("show", "-zone", set)
+	if !strings.Contains(out, "shop 60 A 192.0.2.80 ; scope "+origin+"\n") || !strings.Contains(out, "shop 60 A 192.0.2.81 ; scope "+second+"\n") {
+		t.Fatalf("scoped leaves:\n%s", out)
+	}
+	if strings.Count(out, "accepts  ") != 1 || len(regexp.MustCompile(`accepts  [0-9a-f]{64} [0-9a-f]{64}\n`).FindString(out)) == 0 {
+		t.Fatalf("the record set lists two commitments:\n%s", out)
+	}
+	if out := r.ok("prove", "-scope", second, "shop", "A"); !strings.Contains(out, "192.0.2.81") {
+		t.Fatalf("prove a scoped leaf:\n%s", out)
+	}
+	if out := r.ok("prove", "shop", "A"); !strings.Contains(out, "absent   shop A") {
+		t.Fatalf("the unscoped leaf is absent:\n%s", out)
+	}
+	if out := r.ok("show", "-origin", second); !strings.Contains(out, `own 60 TXT "second"`) || !strings.Contains(out, "base     "+set) {
+		t.Fatalf("the second origin:\n%s", out)
+	}
+
+	// The origin chain outputs are spent: a third origin fails fast.
+	if out := r.exits(exitPool, "origin", "add", "-domain", "example.net"); !strings.Contains(out, "origin chain outputs       0 ready") {
+		t.Fatalf("a third origin: %s", out)
+	}
+
+	// A host that is down is reported, and the state is kept and sent again.
+	r.eng.mu.Lock()
+	r.eng.down = true
+	r.eng.mu.Unlock()
+	if out := r.exits(exitHosts, "set", "c", "60", "A", "192.0.2.12"); !strings.Contains(out, "host "+r.engURL) || !strings.Contains(out, "bdns confirm sends it again") {
+		t.Fatalf("a host that is down: %s", out)
+	}
+	r.eng.mu.Lock()
+	r.eng.down = false
+	r.eng.mu.Unlock()
+	if out := r.ok("confirm", "-zone", set); !strings.Contains(out, "admitted (mined)") {
+		t.Fatalf("confirm to a host that is back: %s", out)
+	}
+	if out := r.ok("show"); !strings.Contains(out, "c 60 A 192.0.2.12\n") {
+		t.Fatalf("after the host is back:\n%s", out)
+	}
+}
+
+// A wallet on this machine holds the identity: init names it, and the
+// coin stays in the home.
+func TestWireWallet(t *testing.T) {
+	r := newRig(t)
+	e, err := bwallet.Create(filepath.Join(t.TempDir(), "wallet"), Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(wirewallet.Serve(e))
+	t.Cleanup(srv.Close)
+	out, errw, code := r.runIn(r.home, "init", "-network", "regtest", "-chain", "asset:"+r.url, "-settle", "arcade:"+r.url+"/arcade",
+		"-headers", r.url, "-hosts", r.engURL, "-wallet", srv.URL)
+	if code != 0 || !strings.Contains(out, "identity "+e.Signer().IdentityHex()) {
+		t.Fatalf("init -wallet: %d %s%s", code, out, errw)
+	}
+	if _, err := os.Stat(filepath.Join(walletDir(r.home), "identity.json")); err == nil {
+		t.Fatal("a key file was made beside a wallet that holds the identity")
+	}
+	r.fund()
+	out = r.ok("create")
+	if strings.Count(out, "admitted") != 2 || !strings.Contains(out, "key="+e.Signer().IdentityHex()) {
+		t.Fatalf("create with a wire wallet:\n%s", out)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	if out := r.ok("show"); !strings.Contains(out, "www 300 A 192.0.2.1\n") {
+		t.Fatalf("show:\n%s", out)
+	}
+}
+
+// The command line: what is refused before a home is opened.
+func TestUsage(t *testing.T) {
+	r := newRig(t)
+	for name, args := range map[string][]string{
+		"no home":         {"pool"},
+		"unknown command": {"mint"},
+		"unknown flag":    {"pool", "-nope"},
+	} {
+		if _, _, code := r.run(args...); code != exitUsage {
+			t.Errorf("%s: exit %d", name, code)
+		}
+	}
+	r.init(r.home)
+	for name, args := range map[string][]string{
+		"set too short":      {"set", "www", "300", "A"},
+		"a bad type":         {"prove", "www", "NOPE"},
+		"origin with scope":  {"set", "-origin", strings.Repeat("ab", 32), "-scope", strings.Repeat("cd", 32), "www", "300", "A", "192.0.2.1"},
+		"fund two ways":      {"fund", "-txid", strings.Repeat("ab", 32), "-blocks", "1"},
+		"a bad domain":       {"create", "-domain", "nodots"},
+		"a bad recovery key": {"create", "-recovery", "02"},
+		"no chain":           {"confirm"},
+		"verify, no state":   {"prove", "-verify", "x"},
+	} {
+		if out, errw, code := r.run(args...); code != exitUsage {
+			t.Errorf("%s: exit %d %s%s", name, code, out, errw)
+		}
+	}
+	if out, _, code := r.run("version"); code != 0 || !strings.HasPrefix(out, "bdns ") {
+		t.Errorf("version: %d %s", code, out)
+	}
+	if out, _, code := r.run("pool", "-h"); code != 0 || out != "" {
+		t.Errorf("pool -h: %d %s", code, out)
+	}
+}
+
+// lockedBuffer is a writer a test reads while a command writes it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) lines() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := strings.TrimSpace(l.b.String())
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// follow streams: a state is printed when the host first answers it, and
+// again when it has mined.
+func TestFollowStream(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var out, errw lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		c := &cli{stdin: strings.NewReader(""), out: &out, errw: &errw, now: func() time.Time { return r.now }, poll: 20 * time.Millisecond}
+		done <- c.run(ctx, []string{"follow", "-home", r.home, "-interval", "20ms", "-from", "1"})
+	}()
+	wait := func(n int) []event {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for len(out.lines()) < n {
+			if time.Now().After(deadline) {
+				t.Fatalf("follow printed %d line(s), want %d: %v %v", len(out.lines()), n, out.lines(), errw.lines())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		var evs []event
+		for _, l := range out.lines() {
+			var e event
+			if err := json.Unmarshal([]byte(l), &e); err != nil {
+				t.Fatalf("%q: %v", l, err)
+			}
+			evs = append(evs, e)
+		}
+		return evs
+	}
+	r.chain.SetHold(true)
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	evs := wait(1)
+	if evs[0].Seq != 1 || evs[0].Mined || len(evs[0].Added) != 1 || evs[0].Added[0].Name != "www" {
+		t.Fatalf("the unmined state: %+v", evs[0])
+	}
+	r.chain.Mine()
+	r.chain.SetHold(false)
+	evs = wait(2)
+	if evs[1].Seq != 1 || !evs[1].Mined || evs[1].Txid != evs[0].Txid || len(evs[1].Added) != 1 {
+		t.Fatalf("the state once mined: %+v", evs[1])
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.2")
+	evs = wait(3)
+	if evs[2].Seq != 2 || len(evs[2].Changed) != 1 || evs[2].Changed[0].Records[0] != "192.0.2.2" {
+		t.Fatalf("the next state: %+v", evs[2])
+	}
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("follow ended with %d: %v", code, errw.lines())
+	}
+}
+
+// A token the network refuses is dropped: the chain is back at the state
+// before it, its fee coin is back in the wallet, and the next state is
+// built as if it had not been.
+func TestRefusedToken(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	r.ok("confirm")
+	before := r.pool()
+	r.chain.Refuse = func(*transaction.Transaction) string { return "bad-txns" }
+	if out := r.exits(exitFailed, "set", "www", "300", "A", "192.0.2.2"); !strings.Contains(out, "was refused and is dropped") {
+		t.Fatalf("a refused token: %s", out)
+	}
+	r.chain.Refuse = nil
+	if after := r.pool(); after.Fees != before.Fees {
+		t.Fatalf("fee coins %+v, were %+v", after.Fees, before.Fees)
+	}
+	if out := r.ok("show"); !strings.Contains(out, "seq      1") || !strings.Contains(out, "www 300 A 192.0.2.1\n") {
+		t.Fatalf("after the refusal:\n%s", out)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.3")
+	if out := r.ok("show"); !strings.Contains(out, "seq      2") || !strings.Contains(out, "www 300 A 192.0.2.3\n") {
+		t.Fatalf("the next state:\n%s", out)
+	}
+}
+
+func (r *rig) state() *State {
+	r.t.Helper()
+	raw, err := os.ReadFile(statePath(r.home))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var st State
+	if err := json.Unmarshal(raw, &st); err != nil {
+		r.t.Fatal(err)
+	}
+	return &st
+}
+
+// A split is ready only once its fee coins and change are in the wallet:
+// when they cannot be added it stays pending, and the next run adds them.
+// While it waits for its block its change is not counted as a fee coin.
+func TestSplitCollectedOnce(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	add := walletAdd
+	t.Cleanup(func() { walletAdd = add })
+	failing := false
+	walletAdd = func(p *bwallet.Pool, outs ...bwallet.Output) (int, error) {
+		if failing {
+			return 0, errors.New("disk full")
+		}
+		return add(p, outs...)
+	}
+	m := regexp.MustCompile(`fund address (\S+)`).FindStringSubmatch(r.ok("fund", "-no-split"))
+	if _, err := r.chain.Generate(1, m[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.chain.Generate(testchain.Maturity, "mfWxJ45yp2SFn7UciZyNpvDKrzbhyfKrY8"); err != nil {
+		t.Fatal(err)
+	}
+	r.chain.SetHold(true)
+	r.ok("fund", "-from", "700")
+	st := r.state()
+	if len(st.Splits) != 1 || st.Splits[0].Fees != 8 || len(st.Splits[0].Wallet) != 9 {
+		t.Fatalf("the split: %+v", st.Splits)
+	}
+	if p := r.pool(); p.Fees.Pending != 8 || p.Fees.Ready != 0 || p.RecordSets.Pending != 1 {
+		t.Fatalf("pool before the block: %+v", p)
+	}
+	// Nothing more is built while the split waits.
+	sent := r.chain.Sent
+	if out := r.ok("fund"); strings.Contains(out, "split ") || r.chain.Sent != sent {
+		t.Fatalf("a second split was built: %s", out)
+	}
+	r.chain.Mine()
+	r.chain.SetHold(false)
+	failing = true
+	out := r.exits(0, "pool")
+	if !strings.Contains(out, "did not enter the wallet") || !strings.Contains(out, "record set chain outputs   0 ready, 1 waiting") {
+		t.Fatalf("a split whose outputs could not be added: %s", out)
+	}
+	if st := r.state(); st.Splits[0].BumpHex != "" {
+		t.Fatal("the split was marked mined without its outputs in the wallet")
+	}
+	failing = false
+	if p := r.pool(); p.Fees.Ready != 9 || p.Fees.Pending != 0 || p.RecordSets.Ready != 1 {
+		t.Fatalf("pool after the retry: %+v", p)
+	}
+}
+
+type killed struct{}
+
+// A command killed after a coin left the wallet and before the token it
+// pays for is recorded leaves a record of the coin, and the next command
+// returns it.
+func TestKilledBetweenTakeAndSave(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("confirm")
+	before := r.pool()
+	walletCoins := func() int {
+		p, err := bwallet.OpenPool(walletDir(r.home), Profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Count()
+	}
+	coins := walletCoins()
+	testKill = func(h *home, why string) {
+		if why != "token" {
+			return
+		}
+		h.close()
+		panic(killed{})
+	}
+	t.Cleanup(func() { testKill = nil })
+	func() {
+		defer func() {
+			if _, ok := recover().(killed); !ok {
+				t.Fatal("the command was not killed")
+			}
+		}()
+		r.run("set", "www", "300", "A", "192.0.2.1")
+	}()
+	testKill = nil
+	st := r.state()
+	if len(st.Taken) != 1 || st.Taken[0].For != "token" || walletCoins() != coins-1 {
+		t.Fatalf("after the kill: taken %+v, wallet %d (was %d)", st.Taken, walletCoins(), coins)
+	}
+	if st.Chains[r.onlyChain(st, "record-set")].Tip.Seq != 0 {
+		t.Fatal("a token was recorded")
+	}
+	// The next open returns the coin, and nothing of the pool is lost.
+	_, errw, code := r.run("pool")
+	if code != 0 || !strings.Contains(errw, "is returned to the wallet") {
+		t.Fatalf("reopen: %d %s", code, errw)
+	}
+	if after := r.pool(); after != before || walletCoins() != coins || len(r.state().Taken) != 0 {
+		t.Fatalf("after the reopen: %+v, was %+v; wallet %d, was %d", after, before, walletCoins(), coins)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+}
+
+func (r *rig) onlyChain(st *State, kind string) string {
+	r.t.Helper()
+	for id, c := range st.Chains {
+		if c.Kind == kind {
+			return id
+		}
+	}
+	r.t.Fatalf("no %s", kind)
+	return ""
+}
+
+// A dropped token gives back everything it took: a first token its chain
+// output and leaves output, a later one its fee coin and leaves output.
+// An output the network shows spent by another transaction is not given
+// back: it is recorded and reported.
+func TestDroppedTokenGivesBack(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	before := r.pool()
+	r.chain.Refuse = func(*transaction.Transaction) string { return "bad-txns" }
+	if out := r.exits(exitFailed, "create", "-domain", "example.com"); strings.Count(out, "was refused and is dropped") != 2 {
+		t.Fatalf("a refused create: %s", out)
+	}
+	r.chain.Refuse = nil
+	if after := r.pool(); after != before {
+		t.Fatalf("pool after a refused create: %+v, was %+v", after, before)
+	}
+	if st := r.state(); len(st.Chains) != 0 || len(st.Spent) != 0 {
+		t.Fatalf("state after a refused create: %+v", st)
+	}
+	r.ok("create", "-domain", "example.com")
+	r.ok("confirm")
+
+	before = r.pool()
+	r.chain.Refuse = func(*transaction.Transaction) string { return "bad-txns" }
+	r.exits(exitFailed, "set", "www", "300", "A", "192.0.2.1")
+	if after := r.pool(); after != before {
+		t.Fatalf("pool after a refused set: %+v, was %+v", after, before)
+	}
+
+	// The same, with the fee coin spent by another transaction meanwhile.
+	other := strings.Repeat("ee", 32)
+	r.chain.Refuse = func(tx *transaction.Transaction) string {
+		in := tx.Inputs[len(tx.Inputs)-1]
+		r.chain.SpendElsewhere(in.SourceTXID.String(), in.SourceTxOutIndex, other)
+		return "bad-txns-inputs-spent"
+	}
+	out := r.exits(exitFailed, "set", "www", "300", "A", "192.0.2.1")
+	r.chain.Refuse = nil
+	if !strings.Contains(out, "is spent by "+other) || !strings.Contains(out, "not handed out again") {
+		t.Fatalf("a token whose coin is spent elsewhere: %s", out)
+	}
+	after := r.pool()
+	if after.Fees.Ready != before.Fees.Ready-1 || after.LeavesRecordSet != before.LeavesRecordSet {
+		t.Fatalf("pool after a double spend: %+v, was %+v", after, before)
+	}
+	if st := r.state(); len(st.Spent) != 1 || st.Spent[0].By != other {
+		t.Fatalf("spent elsewhere: %+v", st.Spent)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+}
+
+// A host whose answer leaves out the transaction of a chain's anchor
+// cannot show that the first token spends a chain output of the genesis
+// key: the read fails.
+func TestAnchorParentRequired(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("show")
+	r.eng.mu.Lock()
+	r.eng.strip = func(beef []byte) []byte {
+		tx, err := transaction.NewTransactionFromBEEF(beef)
+		if err != nil {
+			t.Error(err)
+			return beef
+		}
+		mp, _, ok := r.chain.Proof(tx.TxID().String())
+		if !ok {
+			return beef
+		}
+		// The token alone, with its own proof.
+		tx.MerklePath = mp
+		for _, in := range tx.Inputs {
+			in.SourceTransaction = nil
+		}
+		alone, err := tx.BEEF()
+		if err != nil {
+			t.Error(err)
+			return beef
+		}
+		return alone
+	}
+	r.eng.mu.Unlock()
+	if out := r.exits(exitVerify, "show"); !strings.Contains(out, "does not carry the transaction of its anchor") {
+		t.Fatalf("a stripped anchor: %s", out)
+	}
+}
+
+func TestEdges(t *testing.T) {
+	r := newRig(t)
+	// A new home names its hosts.
+	if _, errw, code := r.runIn(r.home, "init", "-network", "regtest", "-chain", "asset:"+r.url, "-settle", "arcade:"+r.url+"/arcade", "-headers", r.url); code != exitUsage || !strings.Contains(errw, "-hosts") {
+		t.Fatalf("init with no hosts: %d %s", code, errw)
+	}
+	if _, err := os.Stat(r.home); err == nil {
+		t.Fatal("a refused init made the home")
+	}
+	r.init(r.home)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	// A from past the chain's end prints nothing.
+	for _, from := range []string{"1", "18446744073709551615"} {
+		if out := r.ok("log", "-from", from); out != "" {
+			t.Fatalf("log -from %s: %s", from, out)
+		}
+		if out := r.ok("follow", "-once", "-from", from); out != "" {
+			t.Fatalf("follow -from %s: %s", from, out)
+		}
+	}
+}
