@@ -349,17 +349,20 @@ it sends the latest state as above.
 
 | Source | Cost | When |
 | --- | --- | --- |
-| `pieces/` | none | the latest two states |
+| `pieces/` | none | the latest two states, and carriers an earlier `-repiece` minted |
 | another host of `config.json` that holds the state (its `leaves` answer) | none: the same carriers, held to the state's `data` and `size` | any state |
-| new carriers, from the object under `objects/` | one leaves output of the pool a piece | only with `-repiece` |
+| new carriers, from the object under `objects/` | one leaves output of the pool a piece | only with `-repiece`, and only when the host refuses the token sent alone |
 
 A carrier spends a leaves output, and the home does not keep which output
 an old state's carriers spent, so a carrier cannot be rebuilt as it was.
-`confirm` spends nothing new unless told: without `-repiece` a state whose
-pieces neither the home nor another host has is sent alone, and a host
-that lacks them refuses it (`no-leaves`); the line says to run
-`bdns confirm -repiece`. The outputs `-repiece` spends are recorded spent
-before anything is sent, as a publish does.
+A state whose pieces neither the home nor another host has is first sent
+alone: the host may hold its object from an earlier state. A host that
+lacks them refuses it (`no-leaves`), and the line says to run
+`bdns confirm -repiece`. With `-repiece` the refused token gets new
+carriers and goes again. They are written under `pieces/` and recorded
+(`repieced` in `state.json`) with the outputs they spend before anything
+is sent, so a later run whose send must be tried again sends the same
+carriers and spends nothing more.
 
 ### show, log
 

@@ -80,6 +80,9 @@ type Chain struct {
 	Prev *Token `json:"prev,omitempty"`
 	// Objects are the leaves objects whose pieces were published.
 	Objects []string `json:"objects,omitempty"`
+	// Repieced are carriers bdns confirm -repiece minted again for an
+	// earlier state, kept under pieces/, by the object's data.
+	Repieced map[string][]string `json:"repieced,omitempty"`
 }
 
 func (c *Chain) kind() zonerec.Chain { return zonerec.Chain(c.Kind) }

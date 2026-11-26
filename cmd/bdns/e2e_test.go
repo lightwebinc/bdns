@@ -926,6 +926,12 @@ func TestUnrenderableState(t *testing.T) {
 	}
 }
 
+func (e *engine) setFail(fail func(tx *transaction.Transaction) bool) {
+	e.mu.Lock()
+	e.fail = fail
+	e.mu.Unlock()
+}
+
 func (e *engine) setDown(down bool) {
 	e.mu.Lock()
 	e.down = down
@@ -988,24 +994,57 @@ func TestConfirmBringsHostLevel(t *testing.T) {
 	}
 	onB(6)
 
-	// No other host to give the earliest state's pieces: confirm says so,
-	// and -repiece mints them again from objects/, one leaves output each.
-	miss("f", "g", "h")
+	// A state whose object the host holds from an earlier state needs no
+	// pieces: with no other host up, it goes alone and nothing is minted.
+	b.setDown(true)
+	r.exits(exitHosts, "delete", "e")
+	r.exits(exitHosts, "set", "g", "60", "A", "192.0.2.7")
+	r.exits(exitHosts, "set", "h", "60", "A", "192.0.2.7")
+	b.setDown(false)
 	r.eng.setDown(true)
-	if out := r.exits(exitHosts, "confirm", "-zone", set); !strings.Contains(out, "bringing it level: seq 7") || !strings.Contains(out, "confirm -repiece") {
-		t.Fatalf("confirm with no source of pieces:\n%s", out)
-	}
 	before := r.pool().LeavesRecordSet.Ready
-	if out := r.exits(exitHosts, "confirm", "-repiece", "-zone", set); !strings.Contains(out, "seq 7 to 8: brought level: 2 earlier state(s) sent mined, 2 leaves piece(s)") {
-		t.Fatalf("confirm -repiece:\n%s", out)
+	if out := r.exits(exitHosts, "confirm", "-repiece", "-zone", set); !strings.Contains(out, "seq 7 to 8: brought level: 2 earlier state(s) sent mined, 1 leaves piece(s)") {
+		t.Fatalf("confirm -repiece, an object the host holds:\n%s", out)
 	}
-	if after := r.pool().LeavesRecordSet.Ready; after != before-1 {
-		t.Fatalf("leaves outputs %d, were %d: one piece was minted again", after, before)
+	if after := r.pool().LeavesRecordSet.Ready; after != before {
+		t.Fatalf("leaves outputs %d, were %d: nothing was to be minted", after, before)
 	}
 	r.eng.setDown(false)
 	r.ok("confirm", "-zone", set)
 	onB(9)
-	if out := r.ok("show", "-zone", set, "-host", bsrv.URL); !strings.Contains(out, "seq      9") || !strings.Contains(out, "h 60 A 192.0.2.7\n") {
+
+	// No other host to give the earliest state's pieces: confirm says so,
+	// and -repiece mints them again from objects/, one leaves output each,
+	// kept, so a run whose send fails is followed by one that spends
+	// nothing more.
+	miss("i", "j", "k")
+	r.eng.setDown(true)
+	if out := r.exits(exitHosts, "confirm", "-zone", set); !strings.Contains(out, "bringing it level: seq 10") || !strings.Contains(out, "confirm -repiece") {
+		t.Fatalf("confirm with no source of pieces:\n%s", out)
+	}
+	before = r.pool().LeavesRecordSet.Ready
+	b.setFail(func(tx *transaction.Transaction) bool {
+		st, _, err := zonerec.ReadState(tx)
+		return err == nil && st.Seq() == 10
+	})
+	if out := r.exits(exitHosts, "confirm", "-repiece", "-zone", set); !strings.Contains(out, "bringing it level: seq 10") {
+		t.Fatalf("confirm -repiece, the token not taken:\n%s", out)
+	}
+	minted := r.pool().LeavesRecordSet.Ready
+	if minted != before-1 || len(r.state().Chains[set].Repieced) != 1 {
+		t.Fatalf("leaves outputs %d, were %d; kept %v", minted, before, r.state().Chains[set].Repieced)
+	}
+	b.setFail(nil)
+	if out := r.exits(exitHosts, "confirm", "-repiece", "-zone", set); !strings.Contains(out, "seq 10 to 11: brought level: 2 earlier state(s) sent mined, 2 leaves piece(s)") {
+		t.Fatalf("confirm -repiece:\n%s", out)
+	}
+	if after := r.pool().LeavesRecordSet.Ready; after != minted {
+		t.Fatalf("leaves outputs %d, were %d: the kept carriers were minted again", after, minted)
+	}
+	r.eng.setDown(false)
+	r.ok("confirm", "-zone", set)
+	onB(12)
+	if out := r.ok("show", "-zone", set, "-host", bsrv.URL); !strings.Contains(out, "seq      12") || !strings.Contains(out, "k 60 A 192.0.2.7\n") {
 		t.Fatalf("show on host b:\n%s", out)
 	}
 }

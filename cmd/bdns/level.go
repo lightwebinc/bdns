@@ -36,9 +36,11 @@ import (
 //
 // The pieces of a state come, in order, from the carriers the home keeps
 // (the latest two states), from another configured host that holds the
-// state (the same carriers, so no conflict and no cost), or, with
-// confirm -repiece, from carriers minted again from the object the home
-// keeps under objects/, each spending a new leaves output of the pool.
+// state (the same carriers, so no conflict and no cost). Failing those
+// the token is sent alone, since the host may hold the object from an
+// earlier state; with confirm -repiece, a token the host refuses then has
+// its pieces minted again from the object under objects/, each spending a
+// new leaves output, kept under pieces/ so no later run mints them again.
 
 // maxLevel bounds how many states one host is sent to bring it level.
 const maxLevel = 1000
@@ -62,6 +64,11 @@ func (h *home) pastTx(ctx context.Context, id string, c *Chain, seq uint64) (*tr
 		h.past = map[string]map[uint64]*transaction.Transaction{}
 	}
 	m := h.past[id]
+	// Read again from the tip when the chain moved since: what is kept is
+	// walked back from the tip and must reach it.
+	if t := m[c.Tip.Seq]; t == nil || t.TxID().String() != c.Tip.Txid {
+		m = nil
+	}
 	if m == nil {
 		m = map[uint64]*transaction.Transaction{}
 		tx, err := c.Tip.tx()
@@ -87,6 +94,9 @@ func (h *home) pastTx(ctx context.Context, id string, c *Chain, seq uint64) (*tr
 			return nil, fmt.Errorf("seq %d is %d states before the earliest the home keeps: at most %d are read back", seq, lo-seq, maxLevel)
 		}
 		for lo > seq {
+			if m[lo] == nil {
+				return nil, fmt.Errorf("the token at seq %d is not read", lo)
+			}
 			parent, err := h.parentToken(ctx, zone, m[lo], lo)
 			if err != nil {
 				return nil, err
@@ -114,6 +124,9 @@ func (h *home) pastTx(ctx context.Context, id string, c *Chain, seq uint64) (*tr
 func (h *home) parentToken(ctx context.Context, zone [32]byte, child *transaction.Transaction, seq uint64) (*transaction.Transaction, error) {
 	if seq == 0 {
 		return nil, errors.New("the first state spends no token")
+	}
+	if child == nil {
+		return nil, fmt.Errorf("the token at seq %d is not read", seq)
 	}
 	cst, _, err := zonerec.ReadState(child)
 	if err != nil {
@@ -283,6 +296,21 @@ func (h *home) level(ctx context.Context, host, id string, c *Chain) ([]*levelOn
 			}
 		}
 		held, err := submit(ctx, host, topic, beef)
+		if err != nil && one.pieces == nil && one.from != "" && h.repiece {
+			// The token went alone, in case the host holds the object from
+			// an earlier state; refused, its pieces are minted again (once:
+			// kept under pieces/ for the next run) and it goes once more.
+			if one.pieces, err = h.repieceOf(ctx, c, st); err != nil {
+				return sent, fmt.Errorf("seq %d: %w", seq, err)
+			}
+			one.from = ""
+			for i, raw := range one.pieces {
+				if _, err := submit(ctx, host, topic, raw); err != nil && !strings.Contains(err.Error(), "refused, held") {
+					return sent, fmt.Errorf("seq %d: leaves piece %d of %d, minted again: %w", seq, i+1, len(one.pieces), err)
+				}
+			}
+			held, err = submit(ctx, host, topic, beef)
+		}
 		if err != nil {
 			if one.pieces == nil && one.from != "" {
 				err = fmt.Errorf("%w (%s)", err, one.from)
@@ -302,7 +330,8 @@ func (h *home) level(ctx context.Context, host, id string, c *Chain) ([]*levelOn
 }
 
 // piecesOf are the carriers of a state's leaves pieces for one host: the
-// home's own, another host's, or with -repiece new ones. None found is not
+// home's own (a latest state's, or ones minted again on an earlier run),
+// or another host's. None found is not
 // an error, since the host may hold the object from an earlier state: the
 // text then says why there are none, for the host's refusal.
 func (h *home) piecesOf(ctx context.Context, host, id string, c *Chain, st *zonerec.State) ([][]byte, string, error) {
@@ -326,6 +355,10 @@ func (h *home) piecesOf(ctx context.Context, host, id string, c *Chain, st *zone
 			return out, "the home's", nil
 		}
 	}
+	data := st.Data()
+	if out, ok := h.keptPieces(c.Repieced[hex.EncodeToString(data[:])]); ok {
+		return out, "the home's, minted again before", nil
+	}
 	zone, _ := parseID(id)
 	seq := st.Seq()
 	for _, other := range h.cfg.Hosts {
@@ -340,14 +373,23 @@ func (h *home) piecesOf(ctx context.Context, host, id string, c *Chain, st *zone
 			return out, "host " + other + "'s", nil
 		}
 	}
-	if !h.repiece {
-		return nil, "its leaves pieces are not kept here and no other host gave them: if the host lacks them, bdns confirm -repiece mints them again from objects/, one leaves output each", nil
+	return nil, "its leaves pieces are not kept here and no other host gave them: if the host lacks them, bdns confirm -repiece mints them again from objects/, one leaves output each", nil
+}
+
+// keptPieces reads carriers kept under pieces/, all or none.
+func (h *home) keptPieces(ids []string) ([][]byte, bool) {
+	if len(ids) == 0 {
+		return nil, false
 	}
-	out, err := h.repieceOf(ctx, c.kind(), st)
-	if err != nil {
-		return nil, "", err
+	var out [][]byte
+	for _, p := range ids {
+		raw, err := os.ReadFile(h.piecePath(p))
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, raw)
 	}
-	return out, "minted again", nil
+	return out, true
 }
 
 // peerPieces are another host's carriers of a state's pieces, held to the
@@ -394,9 +436,12 @@ func peerPieces(zone [32]byte, st *zonerec.State, outs []lookup.Output) ([][]byt
 }
 
 // repieceOf mints a state's pieces again from the object under objects/,
-// each on a carrier that spends a new leaves output. The outputs are
-// recorded spent before anything is sent.
-func (h *home) repieceOf(ctx context.Context, kind zonerec.Chain, st *zonerec.State) ([][]byte, error) {
+// each on a carrier that spends a new leaves output. The carriers are
+// written under pieces/ and recorded with the outputs they spend before
+// anything is sent, so a later run sends the same carriers again and
+// spends nothing more.
+func (h *home) repieceOf(ctx context.Context, c *Chain, st *zonerec.State) ([][]byte, error) {
+	kind := c.kind()
 	data := st.Data()
 	object, err := os.ReadFile(h.objectPath(hex.EncodeToString(data[:])))
 	if err != nil {
@@ -411,6 +456,7 @@ func (h *home) repieceOf(ctx context.Context, kind zonerec.Chain, st *zonerec.St
 		return nil, err
 	}
 	var out [][]byte
+	var ids []string
 	for i, p := range ps {
 		rec, err := p.Encode()
 		if err != nil {
@@ -428,11 +474,18 @@ func (h *home) repieceOf(ctx context.Context, kind zonerec.Chain, st *zonerec.St
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, raw)
+		if err := h.writeBlob(h.piecePath(tx.TxID().String()), raw); err != nil {
+			return nil, err
+		}
+		out, ids = append(out, raw), append(ids, tx.TxID().String())
 	}
 	for _, r := range refs {
 		use(r)
 	}
+	if c.Repieced == nil {
+		c.Repieced = map[string][]string{}
+	}
+	c.Repieced[hex.EncodeToString(data[:])] = ids
 	if err := h.save(); err != nil {
 		return nil, err
 	}

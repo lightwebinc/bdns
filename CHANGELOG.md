@@ -14,7 +14,12 @@ until 1.0, a minor release may change the configuration.
   `bdns confirm`, not two. A `record_set` that is not the origin's `base`
   is not rendered (`no-record-set`), and the ask follows the `base`.
 - `confirm -repiece`: mint an earlier state's leaves pieces again from
-  `objects/`, one leaves output each, for a host that lacks them.
+  `objects/`, one leaves output each, for a host that refuses the state
+  sent alone. The carriers are kept under `pieces/`, so a later run spends
+  nothing more.
+- `module`: `Refused` has `Refused() bool`. A host that knows the
+  convention answers a refusal with a 4xx, not a 500, so a publisher can
+  tell refused from broken.
 
 ### Fixed
 
