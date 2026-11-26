@@ -5,6 +5,13 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Fixed
+
+- A chain whose first token a host took already mined did not verify: the
+  host keeps the proven token without the transaction of its anchor. The
+  reader (`show`, `log`, `prove`, `render`) now reads that transaction
+  from its own chain view, held to the anchor's txid.
+
 ## 0.1.0 - 2026-11-26
 
 ### Added

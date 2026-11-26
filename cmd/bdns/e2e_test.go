@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -758,9 +759,11 @@ func TestDroppedTokenGivesBack(t *testing.T) {
 	r.ok("set", "www", "300", "A", "192.0.2.1")
 }
 
-// A host whose answer leaves out the transaction of a chain's anchor
-// cannot show that the first token spends a chain output of the genesis
-// key: the read fails.
+// A host that took a chain's first token mined may keep the proven token
+// alone, without the transaction of its anchor: a real engine does. The
+// read takes that transaction from its own chain view, held to the
+// anchor's txid; a chain view that answers another transaction fails the
+// read.
 func TestAnchorParentRequired(t *testing.T) {
 	r := newRig(t)
 	r.init(r.home)
@@ -791,8 +794,39 @@ func TestAnchorParentRequired(t *testing.T) {
 		return alone
 	}
 	r.eng.mu.Unlock()
-	if out := r.exits(exitVerify, "show"); !strings.Contains(out, "does not carry the transaction of its anchor") {
-		t.Fatalf("a stripped anchor: %s", out)
+	r.ok("show")
+	// A chain view that answers another transaction for the anchor.
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if id, ok := strings.CutPrefix(q.URL.Path, "/api/v1/tx/"); ok {
+			for _, other := range r.chain.Txids() {
+				if other != id {
+					_, _ = w.Write(r.chain.Tx(other).Bytes())
+					return
+				}
+			}
+		}
+		r.chain.ServeHTTP(w, q)
+	}))
+	defer fake.Close()
+	cfgPath := filepath.Join(r.home, "config.json")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["chain"] = "asset:" + fake.URL
+	if raw, err = json.Marshal(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// bcommon's chain view holds the answer to the txid asked first.
+	if out := r.exits(exitFailed, "show"); !strings.Contains(out, "the transaction of its anchor, from the chain view") {
+		t.Fatalf("a wrong anchor transaction: %s", out)
 	}
 }
 
