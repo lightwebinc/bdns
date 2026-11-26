@@ -362,7 +362,9 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 	}
 	if h.st.Publisher == "" && (len(h.st.Chains) > 0 || len(h.st.Splits) > 0) {
 		// Written before the publisher key: its chains and pool outputs
-		// are under the identity, and stay there.
+		// are under the identity, and stay there. Splits are the only
+		// record of pool outputs, so a home with neither has nothing under
+		// the identity to keep.
 		h.pub, h.pubKey = h.w, h.signer.Identity
 		c.notef("this home writes its chains under its identity key %s; a new home writes them under a publisher key that does not name the identity", h.st.Identity)
 	} else {
