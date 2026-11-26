@@ -1,0 +1,8 @@
+; bdns-render 1 catalog bdns.catalog.invalid
+; Written by bdns render: the zones it wrote. Edits are overwritten.
+$ORIGIN bdns.catalog.invalid.
+@ 0 IN SOA invalid. invalid. 3 3600 600 2147483646 0
+@ 0 IN NS invalid.
+version 0 IN TXT "2"
+adrvccseqvzvdawbkxvtwssfqfwr.zones 0 IN PTR example.com.
+ahjqefkjhrzqgbscvvrntlklglti.zones 0 IN PTR example.org.

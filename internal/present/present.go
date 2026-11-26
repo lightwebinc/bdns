@@ -10,6 +10,7 @@
 package present
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -421,19 +422,116 @@ func shape(d zonerec.Data, names ...bool) bool {
 
 // Record is one record's data in presentation form, as Leaf reads it.
 func Record(typ uint16, d zonerec.Data) string {
+	if s, ok := layout(typ, d); ok {
+		return s
+	}
+	return generic(d)
+}
+
+// Master is one record as an RFC 1035 master file holds it under origin,
+// the origin's labels leftmost first: the type as the file names it and
+// the data after it. It is Record's form (a relative name stays relative,
+// for a file that sets $ORIGIN) only when that text, read back as one line
+// of a master file under origin, is exactly the data's wire bytes. Any
+// other data is written in RFC 3597 form, TYPE<n> and \# <length> <hex>
+// over the wire bytes with each name in full: nothing a leaf holds reaches
+// the file as text unless a parser gives the same bytes back.
+//
+// It is false when a name would pass 255 bytes under origin, and when the
+// data is not data of its type, for a type this package knows the layout
+// of (WellFormed): a server that knows the type refuses such a record in
+// any form, and with it the whole file.
+func Master(typ uint16, d zonerec.Data, origin []string) (typeText, text string, ok bool) {
+	wire := d.Wire(origin)
+	if wire == nil {
+		return "", "", false
+	}
+	if s, ok := layout(typ, d); ok && readsBack(typ, s, origin, wire) {
+		return TypeName(typ), s, true
+	}
+	if !wellFormed(typ, wire) {
+		return "", "", false
+	}
+	return "TYPE" + strconv.Itoa(int(typ)), fmt.Sprintf(`\# %d %s`, len(wire), hex.EncodeToString(wire)), true
+}
+
+// WellFormed reports whether the data, on the wire under origin, is data
+// of its type: for a type with a layout in the DNS library, the bytes read
+// as that layout and write back the same. Data of a type the library does
+// not know is always well formed. False too when a name would pass 255
+// bytes under origin.
+func WellFormed(typ uint16, d zonerec.Data, origin []string) bool {
+	wire := d.Wire(origin)
+	return wire != nil && wellFormed(typ, wire)
+}
+
+func wellFormed(typ uint16, wire []byte) bool {
+	if _, known := dns.TypeToRR[typ]; !known {
+		return true
+	}
+	msg := make([]byte, 0, 11+len(wire))
+	msg = append(msg, 0)
+	msg = binary.BigEndian.AppendUint16(msg, typ)
+	msg = binary.BigEndian.AppendUint16(msg, dns.ClassINET)
+	msg = binary.BigEndian.AppendUint32(msg, 0)
+	msg = binary.BigEndian.AppendUint16(msg, uint16(len(wire))) //nolint:gosec // at most 4,096 bytes a part, 16 parts
+	msg = append(msg, wire...)
+	rr, off, err := dns.UnpackRR(msg, 0)
+	if err != nil || off != len(msg) || rr == nil {
+		return false
+	}
+	back, err := rdata(rr)
+	return err == nil && bytes.Equal(back, wire)
+}
+
+// readsBack reports whether text, as the data of one record line of type
+// typ in a master file under origin, parses to exactly wire, and leaves
+// the line after it as it is: the text is read with a known record on the
+// next line, which must come back whole.
+func readsBack(typ uint16, text string, origin []string, wire []byte) bool {
+	if strings.ContainsAny(text, "\r\n\x00") {
+		return false
+	}
+	name := dns.Fqdn(strings.Join(origin, "."))
+	zp := dns.NewZoneParser(strings.NewReader("@ 0 IN "+TypeName(typ)+" "+text+"\nnext 7 IN A 192.0.2.1\n"), name, "")
+	rr, ok := zp.Next()
+	if !ok || zp.Err() != nil || rr == nil {
+		return false
+	}
+	next, ok := zp.Next()
+	if !ok || zp.Err() != nil {
+		return false
+	}
+	if a, isA := next.(*dns.A); !isA || a.Hdr.Name != "next."+name || a.Hdr.Ttl != 7 || a.A.String() != "192.0.2.1" {
+		return false
+	}
+	if _, more := zp.Next(); more || zp.Err() != nil {
+		return false
+	}
+	h := rr.Header()
+	if h.Rrtype != typ || h.Class != dns.ClassINET || h.Name != name || h.Ttl != 0 {
+		return false
+	}
+	got, err := rdata(rr)
+	return err == nil && bytes.Equal(got, wire)
+}
+
+// layout is the data in the presentation form of its type, when its parts
+// are the type's.
+func layout(typ uint16, d zonerec.Data) (string, bool) {
 	switch typ {
 	case dns.TypeNS, dns.TypeCNAME, dns.TypePTR, dns.TypeDNAME:
 		if shape(d, true) {
-			return nameText(d[0])
+			return nameText(d[0]), true
 		}
 	case dns.TypeMX:
 		if shape(d, false, true) && len(d[0].Bytes) == 2 {
-			return fmt.Sprintf("%d %s", binary.BigEndian.Uint16(d[0].Bytes), nameText(d[1]))
+			return fmt.Sprintf("%d %s", binary.BigEndian.Uint16(d[0].Bytes), nameText(d[1])), true
 		}
 	case dns.TypeSRV:
 		if shape(d, false, true) && len(d[0].Bytes) == 6 {
 			b := d[0].Bytes
-			return fmt.Sprintf("%d %d %d %s", binary.BigEndian.Uint16(b), binary.BigEndian.Uint16(b[2:]), binary.BigEndian.Uint16(b[4:]), nameText(d[1]))
+			return fmt.Sprintf("%d %d %d %s", binary.BigEndian.Uint16(b), binary.BigEndian.Uint16(b[2:]), binary.BigEndian.Uint16(b[4:]), nameText(d[1])), true
 		}
 	case dns.TypeSVCB, dns.TypeHTTPS:
 		if (shape(d, false, true) || shape(d, false, true, false)) && len(d[0].Bytes) == 2 {
@@ -446,18 +544,16 @@ func Record(typ uint16, d zonerec.Data) string {
 				f := strings.SplitN(s, " ", 3)
 				if len(f) >= 2 {
 					f[1] = nameText(d[1])
-					return strings.Join(f, " ")
+					return strings.Join(f, " "), true
 				}
 			}
 		}
 	default:
 		if shape(d, false) {
-			if s, ok := unpack(typ, d[0].Bytes); ok {
-				return s
-			}
+			return unpack(typ, d[0].Bytes)
 		}
 	}
-	return generic(d)
+	return "", false
 }
 
 // Records are a leaf's records in presentation form, in the leaf's order.

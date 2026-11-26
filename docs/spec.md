@@ -162,8 +162,9 @@ its leaves.
 `critical` a boolean, `body` a byte string of at most 1,024 bytes.
 Extensions are distinct by kind and ascending by kind. Version 1 defines
 no kind. A reader that meets a kind it does not know with `critical` true
-stops rendering that chain at that state and says so; with `critical`
-false it ignores the extension.
+stops rendering that chain at that state, and at every state after it
+(section 12.4), and says so; with `critical` false it ignores the
+extension.
 
 **A change of owner** is a state whose `owner` differs from the previous
 state's, signed by the previous owner's key.
@@ -218,8 +219,25 @@ A leaf whose name, or a name in its data, would pass 255 bytes on the wire
 under an origin's domain is not answered under that origin, and the
 renderer reports it.
 
+**The rendered serial.** The SOA serial a renderer writes is the origin
+state's `serial` plus the record set state's `seq`, the two states being
+the ones rendered. Every renderer computes it the same way, and it rises
+with either chain: a new origin state raises `serial`, a new record set
+state raises `seq`. A renderer that goes back to an earlier state, because
+an unmined state passed its `lapse` (section 12.3), writes that state's
+lower serial. A sum over 4,294,967,295 is not rendered, and the renderer
+says so.
+
 An origin does not carry its domain. A node learns the domain from its
 operator's configuration or from the control proof (section 11).
+
+**Data a server would refuse.** A record set whose data is not well formed
+for its type, for a type the renderer knows, is left out of what is written
+for a DNS server, and the renderer reports it: a server refuses a whole zone
+file for one such record. This is a renderer's rule, not an admission rule,
+and two renderers that know different types can differ on it. A publisher's
+tool refuses to write such data, so a difference needs a writer that went
+around the tool.
 
 ## 7. Identifiers, derivations, tags, topics
 
@@ -566,8 +584,13 @@ A state with a critical extension of a kind the host does not know is
 admitted and kept, so the chain stays whole on every host whatever version
 it runs, and is marked: lookups say it cannot be rendered and give no proof
 against it (section 13). The extension may change what leaves mean, so the
-host holds only the object's bytes to the state (rule 15). A later state
-without such an extension is rendered again.
+host holds only the object's bytes to the state (rule 15).
+
+The extension stops the chain, not the state. Every state after it is
+admitted by the rules above, with the checks, and is marked the same way,
+also when it carries no such extension: a host and a renderer render
+nothing at or after that state until they run a version that knows the
+kind. They do not skip the state and carry on.
 
 ### 12.5 What a host keeps, and what it does not check
 
@@ -637,8 +660,8 @@ hexadecimal and not all zero, or a `scope` with no `type`, is an error.
 | `mined` | whether the host knows the token mined (section 12.3) |
 | `height` | its block, when the host knows it |
 | `lapse` | the state's `lapse` |
-| `renderable` | false when the state has a critical extension of a kind the host does not know |
-| `critical` | that extension's kind, when there is one |
+| `renderable` | false when the state, or a state before it in the chain, has a critical extension of a kind the host does not know (section 12.4) |
+| `critical` | the kind of the first such extension in the chain, when there is one |
 | `held` | the highest `seq` the host keeps: above `seq` while an unmined state past its `lapse` is not answered |
 
 **The proof answer** is the state answer's members and, when `renderable`

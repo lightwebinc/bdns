@@ -1,0 +1,386 @@
+package render
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lightwebinc/bdns/internal/present"
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+// The SOA fields a zone takes when its configuration names none.
+const (
+	soaTTL     = 3600
+	soaRefresh = 3600
+	soaRetry   = 600
+	soaExpire  = 604800
+	soaMinimum = 300
+)
+
+func or(v, def uint32) uint32 {
+	if v == 0 {
+		return def
+	}
+	return v
+}
+
+// apexNS is the first apex NS record's target as a full name, or "".
+func apexNS(z *Zone) string {
+	for _, l := range z.Leaves {
+		if len(l.Name) != 0 || l.Type != zonerec.TypeNS {
+			continue
+		}
+		for _, d := range l.Data {
+			if len(d) != 1 || !d[0].IsName {
+				continue
+			}
+			if d[0].Absolute {
+				return strings.Join(d[0].Name, ".") + "."
+			}
+			return strings.Join(append(append([]string{}, d[0].Name...), z.Domain), ".") + "."
+		}
+	}
+	return ""
+}
+
+// MasterFile is the zone as an RFC 1035 master file: the marker, $ORIGIN,
+// the SOA the renderer synthesizes, then every leaf's records in key
+// order, each on a line with its TTL. The same zone gives the same bytes.
+// A zone with no NS record at its apex is written all the same; the second
+// result says so.
+func MasterFile(z *Zone) (file []byte, noNS bool) {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, ";%s%s %s\n", marker, z.Domain, hex.EncodeToString(z.Origin[:]))
+	b.WriteString("; Written by bdns render from the zone's chains. Edits are overwritten.\n")
+	fmt.Fprintf(&b, "$ORIGIN %s.\n", z.Domain)
+	mname, rname := z.SOA.MName, z.SOA.RName
+	ns := apexNS(z)
+	switch {
+	case mname != "":
+		mname += "."
+	case ns != "":
+		mname = ns
+	default:
+		mname = "ns." + z.Domain + "."
+	}
+	if rname == "" {
+		rname = "hostmaster." + z.Domain
+	}
+	fmt.Fprintf(&b, "@ %d IN SOA %s %s. %d %d %d %d %d\n", or(z.SOA.TTL, soaTTL), mname, rname, z.Serial,
+		or(z.SOA.Refresh, soaRefresh), or(z.SOA.Retry, soaRetry), or(z.SOA.Expire, soaExpire), or(z.SOA.Minimum, soaMinimum))
+	origin := labelsOf(z.Domain)
+	for _, l := range z.Leaves {
+		for _, d := range l.Data {
+			typ, text, ok := present.Master(l.Type, d, origin)
+			if !ok {
+				continue // Fit left such a leaf out already
+			}
+			fmt.Fprintf(&b, "%s %d IN %s %s\n", l.Name, l.TTL, typ, text)
+		}
+	}
+	return b.Bytes(), ns == ""
+}
+
+// CatalogLabel is a member zone's unique label in a catalog zone: the 28
+// letters of the origin's topic, so a domain that moves to another origin
+// is a new member, and its server starts it afresh (RFC 9432 section 5.4).
+func CatalogLabel(origin [32]byte) string { return zonerec.TopicLetters(origin) }
+
+// CatalogFile is a catalog zone (RFC 9432, version 2) of the member
+// zones, by domain: its SOA and NS, which a catalog needs and nobody
+// reads, the version, and one PTR for each member.
+func CatalogFile(name string, serial uint32, members map[string][32]byte) []byte {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, ";%scatalog %s\n", marker, name)
+	b.WriteString("; Written by bdns render: the zones it wrote. Edits are overwritten.\n")
+	fmt.Fprintf(&b, "$ORIGIN %s.\n", name)
+	fmt.Fprintf(&b, "@ 0 IN SOA invalid. invalid. %d 3600 600 2147483646 0\n", serial)
+	b.WriteString("@ 0 IN NS invalid.\n")
+	b.WriteString("version 0 IN TXT \"2\"\n")
+	domains := make([]string, 0, len(members))
+	for d := range members {
+		domains = append(domains, d)
+	}
+	sort.Strings(domains)
+	for _, d := range domains {
+		fmt.Fprintf(&b, "%s.zones 0 IN PTR %s.\n", CatalogLabel(members[d]), d)
+	}
+	return b.Bytes()
+}
+
+// catalogSerial reads the serial of a catalog file this back end wrote.
+func catalogSerial(raw []byte) uint32 {
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 7 && f[0] == "@" && f[3] == "SOA" {
+			n, _ := strconv.ParseUint(f[6], 10, 32)
+			return uint32(n)
+		}
+	}
+	return 0
+}
+
+// Knot is the back end for Knot DNS, and for any server that loads RFC
+// 1035 master files: one file a zone, <dir>/<domain>.zone, and with a
+// catalog one more, <dir>/<catalog zone>.zone, that lists them.
+type Knot struct {
+	dir     string
+	catalog string // the catalog zone's name, or ""
+	reload  []string
+	timeout time.Duration // of one run of the reload command
+	logf    func(string, ...any)
+	// run runs the reload command; a test replaces it. now is the clock
+	// the reload's back-off runs on. reloaded, when set, is told the
+	// outcome of every run.
+	run      func(ctx context.Context, argv []string, limit time.Duration) error
+	now      func() time.Time
+	reloaded func(ok bool)
+
+	// members are the zones with a file, by domain: the catalog's content.
+	members map[string][32]byte
+	// gone are the files of withdrawn zones, deleted at Flush once the
+	// catalog no longer lists them.
+	gone  []string
+	dirty bool
+	noNS  map[string]bool // zones warned of
+	// A reload that failed is run again after wait, from 1 s doubling to
+	// a minute, not at every pass.
+	wait  time.Duration
+	after time.Time
+}
+
+const zoneSuffix = ".zone"
+
+// The bounds of the reload command: how long one run may take when the
+// configuration names no time, how long its pipes are waited for after it
+// ended or was killed, and how much of its output is kept.
+const (
+	reloadTimeout = time.Minute
+	reloadGrace   = 2 * time.Second
+	reloadOutput  = 64 << 10
+	reloadRetry   = time.Second
+	reloadRetryTo = time.Minute
+)
+
+// NewKnot is a knot back end over c.
+func NewKnot(c BackendConfig, logf func(string, ...any)) *Knot {
+	k := &Knot{dir: c.Dir, logf: logf, run: runCommand, now: time.Now, timeout: reloadTimeout, members: map[string][32]byte{}, noNS: map[string]bool{}}
+	if c.Catalog {
+		k.catalog = c.CatalogZone
+	}
+	if c.Reload != nil {
+		k.reload = *c.Reload
+	}
+	if c.ReloadTimeoutSeconds > 0 {
+		k.timeout = time.Duration(c.ReloadTimeoutSeconds) * time.Second
+	}
+	return k
+}
+
+// capped keeps the first bytes written to it, up to its bound.
+type capped struct {
+	b     bytes.Buffer
+	bound int
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.bound - c.b.Len(); room > 0 {
+		c.b.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
+// runCommand runs argv for at most limit, and less when ctx ends first.
+// A process the command left behind that holds its output open does not
+// extend that: the pipes are given up reloadGrace after the command ended
+// or was killed. At most reloadOutput bytes of output are kept.
+func runCommand(ctx context.Context, argv []string, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	out := &capped{bound: reloadOutput}
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.WaitDelay = reloadGrace
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("%w (%v)", ctx.Err(), err)
+	}
+	s := strings.TrimSpace(out.b.String())
+	if len(s) > 400 {
+		s = s[:400] + "..."
+	}
+	return fmt.Errorf("%s: %w: %s", strings.Join(argv, " "), err, s)
+}
+
+func (k *Knot) Name() string { return "knot" }
+
+func (k *Knot) path(domain string) string { return filepath.Join(k.dir, domain+zoneSuffix) }
+
+// Reconcile takes the files of configured zones as the catalog's members,
+// so a zone stays on the state it was last rendered at across a restart,
+// and withdraws the files of zones no longer configured as a running
+// renderer does: at the first Flush the catalog stops listing them, the
+// server reloads, and then they are deleted.
+func (k *Knot) Reconcile(zones []ZoneConfig) error {
+	want := map[string][32]byte{}
+	for _, z := range zones {
+		want[z.Domain] = z.id
+	}
+	kept, stale, err := sweep(k.dir, zoneSuffix, ";", func(name, mark string) bool {
+		if strings.HasPrefix(mark, "catalog ") {
+			return k.catalog != "" && name == k.catalog
+		}
+		// The file of a domain now configured under another origin is
+		// another zone's.
+		id, ok := want[name]
+		return ok && mark == name+" "+hex.EncodeToString(id[:])
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range kept {
+		if name != k.catalog {
+			k.members[name] = want[name]
+		}
+	}
+	for _, name := range stale {
+		k.gone = append(k.gone, name)
+		k.dirty = true
+	}
+	return nil
+}
+
+// Render writes the zone's master file when it differs from the one there.
+func (k *Knot) Render(z *Zone) error {
+	file, noNS := MasterFile(z)
+	if noNS && !k.noNS[z.Domain] {
+		k.logf("knot: zone %s has no NS record at its apex: it is written, and a server may refuse or warn of it", z.Domain)
+	}
+	k.noNS[z.Domain] = noNS
+	changed, err := writeFile(k.path(z.Domain), file, ";", z.Domain)
+	if err != nil {
+		return err
+	}
+	if id, ok := k.members[z.Domain]; !ok || id != z.Origin {
+		k.members[z.Domain] = z.Origin
+		changed = true
+	}
+	for i, g := range k.gone {
+		if g == z.Domain {
+			k.gone = append(k.gone[:i], k.gone[i+1:]...)
+			break
+		}
+	}
+	k.dirty = k.dirty || changed
+	return nil
+}
+
+// Remove withdraws a zone: the catalog stops listing it, so the server
+// drops it at the reload, and its file is removed. Without a catalog only
+// the file goes: a server that has the zone loaded answers it until its
+// operator takes it out of the server's configuration, and that is said.
+func (k *Knot) Remove(domain string) error {
+	_, member := k.members[domain]
+	_, file := marked(k.path(domain), ";")
+	if !member && !file {
+		return nil
+	}
+	delete(k.members, domain)
+	delete(k.noNS, domain)
+	if file && !contains(k.gone, domain) {
+		k.gone = append(k.gone, domain)
+	}
+	k.dirty = true
+	if k.catalog == "" {
+		k.logf("knot: zone %s is withdrawn and there is no catalog: its file is removed, and a server that loaded it answers it until the zone is taken out of the server's configuration", domain)
+	}
+	return nil
+}
+
+func contains(a []string, s string) bool {
+	for _, x := range a {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// Flush writes the catalog when its members changed and runs the reload
+// command when any file changed. The files of withdrawn zones are deleted
+// once the catalog no longer lists them: after the reload, so the server
+// is not sent looking for a file that is gone, and all the same when the
+// reload fails or is waiting to be tried again. A reload that fails is
+// run again after 1 s, doubling to a minute, not at every pass.
+func (k *Knot) Flush(ctx context.Context) error {
+	if k.catalog != "" {
+		path := k.path(k.catalog)
+		old, _ := os.ReadFile(path)
+		serial := catalogSerial(old)
+		if !bytes.Equal(old, CatalogFile(k.catalog, serial, k.members)) {
+			if _, err := writeFile(path, CatalogFile(k.catalog, serial+1, k.members), ";", "catalog "+k.catalog); err != nil {
+				return err
+			}
+			k.dirty = true
+		}
+	}
+	if !k.dirty {
+		return nil
+	}
+	if k.catalog == "" {
+		if err := k.unlink(); err != nil {
+			return err
+		}
+	}
+	var rerr error
+	switch {
+	case len(k.reload) == 0:
+		k.dirty = false
+	case k.now().Before(k.after):
+		// Waiting to try the reload again.
+	default:
+		rerr = k.run(ctx, k.reload, k.timeout)
+		if k.reloaded != nil && ctx.Err() == nil {
+			k.reloaded(rerr == nil)
+		}
+		if rerr == nil {
+			k.dirty, k.wait = false, 0
+		} else {
+			k.wait = min(max(2*k.wait, reloadRetry), reloadRetryTo)
+			k.after = k.now().Add(k.wait)
+			rerr = fmt.Errorf("%w; the reload is run again in %s", rerr, k.wait)
+		}
+	}
+	if err := k.unlink(); err != nil {
+		return errors.Join(rerr, err)
+	}
+	return rerr
+}
+
+// unlink deletes the files of withdrawn zones, each only while it carries
+// the marker.
+func (k *Knot) unlink() error {
+	for len(k.gone) > 0 {
+		path := k.path(k.gone[0])
+		if _, ok := marked(path, ";"); ok {
+			if _, err := removeFile(path); err != nil {
+				return err
+			}
+		}
+		k.gone = k.gone[1:]
+	}
+	return nil
+}

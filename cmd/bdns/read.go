@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -16,11 +15,9 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
-	"github.com/lightwebinc/bcommon/hostset"
-	"github.com/lightwebinc/bcommon/lookup"
-	"github.com/lightwebinc/bcommon/pushdrop"
 	"github.com/lightwebinc/bstore/chaincfg"
 
+	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"
 	"github.com/lightwebinc/bdns/module"
 	"github.com/lightwebinc/bdns/zonerec"
@@ -34,338 +31,29 @@ import (
 // verifyf is the error of what a host answered that does not verify.
 func verifyf(format string, args ...any) error { return failf(exitVerify, format, args...) }
 
-// ask puts a question to ls_bdns on one host and returns the raw answer.
-func ask(ctx context.Context, host string, q module.Query) (typ string, body []byte, err error) {
-	raw, err := json.Marshal(lookup.Question{Service: zonerec.LookupService, Query: q})
-	if err != nil {
-		return "", nil, err
+// reader reads one chain from one host (internal/chainread, which the
+// renderer shares).
+type reader = chainread.Reader
+
+// readErr gives what the reader could not verify the command's exit code.
+func readErr(err error) error {
+	var v *chainread.VerifyError
+	if errors.As(err, &v) {
+		return &exitError{code: exitVerify, err: err}
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	results, err := (&hostset.Client{}).Do(ctx, host, func(h hostset.Host) (*http.Request, error) {
-		req, err := http.NewRequest(http.MethodPost, strings.TrimRight(h.Base, "/")+"/lookup", bytes.NewReader(raw))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		return req, nil
-	})
-	if err != nil {
-		return "", nil, err
-	}
-	for _, r := range results {
-		if r.Err != nil {
-			continue
-		}
-		if r.Status != http.StatusOK {
-			s := strings.TrimSpace(string(r.Body))
-			if len(s) > 200 {
-				s = s[:200] + "..."
-			}
-			return "", nil, fmt.Errorf("%s answered status %d: %s", host, r.Status, s)
-		}
-		var head struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(r.Body, &head); err != nil {
-			return "", nil, fmt.Errorf("%s: the answer is not JSON: %w", host, err)
-		}
-		return head.Type, r.Body, nil
-	}
-	return "", nil, fmt.Errorf("%s did not answer", host)
+	return err
 }
 
-// outputs is an output-list answer.
-func outputs(ctx context.Context, host string, q module.Query) ([]lookup.Output, error) {
-	typ, body, err := ask(ctx, host, q)
-	if err != nil {
-		return nil, err
-	}
-	if typ != lookup.TypeOutputList {
-		return nil, fmt.Errorf("%s answered a %q, not an output list", host, typ)
-	}
-	var a lookup.Answer
-	if err := json.Unmarshal(body, &a); err != nil {
-		return nil, fmt.Errorf("%s: %w", host, err)
-	}
-	return a.Outputs, nil
+// leavesOf is a state's leaves, read and held to the state.
+func leavesOf(ctx context.Context, r *reader, s *chainread.Seen) ([]*zonerec.Leaf, error) {
+	l, err := r.Leaves(ctx, s)
+	return l, readErr(err)
 }
 
-// freeform is a freeform answer's result, read into v; false for null.
-func freeform(ctx context.Context, host string, q module.Query, v any) (bool, error) {
-	typ, body, err := ask(ctx, host, q)
-	if err != nil {
-		return false, err
-	}
-	var a struct {
-		Result json.RawMessage `json:"result"`
-	}
-	if err := json.Unmarshal(body, &a); err != nil || typ != "freeform" {
-		return false, fmt.Errorf("%s answered a %q, not a freeform result", host, typ)
-	}
-	if len(a.Result) == 0 || string(a.Result) == "null" {
-		return false, nil
-	}
-	return true, json.Unmarshal(a.Result, v)
-}
-
-// seen is one state as a host answered it: its token, and whether the
-// token's BEEF proves it.
-type seen struct {
-	st     *zonerec.State
-	tx     *transaction.Transaction
-	vout   uint32
-	beef   []byte
-	mined  bool
-	height uint32
-}
-
-func (s *seen) outpoint() transaction.Outpoint {
-	return transaction.Outpoint{Txid: *s.tx.TxID(), Index: s.vout}
-}
-
-// readLog asks for the states from seq, at most limit, and decodes each
-// token. It verifies nothing.
-func readLog(ctx context.Context, host string, zone [32]byte, from uint64, limit int) ([]*seen, error) {
-	outs, err := outputs(ctx, host, module.Query{Kind: module.KindLog, Zone: hex.EncodeToString(zone[:]), From: from, Limit: limit})
-	if err != nil {
-		return nil, err
-	}
-	var out []*seen
-	for _, o := range outs {
-		tx, err := transaction.NewTransactionFromBEEF(o.Beef)
-		if err != nil {
-			return nil, verifyf("%s: a state's BEEF does not parse: %v", host, err)
-		}
-		st, vout, err := zonerec.ReadState(tx)
-		if err != nil {
-			return nil, verifyf("%s: a state's token does not read (%s): %v", host, zonerec.Reason(err), err)
-		}
-		if uint32(vout) != o.OutputIndex { //nolint:gosec // an output index
-			return nil, verifyf("%s: the answer names output %d of %s, and its token is output %d", host, o.OutputIndex, tx.TxID(), vout)
-		}
-		out = append(out, &seen{st: st, tx: tx, vout: o.OutputIndex, beef: o.Beef})
-	}
-	return out, nil
-}
-
-// spends reports whether tx has an input that spends op.
-func spends(tx *transaction.Transaction, op transaction.Outpoint) bool {
-	for _, in := range tx.Inputs {
-		if in.SourceTXID != nil && *in.SourceTXID == op.Txid && in.SourceTxOutIndex == op.Index {
-			return true
-		}
-	}
-	return false
-}
-
-// follows holds s to the chain's rules after prev (nil at seq 0): the
-// chain's identifier, its place, continuity, the outpoint it spends, the
-// lock, the signature, and its proof against the headers when it has one.
-func follows(ctx context.Context, zone [32]byte, prev, s *seen, headers chaintracker.ChainTracker) error {
-	st := s.st
-	want := uint64(0)
-	var before *zonerec.State
-	spent := st.Anchor()
-	if prev != nil {
-		want, before, spent = prev.st.Seq()+1, prev.st, prev.outpoint()
-	}
-	what := fmt.Sprintf("the state at seq %d (token %s)", want, s.tx.TxID())
-	switch {
-	case st.ID() != zone:
-		return verifyf("%s is of another chain", what)
-	case st.Seq() != want:
-		return verifyf("%s says seq %d", what, st.Seq())
-	}
-	if before != nil {
-		if err := st.Follows(before); err != nil {
-			return verifyf("%s does not follow the state before it (%s): %v", what, zonerec.Reason(err), err)
-		}
-	}
-	if !spends(s.tx, spent) {
-		return verifyf("%s does not spend %s", what, spent.String())
-	}
-	// The anchor is a chain output of the genesis key: read from the
-	// transaction that holds it, which the first token's BEEF must carry.
-	if prev == nil {
-		for _, in := range s.tx.Inputs {
-			if in.SourceTXID == nil || *in.SourceTXID != spent.Txid || in.SourceTxOutIndex != spent.Index {
-				continue
-			}
-			src := in.SourceTransaction
-			if src == nil {
-				return verifyf("%s: the host's BEEF does not carry the transaction of its anchor, so its chain output cannot be checked", what)
-			}
-			key, err := zonerec.LockingKey(st.Chain.Derivation(zonerec.KeyIDChain), st.Genesis())
-			if err != nil || int(spent.Index) >= len(src.Outputs) || src.Outputs[spent.Index].LockingScript == nil ||
-				!bytes.Equal(*src.Outputs[spent.Index].LockingScript, zonerec.FundingScript(key)) {
-				return verifyf("%s does not spend a chain output of its genesis key", what)
-			}
-		}
-	}
-	key, err := zonerec.LockingKey(st.Chain.Derivation(zonerec.KeyIDState), st.Owner())
-	if err != nil {
-		return verifyf("%s: its owner's key: %v", what, err)
-	}
-	script := []byte(*s.tx.Outputs[s.vout].LockingScript)
-	if len(script) < 34 || script[0] != 33 || !bytes.Equal(script[1:34], key.Compressed()) {
-		return verifyf("%s is not locked to its owner's state key", what)
-	}
-	if !zonerec.SignedBy(s.tx, int(s.vout), st.Chain, st.Signer(before), spent) {
-		return verifyf("%s is not signed by the key that may sign it", what)
-	}
-	if mp := s.tx.MerklePath; mp != nil {
-		ok, err := mp.Verify(ctx, s.tx.TxID(), headers)
-		if err != nil {
-			return fmt.Errorf("%s: checking its proof against the headers: %w", what, err)
-		}
-		if !ok {
-			return verifyf("%s carries a proof the headers do not hold", what)
-		}
-		s.mined, s.height = true, mp.BlockHeight
-	}
-	return nil
-}
-
-// proves reports whether child's BEEF carries a proof of the state before
-// it that the headers hold, and its height.
-func proves(ctx context.Context, child *transaction.Transaction, prev *seen, headers chaintracker.ChainTracker) (uint32, bool) {
-	op := prev.outpoint()
-	for _, in := range child.Inputs {
-		if in.SourceTXID == nil || *in.SourceTXID != op.Txid || in.SourceTxOutIndex != op.Index {
-			continue
-		}
-		if in.SourceTransaction == nil || in.SourceTransaction.MerklePath == nil {
-			return 0, false
-		}
-		mp := in.SourceTransaction.MerklePath
-		if ok, err := mp.Verify(ctx, &op.Txid, headers); err != nil || !ok {
-			return 0, false
-		}
-		return mp.BlockHeight, true
-	}
-	return 0, false
-}
-
-// reader reads one chain from one host.
-type reader struct {
-	host    string
-	zone    [32]byte
-	headers chaintracker.ChainTracker
-	// proof, when set, asks the reader's own chain view whether a token
-	// mined: a host may hold a mined token in the form it first took.
-	proof func(ctx context.Context, txid string) (*transaction.MerklePath, uint32, error)
-	chain []*seen
-	// objects are the leaves read, by state data.
-	objects map[[32]byte][]*zonerec.Leaf
-}
-
-// extend reads the states from seq on and verifies each after the one
-// before it. A state is mined when its own BEEF proves it, when the state
-// after it carries its proof, or when the reader's chain view has one. It
-// returns the first seq that is new, replaced or newly known mined: the
-// chain's length when nothing changed.
-func (r *reader) extend(ctx context.Context, from uint64) (int, error) {
-	if from > uint64(len(r.chain)) {
-		from = uint64(len(r.chain))
-	}
-	first := len(r.chain)
-	mark := func(i uint64) {
-		if int(i) < first { //nolint:gosec // a slice index
-			first = int(i) //nolint:gosec // a slice index
-		}
-	}
-	for {
-		page, err := readLog(ctx, r.host, r.zone, from, module.MaxAnswer)
-		if err != nil {
-			return first, err
-		}
-		for _, s := range page {
-			var prev *seen
-			if from > 0 {
-				prev = r.chain[from-1]
-			}
-			if err := follows(ctx, r.zone, prev, s, r.headers); err != nil {
-				return first, err
-			}
-			if prev != nil && !prev.mined {
-				if height, ok := proves(ctx, s.tx, prev, r.headers); ok {
-					prev.mined, prev.height = true, height
-					mark(from - 1)
-				}
-			}
-			if from < uint64(len(r.chain)) {
-				old := r.chain[from]
-				if *old.tx.TxID() == *s.tx.TxID() {
-					if s.mined && !old.mined {
-						old.mined, old.height, old.beef = true, s.height, s.beef
-						mark(from)
-					}
-					from++
-					continue
-				}
-				r.chain = r.chain[:from]
-			}
-			r.chain = append(r.chain, s)
-			mark(from)
-			from++
-		}
-		if len(page) < module.MaxAnswer {
-			break
-		}
-	}
-	if n := len(r.chain); n > 0 && !r.chain[n-1].mined && r.proof != nil {
-		tip := r.chain[n-1]
-		if mp, height, err := r.proof(ctx, tip.tx.TxID().String()); err == nil && mp != nil {
-			tip.mined, tip.height = true, height
-			mark(uint64(n - 1))
-		}
-	}
-	return first, nil
-}
-
-// leaves reads a state's leaves object and holds it to the state: its
-// pieces in order, each of this object, then checks C1 to C6.
-func (r *reader) leaves(ctx context.Context, s *seen) ([]*zonerec.Leaf, error) {
-	if l, ok := r.objects[s.st.Data()]; ok {
-		return l, nil
-	}
-	seq := s.st.Seq()
-	outs, err := outputs(ctx, r.host, module.Query{Kind: module.KindLeaves, Zone: hex.EncodeToString(r.zone[:]), Seq: &seq})
-	if err != nil {
-		return nil, err
-	}
-	what := fmt.Sprintf("the leaves of seq %d", seq)
-	var object []byte
-	for i, o := range outs {
-		tx, err := transaction.NewTransactionFromBEEF(o.Beef)
-		if err != nil || int(o.OutputIndex) >= len(tx.Outputs) || tx.Outputs[o.OutputIndex].LockingScript == nil {
-			return nil, verifyf("%s: piece %d does not parse", what, i)
-		}
-		rec, ok := pushdrop.FirstPush(*tx.Outputs[o.OutputIndex].LockingScript)
-		if !ok {
-			return nil, verifyf("%s: piece %d is not a record", what, i)
-		}
-		p, err := zonerec.DecodePiece(rec)
-		if err != nil {
-			return nil, verifyf("%s: piece %d (%s): %v", what, i, zonerec.Reason(err), err)
-		}
-		if p.Zone != r.zone || p.Data != s.st.Data() || p.Size != s.st.Size() || p.Index != uint64(i) { //nolint:gosec // a slice index
-			return nil, verifyf("%s: piece %d is not that piece of the state's object", what, i)
-		}
-		object = append(object, p.Bytes...)
-	}
-	l, err := s.st.Check(object)
-	if err != nil {
-		label := zonerec.Reason(err)
-		return nil, verifyf("%s do not hold to the state, check %s (%s): %v", what, checkNumber(label), label, err)
-	}
-	if r.objects == nil {
-		r.objects = map[[32]byte][]*zonerec.Leaf{}
-	}
-	r.objects[s.st.Data()] = l
-	return l, nil
+// extend reads the chain's states from seq on (chainread.Reader.Extend).
+func extend(ctx context.Context, r *reader, from uint64) (int, error) {
+	first, err := r.Extend(ctx, from)
+	return first, readErr(err)
 }
 
 // leafView is a leaf as the command prints it.
@@ -447,22 +135,22 @@ type event struct {
 }
 
 // eventAt is the event of the state at seq i.
-func (r *reader) eventAt(ctx context.Context, i int) (*event, error) {
-	s := r.chain[i]
-	if _, critical := s.st.UnknownCritical(func(uint64) bool { return false }); critical {
+func eventAt(ctx context.Context, r *reader, i int) (*event, error) {
+	s := r.Chain[i]
+	if _, critical := s.St.UnknownCritical(func(uint64) bool { return false }); critical {
 		return nil, failf(exitFailed, "the state at seq %d has a critical extension this version does not know: it cannot be read", i)
 	}
-	cur, err := r.leaves(ctx, s)
+	cur, err := leavesOf(ctx, r, s)
 	if err != nil {
 		return nil, err
 	}
 	var prev []*zonerec.Leaf
 	if i > 0 {
-		if prev, err = r.leaves(ctx, r.chain[i-1]); err != nil {
+		if prev, err = leavesOf(ctx, r, r.Chain[i-1]); err != nil {
 			return nil, err
 		}
 	}
-	return &event{Zone: hex.EncodeToString(r.zone[:]), Seq: s.st.Seq(), Txid: s.tx.TxID().String(), Mined: s.mined, change: diff(prev, cur)}, nil
+	return &event{Zone: hex.EncodeToString(r.Zone[:]), Seq: s.St.Seq(), Txid: s.Tx.TxID().String(), Mined: s.Mined, change: diff(prev, cur)}, nil
 }
 
 // source is what a read command needs of a home: the hosts and the
@@ -546,8 +234,8 @@ func (c *cli) source(ctx context.Context, f *readFlags) (*source, error) {
 func (s *source) read(ctx context.Context) (*reader, error) {
 	var errs []error
 	for _, host := range s.hosts {
-		r := &reader{host: host, zone: s.zone, headers: s.headers, proof: s.proof}
-		if _, err := r.extend(ctx, 0); err != nil {
+		r := &reader{Host: host, Zone: s.zone, Headers: s.headers, Proof: s.proof}
+		if _, err := extend(ctx, r, 0); err != nil {
 			var e *exitError
 			if errors.As(err, &e) {
 				return nil, fmt.Errorf("%s: %w", host, err)
@@ -555,7 +243,7 @@ func (s *source) read(ctx context.Context) (*reader, error) {
 			errs = append(errs, err)
 			continue
 		}
-		if len(r.chain) == 0 {
+		if len(r.Chain) == 0 {
 			errs = append(errs, fmt.Errorf("%s holds nothing it believes of chain %s (does it carry the topic %s?)", host, hex.EncodeToString(s.zone[:]), zonerec.Topic(s.zone)))
 			continue
 		}
@@ -589,8 +277,8 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	s := r.chain[len(r.chain)-1]
-	st := s.st
+	s := r.Chain[len(r.Chain)-1]
+	st := s.St
 	root := st.Root()
 	view := struct {
 		Zone     string     `json:"zone"`
@@ -611,8 +299,8 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		Serial   uint32     `json:"serial,omitempty"`
 		Critical *uint64    `json:"critical,omitempty"`
 		Leaves   []leafView `json:"leaves"`
-	}{Zone: hex.EncodeToString(r.zone[:]), Chain: string(st.Chain), Topic: zonerec.Topic(r.zone), Host: r.host, Seq: st.Seq(),
-		Token: s.outpoint().String(), Mined: s.mined, Height: s.height, Lapse: st.Lapse(), Genesis: hex.EncodeToString(st.Genesis()),
+	}{Zone: hex.EncodeToString(r.Zone[:]), Chain: string(st.Chain), Topic: zonerec.Topic(r.Zone), Host: r.Host, Seq: st.Seq(),
+		Token: s.Outpoint().String(), Mined: s.Mined, Height: s.Height, Lapse: st.Lapse(), Genesis: hex.EncodeToString(st.Genesis()),
 		Owner: hex.EncodeToString(st.Owner()), Count: st.Count(), Root: hex.EncodeToString(root[:]), Leaves: []leafView{}}
 	if st.Set != nil {
 		for _, a := range st.Set.Accepts {
@@ -624,7 +312,7 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 	if kind, critical := st.UnknownCritical(func(uint64) bool { return false }); critical {
 		view.Critical = &kind
 	} else {
-		leaves, err := r.leaves(ctx, s)
+		leaves, err := leavesOf(ctx, r, s)
 		if err != nil {
 			return err
 		}
@@ -692,30 +380,30 @@ func (c *cli) cmdLog(ctx context.Context, args []string) error {
 	}
 	enc := json.NewEncoder(c.out)
 	// A from past the chain's end prints nothing.
-	start := len(r.chain)
+	start := len(r.Chain)
 	if *from < uint64(start) {
 		start = int(*from) //nolint:gosec // below the chain's length
 	}
-	for i := start; i < len(r.chain); i++ {
-		s := r.chain[i]
-		ev, err := r.eventAt(ctx, i)
+	for i := start; i < len(r.Chain); i++ {
+		s := r.Chain[i]
+		ev, err := eventAt(ctx, r, i)
 		if err != nil {
 			return err
 		}
-		owner := hex.EncodeToString(s.st.Owner())
+		owner := hex.EncodeToString(s.St.Owner())
 		if *asJSON {
 			if err := enc.Encode(struct {
 				*event
 				Owner  string `json:"owner"`
 				Height uint32 `json:"height,omitempty"`
-			}{ev, owner, s.height}); err != nil {
+			}{ev, owner, s.Height}); err != nil {
 				return err
 			}
 			continue
 		}
 		mined := "unmined"
-		if s.mined {
-			mined = fmt.Sprintf("mined at %d", s.height)
+		if s.Mined {
+			mined = fmt.Sprintf("mined at %d", s.Height)
 		}
 		c.printf("seq %d  %s  %s  owner %s  +%d -%d ~%d", ev.Seq, ev.Txid, mined, owner, len(ev.Added), len(ev.Removed), len(ev.Changed))
 		for _, g := range []struct {
@@ -769,20 +457,20 @@ func (c *cli) cmdFollow(ctx context.Context, args []string) error {
 				return err
 			}
 		} else {
-			at := uint64(len(r.chain))
-			if at > 0 && !r.chain[at-1].mined {
+			at := uint64(len(r.Chain))
+			if at > 0 && !r.Chain[at-1].Mined {
 				at--
 			}
 			var err error
-			if first, err = r.extend(ctx, at); err != nil {
+			if first, err = extend(ctx, r, at); err != nil {
 				return err
 			}
 		}
-		for i := first; i < len(r.chain); i++ {
+		for i := first; i < len(r.Chain); i++ {
 			if uint64(i) < *from { //nolint:gosec // a slice index
 				continue
 			}
-			ev, err := r.eventAt(ctx, i)
+			ev, err := eventAt(ctx, r, i)
 			if err != nil {
 				return err
 			}
@@ -893,38 +581,38 @@ func (c *cli) cmdProve(ctx context.Context, args []string) error {
 	}
 	var ans module.ProofAnswer
 	for try := 0; ; try++ {
-		ok, err := freeform(ctx, r.host, q, &ans)
+		ok, err := chainread.Freeform(ctx, r.Host, q, &ans)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("%s holds nothing it believes of the chain", r.host)
+			return fmt.Errorf("%s holds nothing it believes of the chain", r.Host)
 		}
-		if tip := r.chain[len(r.chain)-1]; ans.Token == tip.outpoint().String() {
+		if tip := r.Chain[len(r.Chain)-1]; ans.Token == tip.Outpoint().String() {
 			break
 		}
 		// The chain moved between the two questions: read it again, once.
 		if try > 0 {
-			return verifyf("%s proves against token %s, which is not the latest state it answers", r.host, ans.Token)
+			return verifyf("%s proves against token %s, which is not the latest state it answers", r.Host, ans.Token)
 		}
-		if _, err := r.extend(ctx, uint64(len(r.chain)-1)); err != nil {
+		if _, err := extend(ctx, r, uint64(len(r.Chain)-1)); err != nil {
 			return err
 		}
 	}
-	tip := r.chain[len(r.chain)-1]
+	tip := r.Chain[len(r.Chain)-1]
 	if !ans.Renderable || ans.Proof == "" {
-		return fmt.Errorf("%s gives no proof against seq %d: the state has a critical extension it does not know", r.host, tip.st.Seq())
+		return fmt.Errorf("%s gives no proof against seq %d: the state has a critical extension it does not know", r.Host, tip.St.Seq())
 	}
 	raw, err := base64.StdEncoding.DecodeString(ans.Proof)
 	if err != nil {
-		return verifyf("%s: the proof is not base64: %v", r.host, err)
+		return verifyf("%s: the proof is not base64: %v", r.Host, err)
 	}
 	mined := "not mined"
-	if tip.mined {
-		mined = fmt.Sprintf("mined at height %d", tip.height)
+	if tip.Mined {
+		mined = fmt.Sprintf("mined at height %d", tip.Height)
 	}
-	c.printf("state    %s seq %d, token %s, %s", q.Zone, tip.st.Seq(), tip.tx.TxID(), mined)
-	if err := c.verdict(raw, tip.st, &zonerec.Proof{Whole: q.Type == 0, Name: name, Type: q.Type, Scope: scopeID}); err != nil {
+	c.printf("state    %s seq %d, token %s, %s", q.Zone, tip.St.Seq(), tip.Tx.TxID(), mined)
+	if err := c.verdict(raw, tip.St, &zonerec.Proof{Whole: q.Type == 0, Name: name, Type: q.Type, Scope: scopeID}); err != nil {
 		return err
 	}
 	if *out != "" {
@@ -933,7 +621,7 @@ func (c *cli) cmdProve(ctx context.Context, args []string) error {
 		}
 	}
 	if *stateOut != "" {
-		if err := os.WriteFile(*stateOut, tip.beef, 0o600); err != nil {
+		if err := os.WriteFile(*stateOut, tip.Beef, 0o600); err != nil {
 			return err
 		}
 	}
