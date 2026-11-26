@@ -1,0 +1,4 @@
+# The self-hosted pool this private repository runs on.
+self-hosted-runner:
+  labels:
+    - lax
