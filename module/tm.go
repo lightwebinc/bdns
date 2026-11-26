@@ -34,8 +34,9 @@ func (r *Refused) Refused() bool { return true }
 
 // TopicManager is tm_bdns_<z>, one chain's topic. The rules are
 // zonerec.Admit's, on the submission's own bytes, the host's headers and
-// clock, and the three things section 12 lets a verdict read of the topic:
-// the state before, a rival at the same seq, and the leaves pieces.
+// clock, and what section 12 lets a verdict read of the topic: the state
+// before, a rival at the same seq, the guarded state before, the leaves
+// pieces, and the attached and host records kept.
 type TopicManager struct {
 	Topic string
 	Zone  [32]byte
@@ -126,11 +127,14 @@ func (t *TopicManager) GetDocumentation() string {
 		"following the one before it from seq 0, and the pieces of each state's leaves object on carriers.",
 		"A state is admitted before it is mined while its lapse time has not passed; of two unmined",
 		"successors of one state the first seen is kept, and a mined one replaces an unmined rival.",
+		"A state that changes a protected name without its guard's signature is kept and not rendered.",
+		"Members, findings, challenges and host records ride carriers too, honored on sight until their",
+		"expiry: one live record for each writer, kind and name, replaced only by a later expiry.",
 		"Every refusal is raised.",
 	}, "\n")
 }
 
 // GetMetaData implements module.TopicManager.
 func (t *TopicManager) GetMetaData() *overlay.MetaData {
-	return &overlay.MetaData{Name: t.Topic, Description: "Admits one bdns chain's states and their leaves."}
+	return &overlay.MetaData{Name: t.Topic, Description: "Admits one bdns chain's states, their leaves, and its members and host records."}
 }

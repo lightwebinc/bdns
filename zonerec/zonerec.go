@@ -131,6 +131,7 @@ var reasons = []struct {
 	{ErrFieldSig, "signature"}, {ErrUnmined, "unmined"}, {ErrScript, "script"}, {ErrLapsed, "lapsed"}, {ErrOrphan, "orphan"},
 	{ErrFork, "fork"}, {ErrNoLeaves, "no-leaves"}, {ErrPiece, "piece"}, {ErrMineable, "mineable"},
 	{ErrUnlock, "unlock"}, {ErrFunding, "funding"}, {ErrWriter, "writer"}, {ErrHeld, "held"}, {ErrFull, "full"}, {ErrUnsupported, "unsupported"},
+	{ErrExpiry, "expiry"}, {ErrUnnamed, "unnamed"},
 	{ErrNotBdns, "not-bdns"}, {ErrHostConfig, "host-config"},
 }
 

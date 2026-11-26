@@ -8,6 +8,22 @@
 // | BDNS_HEADERS_URL          | a native header source proofs are checked against; else         |
 // |                           | OVERLAY_CHAIN_TRACKER_URL when it is an http or https URL        |
 // | BDNS_MAX_BEEF             | the BEEF bound, at least 262144 (the default)                    |
+//
+// Metrics, each label value preset at zero:
+//
+// | Metric                    | Labels | Counts                                                      |
+// | bdns_admitted_total       | kind   | admissions: record-set, origin, leaves, member, finding,    |
+// |                           |        | challenge, host                                             |
+// | bdns_refused_total        | reason | refusals, by zonerec.Reason label                           |
+// | bdns_unrenderable_total   | check  | states admitted and marked: C2 to C7's labels, or guard     |
+// | bdns_expired_total        | kind   | records dropped at their expiry                             |
+// | bdns_lookups_total        | kind   | questions, by kind                                          |
+// | bdns_zones, bdns_states,  |        | gauges: chains carried, states kept, pieces held            |
+// | bdns_pieces               |        |                                                             |
+// | bdns_members,             |        | gauges: live records of each kind                           |
+// | bdns_findings,            |        |                                                             |
+// | bdns_challenges,          |        |                                                             |
+// | bdns_hosts                |        |                                                             |
 package module
 
 import (
@@ -150,8 +166,11 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 	for _, k := range Kinds {
 		m.Preset("bdns_lookups_total", map[string]string{"kind": k})
 	}
-	for _, k := range []string{"scope", "renderer-type", "cname", "cut", "no-name"} {
+	for _, k := range []string{"scope", "renderer-type", "cname", "cut", "no-name", "member-rule", "guard"} {
 		m.Preset("bdns_unrenderable_total", map[string]string{"check": k})
+	}
+	for _, k := range zonerec.RecordKinds {
+		m.Preset("bdns_expired_total", map[string]string{"kind": string(k)})
 	}
 	headersLine := c.HeadersURL
 	if hdrs == nil {
@@ -166,6 +185,11 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 	m.Gauge("bdns_zones", func() float64 { return float64(len(c.Zones)) })
 	m.Gauge("bdns_states", func() float64 { return float64(ls.States()) })
 	m.Gauge("bdns_pieces", func() float64 { return float64(ls.Pieces()) })
+	// The live records by kind: bdns_members, bdns_findings, bdns_challenges
+	// and bdns_hosts.
+	for _, k := range zonerec.RecordKinds {
+		m.Gauge("bdns_"+string(k)+"s", func() float64 { return float64(ls.Records(k)) })
+	}
 	topics := map[string]bmodule.TopicManager{}
 	for _, zone := range c.Zones {
 		tm, err := NewTopicManager(host, zonerec.Admitter{Zone: zone, Headers: hdrs, MaxBEEF: c.MaxBEEF, Now: now, View: ls.Carry(zone)})
@@ -179,10 +203,23 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 	return &Mounted{Module: bmodule.Module{Topics: topics, Lookups: map[string]bmodule.LookupService{zonerec.LookupService: ls}}, LS: ls, config: c}, nil
 }
 
-// Start runs the module's background work until ctx ends: none yet.
+// pruneEvery is how often records past their expiry are dropped. A record
+// is never answered past its expiry whenever it is dropped.
+const pruneEvery = 10 * time.Second
+
+// Start runs the module's background work until ctx ends: dropping records
+// past their expiry.
 func (m *Mounted) Start(ctx context.Context) error {
-	<-ctx.Done()
-	return nil
+	t := time.NewTicker(pruneEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			m.LS.Prune()
+		}
+	}
 }
 
 // New is the factory a host calls: the configuration from getenv, checked
