@@ -119,7 +119,7 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 			if err != nil {
 				return back(err)
 			}
-			tx, err := carrier.Mint(ctx, h.w, Originator, pieceParams(d.kind), rec, tree, r.vout)
+			tx, err := carrier.Mint(ctx, h.pub, Originator, pieceParams(d.kind), rec, tree, r.vout)
 			if err != nil {
 				return back(fmt.Errorf("%s: a leaves piece: %w", d.what(), err))
 			}
@@ -139,23 +139,23 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 			if err != nil {
 				return back(err)
 			}
-			lock, err := zonerec.TokenLock(ctx, h.w, Originator, d.state, transaction.Outpoint{Txid: *tree.TxID(), Index: d.anchor.vout})
+			lock, err := zonerec.TokenLock(ctx, h.pub, Originator, d.state, transaction.Outpoint{Txid: *tree.TxID(), Index: d.anchor.vout})
 			if err != nil {
 				return back(err)
 			}
 			// The first token is paid for by the chain output it spends.
-			pay := mint.Input{Tx: tree, Vout: d.anchor.vout, Unlocker: d.kind.Derivation(zonerec.KeyIDChain).Unlocker(ctx, h.w, Originator)}
+			pay := mint.Input{Tx: tree, Vout: d.anchor.vout, Unlocker: d.kind.Derivation(zonerec.KeyIDChain).Unlocker(ctx, h.pub, Originator)}
 			if d.tx, err = mint.Transition(lock, 1, nil, pay, change, policy); err != nil {
 				return back(fmt.Errorf("%s: its chain output cannot pay for it (pool.chain_sats): %w", d.what(), err))
 			}
 			spend(d, *d.anchor)
 		} else {
-			lock, err := zonerec.TokenLock(ctx, h.w, Originator, d.state, transaction.Outpoint{Txid: *d.prevTx.TxID(), Index: 0})
+			lock, err := zonerec.TokenLock(ctx, h.pub, Originator, d.state, transaction.Outpoint{Txid: *d.prevTx.TxID(), Index: 0})
 			if err != nil {
 				return back(err)
 			}
 			pay := d.pay
-			prev := mint.Input{Tx: d.prevTx, Vout: 0, Unlocker: d.kind.Derivation(zonerec.KeyIDState).Unlocker(ctx, h.w, Originator)}
+			prev := mint.Input{Tx: d.prevTx, Vout: 0, Unlocker: d.kind.Derivation(zonerec.KeyIDState).Unlocker(ctx, h.pub, Originator)}
 			if d.tx, err = mint.Transition(lock, 1, &prev, pay, change, policy); err != nil {
 				return back(fmt.Errorf("%s: %w", d.what(), err))
 			}

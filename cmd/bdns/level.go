@@ -466,7 +466,7 @@ func (h *home) repieceOf(ctx context.Context, c *Chain, st *zonerec.State) ([][]
 		if err != nil {
 			return nil, err
 		}
-		tx, err := carrier.Mint(ctx, h.w, Originator, pieceParams(kind), rec, tree, refs[i].vout)
+		tx, err := carrier.Mint(ctx, h.pub, Originator, pieceParams(kind), rec, tree, refs[i].vout)
 		if err != nil {
 			return nil, fmt.Errorf("a leaves piece: %w", err)
 		}
