@@ -39,6 +39,8 @@ type engine struct {
 	shown    map[string]bool
 	admitted int
 	down     bool
+	// fail, when set, answers a submission whose subject it names 503.
+	fail func(tx *transaction.Transaction) bool
 	// strip, when set, rewrites the BEEF a lookup answers an output with.
 	strip func(beef []byte) []byte
 
@@ -105,6 +107,9 @@ func (e *engine) submit(topic string, beef []byte) (admit, retain []uint32, stat
 		return nil, nil, http.StatusBadRequest, err.Error()
 	}
 	tx := w.SubjectTx()
+	if e.fail != nil && e.fail(tx) {
+		return nil, nil, http.StatusServiceUnavailable, "down"
+	}
 	tm := e.tms[topic]
 	if tm == nil {
 		zone, ok := zoneOf(tx)

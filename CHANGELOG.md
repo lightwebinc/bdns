@@ -5,6 +5,39 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Added
+
+- `bdns create` and `bdns origin add` print the renderer's zone entry,
+  ready to paste: domain, origin, key and record set.
+- `render`: a zone entry may name its `record_set`. The first ask then
+  carries the record set's topic, so a new zone renders after one
+  `bdns confirm`, not two. A `record_set` that is not the origin's `base`
+  is not rendered (`no-record-set`), and the ask follows the `base`.
+- `confirm -repiece`: mint an earlier state's leaves pieces again from
+  `objects/`, one leaves output each, for a host that refuses the state
+  sent alone. The carriers are kept under `pieces/`, so a later run spends
+  nothing more.
+- `module`: `Refused` has `Refused() bool`. A host that knows the
+  convention answers a refusal with a 4xx, not a 500, so a publisher can
+  tell refused from broken.
+
+### Fixed
+
+- A host that missed earlier states could not be brought level: `confirm`
+  sent only the latest state, which the host refused as `orphan`. Now
+  `confirm`, and the send step of every publishing command, asks the host
+  what it holds and sends each state it lacks in its mined form, oldest
+  first, with its pieces, then the latest. Earlier tokens are read from the
+  chain view; pieces from `pieces/`, from another host that holds the
+  state, or with `-repiece` minted again. At most 1,000 states a run.
+- `log` showed a middle state as `unmined` when the host held it unmined
+  and the next state mined and alone. Readers (`show`, `log`, `prove`,
+  `follow`, `render`) now ask the chain view once for each state still
+  unmined, not only the latest, and hold the proof to the headers. The
+  renderer asks about one token at most every 30 seconds.
+- `prove -scope` takes the domain the home keeps for an origin, as
+  `set -scope` does.
+
 ## 0.1.1 - 2026-11-26
 
 ### Fixed

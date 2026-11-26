@@ -33,7 +33,8 @@ One JSON file. An unknown key is refused.
     {
       "domain": "example.com",
       "origin": "5d1c7f0a9b3e4c62a8d0f1e2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6",
-      "key": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+      "key": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+      "record_set": "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0"
     },
     {
       "domain": "example.org",
@@ -80,6 +81,7 @@ One JSON file. An unknown key is refused.
 | `zones[].domain` | yes | | the zone's name. An origin does not carry its domain: the operator says it here |
 | `zones[].origin` | yes | | the origin's identifier, 64 lower-case hexadecimal digits |
 | `zones[].key` | yes | | the origin's genesis key, 66 hexadecimal digits. It is pinned: an origin chain of another genesis key is never rendered |
+| `zones[].record_set` | no | none | the origin's record set, 64 lower-case hexadecimal digits. Given, the first ask carries its topic too (section 3), so a new zone renders in one pass. It must be the origin's `base` when read: if not, the zone is not rendered (`no-record-set`) and the ask follows the `base` |
 | `zones[].soa` | no | below | the SOA record's fields other than the serial (section 4) |
 | `backends[]` | yes | | one or more back ends; every zone is written to each |
 | `refuse_file` | no | none | the refusal list (section 6) |
@@ -93,9 +95,9 @@ proof of spec section 11 (`_bdns.<domain>`) is not looked up. One origin is
 one zone here: naming an origin twice is refused. A change of the file
 takes a restart.
 
-`bdns create` and `bdns origin add` print the origin's identifier and its
-genesis key (`key=` in the `txt` line): a publisher hands those two values
-and the domain to each operator.
+`bdns create` and `bdns origin add` print the zone entry ready to paste,
+on the `renderer` line: the domain, the origin's identifier, its genesis
+key and its record set. A publisher hands that line to each operator.
 
 ## 2. What is rendered
 
@@ -141,7 +143,10 @@ state's, until the next state is published.
 **Mined.** The renderer knows a state mined when the BEEF a host answers
 it with carries a proof the headers hold, when the state after it carries
 its proof, or when the `chain` view gives one. A host may hold a mined
-token in the unmined form it first took. Without `chain`, such a state is
+token in the unmined form it first took, and the next state mined and
+alone, which proves nothing of it: so the `chain` view is asked about
+each state not known mined, the latest and any before it, about one token
+at most every 30 seconds. Without `chain`, such a state is
 passed over once its `lapse` is gone, until its successor arrives. Name a
 `chain` where that matters.
 
@@ -159,7 +164,7 @@ zone writes nothing for it.
 | `verify` | what a host answered does not verify from `seq` 0, or a leaves object is not its state's (check C1) |
 | `not-origin` | the identifier is a record set's |
 | `key` | the origin's genesis key is not the pinned one |
-| `no-record-set` | no host holds a state it believes of the origin's record set, or `base` names an origin |
+| `no-record-set` | no host holds a state it believes of the origin's record set, `base` names an origin, or `base` is not the zone entry's `record_set` |
 | `not-accepted` | the record set's latest state does not list the origin's commitment |
 | `critical` | a state of the origin or of the record set has a critical extension of a kind this version does not know |
 | `lapsed` | every state read is unmined and past its `lapse` |
@@ -185,8 +190,8 @@ kept alive at half its lifetime.
 
 | When | The ask carries |
 | --- | --- |
-| At start | `OVERLAY_TOPICS`: the origin's topic, `tm_bdns_<z>`; `BDNS_ZONES`: the origin's identifier. So the origin's states can arrive |
-| Once an origin state names its record set | also the record set's topic and identifier |
+| At start | `OVERLAY_TOPICS`: the origin's topic, `tm_bdns_<z>`; `BDNS_ZONES`: the origin's identifier. So the origin's states can arrive. With `record_set` in the zone entry, also the record set's topic and identifier |
+| Once an origin state names its record set | also the record set's topic and identifier. When `record_set` named another, the ask is corrected to the origin's `base` |
 | The ask changes | the new one replaces the old under the same name, and is sent once more 12 s later, so a late copy of the old one cannot stand |
 | The zone is not rendered, or is refused | unchanged |
 | The renderer stops | nothing is withdrawn: a restart asks again within the lifetime, and a zone taken out of the file lapses after it |

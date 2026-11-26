@@ -364,18 +364,21 @@ func (h *home) settled(ctx context.Context, id string, c *Chain, wait time.Durat
 	}
 }
 
-const confirmSynopsis = `confirm [-zone ID | -origin ID] [-wait D]
+const confirmSynopsis = `confirm [-zone ID | -origin ID] [-wait D] [-repiece]
 
 For each chain of the home (or the one named): when its latest token has
 mined, record its proof and send its mined form to every host; when it has
 not, send it again to the settlement leg and to the hosts that have not
-taken it, and exit 3.`
+taken it, and exit 3. A host that lacks earlier states is first sent each
+of them, mined, oldest first. -repiece lets their leaves pieces be minted
+again from objects/ when neither the home nor another host has them.`
 
 func (c *cli) cmdConfirm(ctx context.Context, args []string) error {
 	fs := c.flagSet("confirm", confirmSynopsis)
 	zone := fs.String("zone", "", "a record set: its identifier, or an origin's domain")
 	origin := fs.String("origin", "", "an origin: its identifier or its domain")
 	wait := fs.Duration("wait", 0, "wait this long for a block (default: do not wait)")
+	repiece := fs.Bool("repiece", false, "mint an earlier state's leaves pieces again, one leaves output each, for a host that lacks them")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -388,6 +391,7 @@ func (c *cli) cmdConfirm(ctx context.Context, args []string) error {
 		return err
 	}
 	defer h.close()
+	h.repiece = *repiece
 	var ids []string
 	switch {
 	case *zone != "" && *origin != "":

@@ -274,6 +274,10 @@ type home struct {
 	tip     uint32
 	tipRead bool
 	resent  map[string]bool // tokens sent to the settlement leg again in this run
+	// past are earlier tokens read in this run, by chain and seq (level.go).
+	past map[string]map[uint64]*transaction.Transaction
+	// repiece lets a host be sent pieces minted again (confirm -repiece).
+	repiece bool
 }
 
 func (h *home) close() { h.unlock() }

@@ -26,6 +26,12 @@ type Refused struct {
 
 func (r *Refused) Error() string { return "bdns: refused, " + r.Reason + ": " + r.Detail }
 
+// Refused says the error is a refusal of what was submitted, not a fault
+// of the host. Hosts that know the convention (an error with Refused()
+// true) answer it as a refusal, a 4xx, so a publisher can tell refused
+// from broken.
+func (r *Refused) Refused() bool { return true }
+
 // TopicManager is tm_bdns_<z>, one chain's topic. The rules are
 // zonerec.Admit's, on the submission's own bytes, the host's headers and
 // clock, and the three things section 12 lets a verdict read of the topic:

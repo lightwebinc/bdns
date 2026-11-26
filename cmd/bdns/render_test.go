@@ -42,7 +42,7 @@ type node struct {
 	logs  *lockedBuffer
 }
 
-type zoneArg struct{ domain, origin, key string }
+type zoneArg struct{ domain, origin, key, entry string }
 
 // node starts a renderer whose files are under dir: a new one, or one
 // started again over what the last left. change edits the configuration.
@@ -157,7 +157,11 @@ func created(t *testing.T, domain, out string) zoneArg {
 	if m == nil {
 		t.Fatalf("create printed:\n%s", out)
 	}
-	return zoneArg{domain: domain, origin: m[1], key: m[2]}
+	e := regexp.MustCompile(`\nrenderer   (\{.*\})\n`).FindStringSubmatch(out)
+	if e == nil {
+		t.Fatalf("create printed no zone entry:\n%s", out)
+	}
+	return zoneArg{domain: domain, origin: m[1], key: m[2], entry: e[1]}
 }
 
 // both runs a pass on each node and holds them to the same files: the
@@ -716,6 +720,49 @@ func TestRenderAsks(t *testing.T) {
 	}
 	if m := n.metrics(); !strings.Contains(m, `bdns_render_ask_ok{zone="example.com"} 1`) || !strings.Contains(m, `bdns_render_asks_total{result="ok",zone="example.com"} 2`) {
 		t.Fatalf("metrics:\n%s", m)
+	}
+
+	// create printed the renderer's zone entry, record set and all. Named,
+	// the record set is in the first ask: one ask, and the zone renders.
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(com.entry), &entry); err != nil || len(entry) != 4 || entry["domain"] != "example.com" ||
+		entry["origin"] != com.origin || entry["key"] != com.key || entry["record_set"] != shown.Base {
+		t.Fatalf("the zone entry %q: %v", com.entry, err)
+	}
+	withSet := func(set string) func(cfg map[string]any) {
+		return func(cfg map[string]any) {
+			asking(cfg)
+			cfg["zones"].([]map[string]any)[0]["record_set"] = set
+		}
+	}
+	eng.mu.Lock()
+	eng.seen = nil
+	eng.mu.Unlock()
+	named := r.node(filepath.Join(t.TempDir(), "named"), []zoneArg{com}, withSet(shown.Base))
+	if not, err := named.r.Once(context.Background()); err != nil || len(not) != 0 || named.zone("example.com") == "" {
+		t.Fatalf("once with the record set named: %v %v %v", not, err, named.logs.lines())
+	}
+	if got := eng.all(); len(got) != 1 || len(list(got[0]["settings"].(map[string]any)["BDNS_ZONES"])) != 2 ||
+		!reflect.DeepEqual(list(got[0]["settings"].(map[string]any)["OVERLAY_TOPICS"]), []string{zonerec.Topic(oid), zonerec.Topic(sid)}) {
+		t.Fatalf("asks with the record set named: %v", got)
+	}
+	// Another record set named: not rendered, and the ask follows the
+	// origin's base.
+	eng.mu.Lock()
+	eng.seen = nil
+	eng.mu.Unlock()
+	wrong := strings.Repeat("ab", 32)
+	other := r.node(filepath.Join(t.TempDir(), "other"), []zoneArg{com}, withSet(wrong))
+	if not, err := other.r.Once(context.Background()); err != nil || not["example.com"] != render.ReasonNoRecordSet || other.zone("example.com") != "" {
+		t.Fatalf("once with another record set named: %v %v", not, err)
+	}
+	got = eng.all()
+	if len(got) != 2 || list(got[0]["settings"].(map[string]any)["BDNS_ZONES"])[1] != wrong ||
+		!reflect.DeepEqual(list(got[1]["settings"].(map[string]any)["BDNS_ZONES"]), []string{com.origin, shown.Base}) {
+		t.Fatalf("asks with another record set named: %v", got)
+	}
+	if logs := strings.Join(other.logs.lines(), "\n"); !strings.Contains(logs, "not the configured record_set "+wrong) {
+		t.Fatalf("logs:\n%s", logs)
 	}
 
 	// Running: the ask is kept alive, and the health path answers.

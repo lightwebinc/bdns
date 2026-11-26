@@ -78,6 +78,10 @@ type ZoneConfig struct {
 	// Key is the origin's genesis key, 66 hex digits. It is pinned: an
 	// origin chain of another genesis key is never rendered.
 	Key string `json:"key"`
+	// RecordSet is the origin's record set, 64 lower-case hex digits.
+	// Optional: given, the first ask carries its topic, so a new zone
+	// renders in one pass. It must be the origin's base when read.
+	RecordSet string `json:"record_set,omitempty"`
 	// SOA overrides the SOA record the renderer writes. Optional.
 	SOA SOAConfig `json:"soa,omitzero"`
 
@@ -243,6 +247,11 @@ func (c *Config) check() error {
 			return fmt.Errorf("zone %s: key is the origin's genesis key, 66 hex digits", d)
 		}
 		z.key, z.Key = key, hex.EncodeToString(key)
+		if z.RecordSet != "" {
+			if _, ok := module.ParseZone(z.RecordSet); !ok || z.RecordSet == z.Origin {
+				return fmt.Errorf("zone %s: record_set is the origin's record set's identifier, 64 lower-case hex digits", d)
+			}
+		}
 		if domains[d] {
 			return fmt.Errorf("zone %s is named twice", d)
 		}

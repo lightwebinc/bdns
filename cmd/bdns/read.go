@@ -226,12 +226,9 @@ func (c *cli) source(ctx context.Context, f *readFlags) (*source, error) {
 		s.zone = id
 		return s, nil
 	}
-	// A name the home keeps: its state is read, not opened.
-	h := &home{c: c, dir: *f.home, cfg: cfg, st: &State{Chains: map[string]*Chain{}}}
-	if raw, err := os.ReadFile(statePath(*f.home)); err == nil {
-		if err := json.Unmarshal(raw, h.st); err != nil {
-			return nil, fmt.Errorf("%s: %w", statePath(*f.home), err)
-		}
+	h, err := c.peekHome(*f.home, cfg)
+	if err != nil {
+		return nil, err
 	}
 	var id string
 	if kind == zonerec.ChainOrigin {
@@ -244,6 +241,18 @@ func (c *cli) source(ctx context.Context, f *readFlags) (*source, error) {
 	}
 	s.zone, _ = parseID(id)
 	return s, nil
+}
+
+// peekHome is the home's chains, read and not opened: a read command
+// takes no lock.
+func (c *cli) peekHome(dir string, cfg *Config) (*home, error) {
+	h := &home{c: c, dir: dir, cfg: cfg, st: &State{Chains: map[string]*Chain{}}}
+	if raw, err := os.ReadFile(statePath(dir)); err == nil {
+		if err := json.Unmarshal(raw, h.st); err != nil {
+			return nil, fmt.Errorf("%s: %w", statePath(dir), err)
+		}
+	}
+	return h, nil
 }
 
 // read reads and verifies the whole chain from the first host that
@@ -549,7 +558,7 @@ Exits 6 when the proof does not hold.`
 
 func (c *cli) cmdProve(ctx context.Context, args []string) error {
 	fs := c.readFlagSet("prove", proveSynopsis)
-	scope := fs.String("scope", "", "the leaf's scope: an origin's identifier")
+	scope := fs.String("scope", "", "the leaf's scope: an origin's identifier or its domain")
 	out := fs.String("out", "", "write the proof's bytes to this file")
 	stateOut := fs.String("state-out", "", "write the state token's BEEF to this file")
 	verify := fs.String("verify", "", "check the proof in this file")
@@ -600,9 +609,28 @@ func (c *cli) cmdProve(ctx context.Context, args []string) error {
 	}
 	var scopeID []byte
 	if *scope != "" {
+		if q.Type == 0 {
+			return usagef("-scope goes with a type")
+		}
 		id, ok := parseID(*scope)
-		if !ok || id == ([32]byte{}) || q.Type == 0 {
-			return usagef("-scope is an origin's identifier, and goes with a type")
+		if !ok {
+			// A domain the home keeps for one of its origins, as set takes.
+			cfg, err := loadConfig(*fs.home)
+			if err != nil {
+				return err
+			}
+			h, err := c.peekHome(*fs.home, cfg)
+			if err != nil {
+				return err
+			}
+			oid, _, err := h.resolve(*scope, zonerec.ChainOrigin)
+			if err != nil {
+				return err
+			}
+			id, _ = parseID(oid)
+		}
+		if id == ([32]byte{}) {
+			return usagef("-scope is an origin's identifier or its domain")
 		}
 		scopeID, q.Scope = id[:], hex.EncodeToString(id[:])
 	}

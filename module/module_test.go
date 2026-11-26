@@ -221,7 +221,8 @@ func (n *node) refused(label string, tx *transaction.Transaction, beef []byte) {
 	n.t.Helper()
 	err := n.submit(tx, beef)
 	var r *Refused
-	if !errors.As(err, &r) || r.Reason != label {
+	var ref interface{ Refused() bool }
+	if !errors.As(err, &r) || r.Reason != label || !errors.As(err, &ref) || !ref.Refused() {
 		n.t.Fatalf("got %v, want a refusal labeled %s", err, label)
 	}
 }

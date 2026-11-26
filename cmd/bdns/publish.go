@@ -80,6 +80,9 @@ type Chain struct {
 	Prev *Token `json:"prev,omitempty"`
 	// Objects are the leaves objects whose pieces were published.
 	Objects []string `json:"objects,omitempty"`
+	// Repieced are carriers bdns confirm -repiece minted again for an
+	// earlier state, kept under pieces/, by the object's data.
+	Repieced map[string][]string `json:"repieced,omitempty"`
 }
 
 func (c *Chain) kind() zonerec.Chain { return zonerec.Chain(c.Kind) }
@@ -416,6 +419,20 @@ func (h *home) sendAll(ctx context.Context, id string, c *Chain) []hostLine {
 		}
 		if err != nil {
 			out = append(out, hostLine{host: host, what: what, text: err.Error()})
+			continue
+		}
+		// A host that lacks earlier states would refuse this one as orphan.
+		ls, lerr := h.level(ctx, host, id, c)
+		if len(ls) > 0 {
+			pieces := 0
+			for _, l := range ls {
+				pieces += len(l.pieces)
+			}
+			out = append(out, hostLine{host: host, ok: true, what: fmt.Sprintf("%s %s seq %d to %d", chainWord(c.kind()), short(id), ls[0].seq, ls[len(ls)-1].seq),
+				text: fmt.Sprintf("brought level: %d earlier state(s) sent mined, %d leaves piece(s)", len(ls), pieces)})
+		}
+		if lerr != nil {
+			out = append(out, hostLine{host: host, what: what, text: "bringing it level: " + lerr.Error()})
 			continue
 		}
 		text, serr := h.send(ctx, host, id, t, beef)

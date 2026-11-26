@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -90,14 +91,22 @@ func (h *home) announce(d *draft) {
 		name = d.domain
 	}
 	h.c.printf("%-10s _bdns.%s. TXT \"v=bdns1 zone=%s key=%s\"", "txt", name, zonerec.TopicLetters(id), hex.EncodeToString(h.genesis()))
+	// The renderer's zone entry (docs/render.md section 1), ready to paste.
+	entry, _ := json.Marshal(struct {
+		Domain    string `json:"domain"`
+		Origin    string `json:"origin"`
+		Key       string `json:"key"`
+		RecordSet string `json:"record_set"`
+	}{name, d.id, hex.EncodeToString(h.genesis()), d.base})
+	h.c.printf("%-10s %s", "renderer", entry)
 }
 
 const createSynopsis = `create [-domain NAME] [-recovery PUBKEY]
 
 Mint a record set and one origin over it, each a chain of its own: the
 origin names the record set as its base, and the record set lists the
-origin's commitment. Prints both identifiers and topics, and the TXT
-record that proves control of the domain. The domain is kept in the home
+origin's commitment. Prints both identifiers and topics, the TXT record
+that proves control of the domain, and the renderer's zone entry. The domain is kept in the home
 and is in no record.`
 
 func (c *cli) cmdCreate(ctx context.Context, args []string) error {

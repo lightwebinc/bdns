@@ -26,7 +26,7 @@ take no lock.
 | `wallet/` | the identity (`identity.json`) and its coin (`wallet.json`) |
 | `state.json` | the pool of ready outputs and the chains this home writes |
 | `objects/` | each state's leaves object, named by its SHA-256 |
-| `pieces/` | the carriers of the latest states' leaves pieces |
+| `pieces/` | the carriers of the latest two states' leaves pieces |
 | `lock` | held by the process that has the home open |
 
 Back up the home. The wallet is the identity that every chain it mints is
@@ -214,8 +214,13 @@ topic      tm_bdns_<28 letters>
 origin     <64 hexadecimal digits>
 topic      tm_bdns_<28 letters>
 txt        _bdns.example.com. TXT "v=bdns1 zone=<28 letters> key=<66 hexadecimal digits>"
+renderer   {"domain":"example.com","origin":"<origin>","key":"<genesis key>","record_set":"<record set>"}
 hosts      BDNS_ZONES=<record set>,<origin>
 ```
+
+The `renderer` line is the zone entry of a renderer's configuration
+([render.md](render.md) section 1), ready to paste. With its
+`record_set`, a new zone renders after one `bdns confirm`.
 
 `-domain` is kept in the home, so that later commands may name the origin
 by it, and is in no record. `-recovery` is a public key that may replace a
@@ -233,7 +238,8 @@ bdns origin add [-zone ID] [-domain NAME] [-recovery PUBKEY] [-wait D]
 
 Mints a second origin over a record set of this home: a new origin chain,
 and a new state of the record set that lists its commitment beside the
-others.
+others. It prints the new origin's lines as `create` does, its `renderer`
+line among them.
 
 ### set, delete
 
@@ -305,7 +311,7 @@ name and type must share one TTL.
 ### confirm
 
 ```text
-bdns confirm [-zone ID | -origin ID] [-wait D]
+bdns confirm [-zone ID | -origin ID] [-wait D] [-repiece]
 ```
 
 For each chain of the home, or the one named:
@@ -322,6 +328,41 @@ before it builds a state. A host that already holds a token unmined
 learns that it mined from its own proof source or from the next state's
 BEEF (spec section 12.3), not from being sent it again; the mined form is
 what a host that holds nothing of the token admits.
+
+**A host that lacks earlier states is brought level.** Such a host would
+refuse the latest state as `orphan` (spec section 12.2, rule 12). So
+before the latest state goes to a host that did not take the state before
+it, `confirm` (and the send step of every publishing command) asks the
+host what it holds (the `state` question) and sends each state after
+that, oldest first, in its mined form, each after its leaves pieces. Then
+it sends the latest state as above.
+
+- **The tokens.** The home keeps the latest two. An earlier token is read
+  from the chain view by walking back: each token spends the one before
+  it. Each step is held to the chain (a state of the same chain at one
+  `seq` less, which the next follows), and each proof is the chain view's,
+  checked against the header source. At most 1,000 states are sent to one
+  host in one run.
+- **The pieces.** A host also needs every piece of a state's leaves object
+  (rule 14), unless it holds them from another state of the same object.
+  They are taken from, in order:
+
+| Source | Cost | When |
+| --- | --- | --- |
+| `pieces/` | none | the latest two states, and carriers an earlier `-repiece` minted |
+| another host of `config.json` that holds the state (its `leaves` answer) | none: the same carriers, held to the state's `data` and `size` | any state |
+| new carriers, from the object under `objects/` | one leaves output of the pool a piece | only with `-repiece`, and only when the host refuses the token sent alone |
+
+A carrier spends a leaves output, and the home does not keep which output
+an old state's carriers spent, so a carrier cannot be rebuilt as it was.
+A state whose pieces neither the home nor another host has is first sent
+alone: the host may hold its object from an earlier state. A host that
+lacks them refuses it (`no-leaves`), and the line says to run
+`bdns confirm -repiece`. With `-repiece` the refused token gets new
+carriers and goes again. They are written under `pieces/` and recorded
+(`repieced` in `state.json`) with the outputs they spend before anything
+is sent, so a later run whose send must be tried again sends the same
+carriers and spends nothing more.
 
 ### show, log
 
@@ -395,6 +436,9 @@ fails one of checks C2 to C6 a host gives no proof against it: `prove`
 reads its leaves, prints the check, and exits with code 5. A proof a host
 does give is held to the state's root; `prove` does not read the leaves
 to apply the checks then.
+
+`-scope` names an origin by its identifier or by the domain the home
+keeps for it, as `set -scope` does.
 
 `-out` writes the proof's bytes (spec section 13) and `-state-out` the
 state token's BEEF. `prove -verify` holds a kept proof to the state record
