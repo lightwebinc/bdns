@@ -36,6 +36,12 @@ func (l *Leaf) value() []cbor.Value {
 // Encode writes the leaf canonically. It refuses what DecodeLeaf refuses,
 // so a leaf this package writes is one it reads.
 func (l *Leaf) Encode() ([]byte, error) {
+	// A part that is both bytes and a name would be written as one of them.
+	for _, d := range l.Data {
+		if err := d.Check(); err != nil {
+			return nil, err
+		}
+	}
 	out, err := cbor.Encode(l.value())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", record.ErrCBOR, err)

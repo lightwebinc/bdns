@@ -3,6 +3,7 @@ package zonerec
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -496,5 +497,14 @@ func TestKeyOrderIsCanonical(t *testing.T) {
 		if bytes.Compare(LeafKey(want[i-1], 1, nil), LeafKey(want[i], 1, nil)) >= 0 || !rfc4034Less(want[i-1], want[i]) {
 			t.Fatalf("%v is not before %v", want[i-1], want[i])
 		}
+	}
+}
+
+// An in-memory part that is both bytes and a name is refused, not written
+// as one of the two.
+func TestEncodeRefusesMixedPart(t *testing.T) {
+	l := Leaf{Name: Name{"www"}, Type: 5, TTL: 60, Data: []Data{{Part{IsName: true, Bytes: []byte{9}, Name: Name{"x"}}}}}
+	if _, err := l.Encode(); !errors.Is(err, ErrPart) {
+		t.Fatalf("mixed part: %v", err)
 	}
 }
