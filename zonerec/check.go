@@ -15,6 +15,7 @@ const (
 	TypeSOA        = 6
 	TypePTR        = 12
 	TypeMX         = 15
+	TypeTXT        = 16
 	TypeAAAA       = 28
 	TypeSRV        = 33
 	TypeDNAME      = 39

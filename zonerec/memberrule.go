@@ -24,14 +24,14 @@ type MemberRule struct {
 // Leaf is the member rule as a leaf at name with scope: TTL 0, one record
 // whose data is one byte part, the rule's byte then, for a grant, the keys.
 func (r *MemberRule) Leaf(name Name, scope []byte) (*Leaf, error) {
+	if r.Rule > 0xff {
+		return nil, fmt.Errorf("%w: no rule %d", ErrMemberRule, r.Rule)
+	}
 	b := []byte{byte(r.Rule)}
 	for _, k := range r.Keys {
 		b = append(b, k...)
 	}
 	l := &Leaf{Name: name, Type: TypeMemberRule, Data: []Data{{Raw(b)}}, Scope: scope}
-	if r.Rule > 0xff {
-		return nil, fmt.Errorf("%w: no rule %d", ErrMemberRule, r.Rule)
-	}
 	if _, err := DecodeMemberRule(l); err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func DecodeMemberRule(l *Leaf) (*MemberRule, error) {
 		return nil, fmt.Errorf("%w: %s is a wildcard", ErrMemberRule, l.Name)
 	case l.TTL != 0:
 		return nil, fmt.Errorf("%w: TTL %d", ErrMemberRule, l.TTL)
-	case len(l.Data) != 1 || len(l.Data[0]) != 1 || l.Data[0][0].IsName:
+	case len(l.Data) != 1 || len(l.Data[0]) != 1 || l.Data[0][0].IsName || len(l.Data[0][0].Bytes) == 0:
 		return nil, fmt.Errorf("%w: not one record of one byte part", ErrMemberRule)
 	}
 	b := l.Data[0][0].Bytes

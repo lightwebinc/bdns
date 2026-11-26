@@ -21,12 +21,15 @@ const LabelBinding = "_bweb"
 
 // Protected reports whether a leaf is at a protected name (docs/spec.md
 // section 5.1): a binding (a name whose first label is _bweb, of any type),
-// a CAA leaf, a member rule leaf, or the NS leaf at the apex.
+// a CAA leaf, a member rule leaf, the NS leaf at the apex, or a TXT leaf at
+// a wildcard name, which can answer for a _bweb name with no leaf of its own.
 func Protected(l *Leaf) bool {
 	switch {
 	case l.Type == TypeCAA, l.Type == TypeMemberRule:
 		return true
 	case l.Type == TypeNS && len(l.Name) == 0:
+		return true
+	case l.Type == TypeTXT && len(l.Name) > 0 && l.Name[0] == wildcard:
 		return true
 	}
 	return len(l.Name) > 0 && l.Name[0] == LabelBinding

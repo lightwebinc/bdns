@@ -103,3 +103,29 @@ func TestCheckGuard(t *testing.T) {
 		}
 	}
 }
+
+// A TXT leaf at a wildcard can answer for a _bweb name with no leaf of its
+// own, so it is protected; other wildcard types and plain TXT are not.
+func TestProtectedWildcard(t *testing.T) {
+	txt := func(n zonerec.Name, typ uint16) *zonerec.Leaf {
+		return &zonerec.Leaf{Name: n, Type: typ, TTL: 300, Data: []zonerec.Data{{zonerec.Raw([]byte("x"))}}}
+	}
+	for _, c := range []struct {
+		l    *zonerec.Leaf
+		want bool
+	}{
+		{txt(zonerec.Name{"*"}, zonerec.TypeTXT), true},
+		{txt(zonerec.Name{"*", "www"}, zonerec.TypeTXT), true},
+		{txt(zonerec.Name{"_bweb", "www"}, zonerec.TypeTXT), true},
+		{txt(zonerec.Name{"www"}, zonerec.TypeTXT), false},
+		{txt(zonerec.Name{"*"}, zonerec.TypeA), false},
+	} {
+		if got := zonerec.Protected(c.l); got != c.want {
+			t.Errorf("Protected(%v type %d) = %v", c.l.Name, c.l.Type, got)
+		}
+	}
+	empty := &zonerec.Leaf{Name: zonerec.Name{"www"}, Type: zonerec.TypeMemberRule, Data: []zonerec.Data{{zonerec.Raw(nil)}}}
+	if _, err := zonerec.DecodeMemberRule(empty); err == nil {
+		t.Error("an empty member rule decoded")
+	}
+}

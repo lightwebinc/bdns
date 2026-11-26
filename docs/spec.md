@@ -232,7 +232,9 @@ publisher that protects a name sets a guard on both.
   type;
 - of type CAA (257);
 - a member rule (section 4.1);
-- of type NS at the apex.
+- of type NS at the apex;
+- of type TXT at a wildcard name, since a wildcard can answer for a
+  `_bweb` name that has no leaf of its own.
 
 Version 2 protects these and no more. More protected names would be a
 later version's, written on the chain, so that the check stays a function
@@ -244,8 +246,9 @@ the guarded state before it (below), or when its `guard` is not that
 state's: named, changed or dropped. So the guard protects itself.
 
 **The guarded state before** a state is the latest earlier state of the
-chain that the guard check did not mark; at `seq` 1 and later it is the
-state before unless that one was marked. Its `guard` is the one that
+chain that neither the guard check nor checks C2 to C7 (section 12.2, rule
+16) marked; at `seq` 1 and later it is the state before unless that one was
+marked. Its `guard` is the one that
 counts, never the guard of the last state a node rendered, so every node
 decides alike. A marked state is never the reference: a thief who writes a
 state without the signature, then another that changes nothing beside it,
@@ -674,10 +677,14 @@ refused (`beef`).
     `renderable` false and `check` naming the label, and gives no proof
     against it (section 13).
 17. The guard check (section 5.1), with label `guard`, against the guarded
-    state before, its leaves, and the outpoint rule 6 found. A state that
-    fails is admitted and marked as rule 16 marks, when rule 16 marks
-    nothing: a state carries one label, the first that applies. A host
-    keeps, for each chain, the latest state the check did not mark.
+    state before, its leaves, and the outpoint rule 6 found. It runs
+    whether or not rule 16 marked the state. A state that fails is
+    admitted and marked as rule 16 marks; a state carries one label, rule
+    16's when both apply. A host keeps, for each chain, the latest state
+    that neither rule 16 nor this rule marked: the guarded state before of
+    the states after it. A state rule 16 marks is never the reference, so
+    a protected change hidden in a state that also fails C2 to C7 does not
+    become the base a later clean state is compared with.
 
 A token's other inputs pay its fee and are not read, but for an unmined
 token's BEEF carrying what they spend.
