@@ -306,11 +306,23 @@ func (s *State) Follows(prev *State) error {
 	return nil
 }
 
+// Signed is what a token's field signature covers: the tag, the record and
+// the outpoint the token spends (its predecessor's, or the anchor at seq
+// 0), the txid in hash byte order then the index as four big-endian bytes.
+// The outpoint binds the signature to the token's place in the chain: the
+// output copied into a transaction that spends anything else does not
+// verify.
+func Signed(tag, rec []byte, spent transaction.Outpoint) []byte {
+	out := append(append(make([]byte, 0, len(tag)+len(rec)+36), tag...), rec...)
+	return append(out, outpoint(spent.Txid, spent.Index)...)
+}
+
 // TokenLock builds a state token's locking script: locked to
-// derive(owner, "state") and signed, over tag || record, by signer's wallet
-// under its own "state" key. signer is the owner's wallet, or at a change of
-// owner the previous owner's.
-func TokenLock(ctx context.Context, signer wallet.Interface, originator string, s *State) (*script.Script, error) {
+// derive(owner, "state") and signed, over Signed's bytes for the outpoint
+// the token will spend, by signer's wallet under its own "state" key.
+// signer is the owner's wallet, or at a change of owner the previous
+// owner's.
+func TokenLock(ctx context.Context, signer wallet.Interface, originator string, s *State, spent transaction.Outpoint) (*script.Script, error) {
 	if signer == nil || s == nil {
 		return nil, errors.New("zonerec: a token needs a signer and a state")
 	}
@@ -322,7 +334,7 @@ func TokenLock(ctx context.Context, signer wallet.Interface, originator string, 
 	tag := s.Chain.Tag()
 	sig, err := signer.CreateSignature(ctx, wallet.CreateSignatureArgs{
 		EncryptionArgs: wallet.EncryptionArgs{ProtocolID: d.Protocol, KeyID: d.KeyID, Counterparty: pushdrop.Anyone()},
-		Data:           append(append([]byte{}, tag...), s.Record...),
+		Data:           Signed(tag, s.Record, spent),
 	}, originator)
 	if err != nil {
 		return nil, err
@@ -372,8 +384,8 @@ func tokenOutput(tx *transaction.Transaction) (Chain, int, error) {
 
 // ReadState reads the one state token a stored transaction holds, without
 // its parent: how an index reads a token it admitted. The field signature
-// is not checked here, since at a change of owner it is the previous
-// owner's; SignedBy checks it once the signer is known.
+// is not checked here, since it covers the outpoint spent and at a change
+// of owner is the previous owner's; SignedBy checks it once both are known.
 func ReadState(tx *transaction.Transaction) (*State, int, error) {
 	if tx == nil {
 		return nil, 0, fmt.Errorf("%w: no transaction", ErrShape)
@@ -387,8 +399,9 @@ func ReadState(tx *transaction.Transaction) (*State, int, error) {
 }
 
 // SignedBy reports whether the token at output vout of tx carries a strict
-// field signature of identity's "state" key over its tag and record.
-func SignedBy(tx *transaction.Transaction, vout int, c Chain, identity []byte) bool {
+// field signature of identity's "state" key over its tag, its record and
+// the outpoint spent.
+func SignedBy(tx *transaction.Transaction, vout int, c Chain, identity []byte, spent transaction.Outpoint) bool {
 	if tx == nil || vout < 0 || vout >= len(tx.Outputs) {
 		return false
 	}
@@ -397,5 +410,5 @@ func SignedBy(tx *transaction.Transaction, vout int, c Chain, identity []byte) b
 		return false
 	}
 	key, err := LockingKey(c.Derivation(KeyIDState), identity)
-	return err == nil && to.SignedBy(key)
+	return err == nil && chaintoken.VerifyField(key, Signed(to.Fields[0], to.Fields[1], spent), to.Signature)
 }

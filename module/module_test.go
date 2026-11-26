@@ -63,11 +63,22 @@ const lapse = 1795549580 + 3600
 
 // store is the engine's outputs table, as far as the module reads it.
 type store struct {
+	mu    sync.Mutex
 	rows  map[transaction.Outpoint]*bmodule.Output
 	score float64
+	// onFind runs in every read: it takes the lookup service's lock, so a
+	// read made with that lock held would never return.
+	onFind func()
+	finds  int
 }
 
 func (s *store) FindOutput(_ context.Context, op *transaction.Outpoint, topic string) (*bmodule.Output, error) {
+	if s.onFind != nil {
+		s.onFind()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finds++
 	r := s.rows[*op]
 	if r == nil || (topic != "" && r.Topic != topic) {
 		return nil, nil
@@ -76,7 +87,21 @@ func (s *store) FindOutput(_ context.Context, op *transaction.Outpoint, topic st
 	return &cp, nil
 }
 
+// lockedHeaders is the rig's header source, taking the lookup service's
+// lock on every question as store.onFind does.
+type lockedHeaders struct {
+	*zonetest.Chain
+	touch func()
+}
+
+func (h lockedHeaders) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	h.touch()
+	return h.Chain.IsValidRootForHeight(ctx, root, height)
+}
+
 func (s *store) unspent() []bmodule.Output {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out []bmodule.Output
 	for _, r := range s.rows {
 		if !r.Spent {
@@ -109,11 +134,17 @@ func newNode(t *testing.T, r *zonetest.Rig, st *store, restore bool) *node {
 	}
 	n := &node{t: t, r: r, h: &fakeHost{}, st: st, clock: start}
 	c := &Config{Zones: [][32]byte{r.Zone}, HeadersURL: "supplied", MaxBEEF: zonerec.DefaultMaxBEEF}
-	m, err := Mount(n.h, c, r.C, func() time.Time { return n.clock })
+	touch := func() {
+		if n.m != nil {
+			n.m.LS.States()
+		}
+	}
+	m, err := Mount(n.h, c, lockedHeaders{Chain: r.C, touch: touch}, func() time.Time { return n.clock })
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.m, n.tm = m, m.Module.Topics[zonerec.Topic(r.Zone)].(*TopicManager)
+	st.onFind = touch
 	if restore {
 		if _, err := m.LS.Restore(context.Background(), st.unspent(), st); err != nil {
 			t.Fatal(err)
@@ -402,14 +433,223 @@ func TestChain(t *testing.T) {
 	}
 }
 
-// A host that has not restored keeps a piece's bytes itself.
+// A host that has not restored cannot read its storage: it keeps a piece's
+// bytes itself only until the piece's state is admitted, and builds no
+// proof until it has restored.
 func TestBeforeRestore(t *testing.T) {
 	r := zonetest.NewRig(t, zonerec.ChainRecordSet)
 	n := newNode(t, r, nil, false)
-	tx0 := n.genesis()
+	st, object := r.State(0, r.Owner, zonetest.Leaves(1), lapse)
+	n.pieces(st, object, r.Owner)
+	if got := n.m.LS.Buffered(); got != len(object) {
+		t.Fatalf("%d bytes kept of %d", got, len(object))
+	}
+	tx0, beef0 := r.Token(st, r.Tree, 0, r.Owner, true)
+	n.must(tx0, beef0)
 	n.wantState(0, tx0, true)
-	st, _ := r.State(0, r.Owner, zonetest.Leaves(1), lapse)
+	if n.m.LS.Buffered() != 0 {
+		t.Fatal("a named piece's bytes are still kept")
+	}
+	raw, _ := json.Marshal(Query{Kind: KindProof, Zone: hex.EncodeToString(r.Zone[:]), Name: &[]string{"www"}})
+	if _, err := n.m.LS.Lookup(context.Background(), &lookup.LookupQuestion{Service: zonerec.LookupService, Query: raw}); err == nil {
+		t.Fatal("a proof with no storage to read")
+	}
+	if _, err := n.m.LS.Restore(context.Background(), n.st.unspent(), n.st); err != nil {
+		t.Fatal(err)
+	}
 	n.proof(Query{Name: &[]string{"www"}, Type: zonerec.TypeA}, st)
+}
+
+// An unmined token's inputs are run against the outputs they spend: the
+// owner's token output copied into a stranger's transaction, which names
+// the same input and unlocks nothing, is refused, and the owner's own token
+// is then admitted. At seq 0, past it, and at a change of owner.
+func TestCopiedTokenRefused(t *testing.T) {
+	for _, kind := range zonerec.Chains {
+		for _, at := range []string{"first", "next", "change"} {
+			r := zonetest.NewRig(t, kind)
+			n := newNode(t, r, nil, true)
+			parent, seq, owner := r.Tree, uint64(0), r.Owner
+			if at != "first" {
+				parent, seq = n.genesis(), 1
+			}
+			if at == "change" {
+				owner = r.Other
+			}
+			st, object := r.State(seq, owner, zonetest.Leaves(2), lapse)
+			n.pieces(st, object, r.Owner)
+			tx, beef := r.Token(st, parent, 0, r.Owner, false)
+
+			copyTx, copyBEEF := r.TokenWith(tx.Outputs[0].LockingScript, 1, parent, 0, false)
+			n.refused("script", copyTx, copyBEEF)
+			// A signature of another key in the input is no better.
+			forged := transaction.NewTransaction()
+			in := zonetest.Spend(parent, 0)
+			keyID := zonerec.KeyIDState
+			if seq == 0 {
+				keyID = zonerec.KeyIDChain
+			}
+			in.UnlockingScriptTemplate = kind.Derivation(keyID).Unlocker(context.Background(), r.Other.W, "bdns.test")
+			forged.AddInput(in)
+			forged.AddInput(r.Coin())
+			forged.AddOutput(tx.Outputs[0])
+			if err := forged.Sign(); err != nil {
+				t.Fatal(err)
+			}
+			n.refused("script", forged, zonetest.BEEF(t, forged))
+			if n.m.LS.States() != int(seq) {
+				t.Fatalf("%s %s: a copy was kept", kind, at)
+			}
+			n.must(tx, beef)
+			n.wantState(seq, tx, false)
+		}
+	}
+}
+
+// While the tip is an unmined change of owner the owner before it may
+// still write pieces, and no longer once the tip's lapse time has passed.
+func TestWriterBound(t *testing.T) {
+	r := zonetest.NewRig(t, zonerec.ChainRecordSet)
+	n := newNode(t, r, nil, true)
+	tx0 := n.genesis()
+	st1, o1 := r.State(1, r.Other, zonetest.Leaves(2), lapse)
+	n.pieces(st1, o1, r.Owner)
+	tx1, beef1 := r.Token(st1, tx0, 0, r.Owner, false)
+	n.must(tx1, beef1)
+	sA, oA := r.State(1, r.Owner, zonetest.Leaves(3), lapse)
+	n.pieces(sA, oA, r.Owner) // the tip is unmined and has not lapsed
+	n.clock = time.Unix(lapse+1, 0)
+	sB, oB := r.State(1, r.Owner, zonetest.Leaves(4), lapse)
+	for _, p := range r.Pieces(sB, oB, r.Owner) {
+		n.refused("writer", p.Tx, p.BEEF)
+	}
+	sC, oC := r.State(2, r.Other, zonetest.Leaves(5), lapse+86400)
+	n.pieces(sC, oC, r.Other) // the tip's owner writes whatever the clock says
+}
+
+// Concurrent proof questions build a state's tree once, and a build that
+// failed is not tried again until the chain's states change.
+func TestProofBuiltOnce(t *testing.T) {
+	r := zonetest.NewRig(t, zonerec.ChainRecordSet)
+	n := newNode(t, r, nil, true)
+	tx0 := n.genesis()
+	q, _ := json.Marshal(Query{Kind: KindProof, Zone: hex.EncodeToString(r.Zone[:]), Name: &[]string{"www"}})
+	ask := func() error {
+		_, err := n.m.LS.Lookup(context.Background(), &lookup.LookupQuestion{Service: zonerec.LookupService, Query: q})
+		return err
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 32)
+	for i := range errs {
+		wg.Add(1)
+		go func() { defer wg.Done(); errs[i] = ask() }()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n.m.LS.Builds() != 1 {
+		t.Fatalf("%d builds for one state", n.m.LS.Builds())
+	}
+
+	// The next state's leaves cannot be read: one failed build, remembered.
+	st1, o1 := r.State(1, r.Owner, zonetest.Leaves(2), lapse)
+	subs := r.Pieces(st1, o1, r.Owner)
+	n.must(subs[0].Tx, subs[0].BEEF)
+	tx1, beef1 := r.Token(st1, tx0, 0, r.Owner, true)
+	n.must(tx1, beef1)
+	op := transaction.Outpoint{Txid: *subs[0].Tx.TxID()}
+	n.st.mu.Lock()
+	row := n.st.rows[op]
+	delete(n.st.rows, op)
+	n.st.mu.Unlock()
+	if ask() == nil || ask() == nil || n.m.LS.Builds() != 2 {
+		t.Fatalf("a failed build: %d builds", n.m.LS.Builds())
+	}
+	n.st.mu.Lock()
+	n.st.rows[op] = row
+	n.st.mu.Unlock()
+	if ask() == nil || n.m.LS.Builds() != 2 {
+		t.Fatal("a failed build was tried again before the states changed")
+	}
+	st2, o2 := r.State(2, r.Owner, zonetest.Leaves(3), lapse)
+	n.publish(st2, o2, tx1, 0, r.Owner, true)
+	if err := ask(); err != nil || n.m.LS.Builds() != 3 {
+		t.Fatalf("after a new state: %v, %d builds", err, n.m.LS.Builds())
+	}
+}
+
+// A chain holds at most 256 pieces that no kept state names; a piece a
+// kept state names does not count.
+func TestLoosePiecesBound(t *testing.T) {
+	r := zonetest.NewRig(t, zonerec.ChainRecordSet)
+	n := newNode(t, r, nil, true)
+	tx0 := n.genesis() // its piece is named
+	type pub struct {
+		st     *zonerec.State
+		object []byte
+	}
+	var loose []pub
+	for i := 0; i < zonerec.MaxLoosePieces; i++ {
+		leaves := []*zonerec.Leaf{zonetest.A(zonerec.Name{"n"}, byte(i)), zonetest.A(zonerec.Name{"o"}, byte(i>>8))}
+		st, o := r.State(1, r.Owner, leaves, lapse)
+		loose = append(loose, pub{st, o})
+		n.pieces(st, o, r.Owner)
+	}
+	if got := n.tm.h.View.Loose(); got != zonerec.MaxLoosePieces {
+		t.Fatalf("%d loose pieces", got)
+	}
+	extra, oExtra := r.State(1, r.Owner, zonetest.Leaves(77), lapse)
+	for _, p := range r.Pieces(extra, oExtra, r.Owner) {
+		n.refused("full", p.Tx, p.BEEF)
+	}
+	// A state is admitted: its piece stops counting, and one more fits.
+	tx1, beef1 := r.Token(loose[9].st, tx0, 0, r.Owner, true)
+	n.must(tx1, beef1)
+	if got := n.tm.h.View.Loose(); got != zonerec.MaxLoosePieces-1 {
+		t.Fatalf("%d loose pieces after a state named one", got)
+	}
+	n.pieces(extra, oExtra, r.Owner)
+	again, oAgain := r.State(1, r.Owner, zonetest.Leaves(78), lapse)
+	for _, p := range r.Pieces(again, oAgain, r.Owner) {
+		n.refused("full", p.Tx, p.BEEF)
+	}
+	// The count is the same after a restart.
+	if got := newNode(t, r, n.st, true).tm.h.View.Loose(); got != zonerec.MaxLoosePieces {
+		t.Fatalf("%d loose pieces after a restart", got)
+	}
+}
+
+// Two pieces of one place in the host's storage (which admission refuses,
+// so only an engine that decided two submissions at once stores them): a
+// restore keeps the one of the lowest txid, whatever order they come in.
+func TestRestoreTwoPieces(t *testing.T) {
+	r := zonetest.NewRig(t, zonerec.ChainRecordSet)
+	n := newNode(t, r, nil, true)
+	tx0 := n.genesis()
+	st, o := r.State(1, r.Owner, zonetest.Leaves(2), lapse)
+	first := r.Pieces(st, o, r.Owner)[0]
+	n.must(first.Tx, first.BEEF)
+	second := r.Pieces(st, o, r.Owner)[0]
+	n.refused("held", second.Tx, second.BEEF)
+	op2 := transaction.Outpoint{Txid: *second.Tx.TxID()}
+	n.st.rows[op2] = &bmodule.Output{Outpoint: op2, Topic: n.tm.Topic, Beef: atomicOf(t, second.BEEF, second.Tx.TxID()),
+		Score: 1e9, OutputScript: second.Tx.Outputs[0].LockingScript}
+	tx1, beef1 := r.Token(st, tx0, 0, r.Owner, true)
+	n.must(tx1, beef1)
+	want := transaction.Outpoint{Txid: *first.Tx.TxID()}
+	if bytes.Compare(op2.Txid[:], want.Txid[:]) < 0 {
+		want = op2
+	}
+	for _, score := range []float64{1e9, -1} {
+		n.st.rows[op2].Score = score
+		again := newNode(t, r, n.st, true)
+		if got := outpoints(t, again.ask(Query{Kind: KindLeaves})); len(got) != 1 || got[0] != want {
+			t.Fatalf("kept %v, want %s", got, want.String())
+		}
+	}
 }
 
 func rawToken(t *testing.T, key zonetest.Party, kind zonerec.Chain, rec []byte) *script.Script {
@@ -441,7 +681,7 @@ func TestRefusals(t *testing.T) {
 		}},
 		{"shape", false, func(n *node, tx0 *transaction.Transaction) sub {
 			st, _ := n.r.State(1, n.r.Owner, zonetest.Leaves(8), lapse)
-			lock, _ := zonerec.TokenLock(context.Background(), n.r.Owner.W, "bdns.test", st)
+			lock, _ := zonerec.TokenLock(context.Background(), n.r.Owner.W, "bdns.test", st, transaction.Outpoint{Txid: *tx0.TxID()})
 			tx, beef := n.r.TokenWith(lock, 2, tx0, 0, true)
 			return sub{Tx: tx, BEEF: beef}
 		}},
@@ -502,6 +742,12 @@ func TestRefusals(t *testing.T) {
 		{"signature", false, func(n *node, tx0 *transaction.Transaction) sub { // signed by a key that is not the owner
 			st, _ := n.r.State(1, n.r.Owner, zonetest.Leaves(8), lapse)
 			tx, beef := n.r.Token(st, tx0, 0, n.r.Other, true)
+			return sub{Tx: tx, BEEF: beef}
+		}},
+		{"signature", false, func(n *node, tx0 *transaction.Transaction) sub { // signed for another outpoint than the one spent
+			st, _ := n.r.State(1, n.r.Owner, zonetest.Leaves(8), lapse)
+			lock, _ := zonerec.TokenLock(context.Background(), n.r.Owner.W, "bdns.test", st, transaction.Outpoint{Txid: *tx0.TxID(), Index: 1})
+			tx, beef := n.r.TokenWith(lock, 1, tx0, 0, true)
 			return sub{Tx: tx, BEEF: beef}
 		}},
 		{"unmined", false, func(n *node, tx0 *transaction.Transaction) sub {
@@ -936,6 +1182,11 @@ func TestQuestions(t *testing.T) {
 		`{"kind":"proof","zone":"` + zone + `","name":["www"],"type":1,"scope":"07"}`,
 		`{"kind":"proof","zone":"` + zone + `","name":["www"],"type":70000}`,
 		`{"kind":"state","zone":"` + zone + `","pad":"` + strings.Repeat("x", MaxQuestion) + `"}`,
+		// A member is spelled exactly, and is there once.
+		`{"Kind":"state","zone":"` + zone + `"}`, `{"kind":"state","ZONE":"` + zone + `"}`,
+		`{"kind":"state","zone":"` + zone + `","kind":"state"}`, `{"kind":"log","zone":"` + zone + `","from":0,"from":0}`,
+		`{"kind":"proof","zone":"` + zone + `","name":["www"],"Name":["mail"]}`,
+		`{"kind":"state","zone":"` + zone + `"`, `{"kind":"state","zone":"` + zone + `"}]`, `"state"`,
 	} {
 		if _, err := n.m.LS.Lookup(context.Background(), &lookup.LookupQuestion{Service: zonerec.LookupService, Query: []byte(q)}); err == nil ||
 			!strings.HasPrefix(err.Error(), "ls_bdns: ") {

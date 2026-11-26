@@ -33,9 +33,19 @@ func TestTokens(t *testing.T) {
 		if _, ok := zonerec.ChainOf(r.Zone, r.Other.ID, got.Anchor().Txid, 0); ok {
 			t.Fatal("another key's identifier")
 		}
-		if !zonerec.SignedBy(tx0, 0, kind, r.Owner.ID) || zonerec.SignedBy(tx0, 0, kind, r.Other.ID) || zonerec.SignedBy(tx0, 1, kind, r.Owner.ID) ||
-			zonerec.SignedBy(nil, 0, kind, r.Owner.ID) || zonerec.SignedBy(tx0, 0, kind, []byte{2}) {
+		anchor := got.Anchor()
+		if !zonerec.SignedBy(tx0, 0, kind, r.Owner.ID, anchor) || zonerec.SignedBy(tx0, 0, kind, r.Other.ID, anchor) ||
+			zonerec.SignedBy(tx0, 1, kind, r.Owner.ID, anchor) || zonerec.SignedBy(nil, 0, kind, r.Owner.ID, anchor) ||
+			zonerec.SignedBy(tx0, 0, kind, []byte{2}, anchor) {
 			t.Fatal("the token's signature")
+		}
+		// The signature covers the outpoint spent: it holds for no other.
+		if zonerec.SignedBy(tx0, 0, kind, r.Owner.ID, transaction.Outpoint{Txid: anchor.Txid, Index: 1}) ||
+			zonerec.SignedBy(tx0, 0, kind, r.Owner.ID, transaction.Outpoint{Index: anchor.Index}) {
+			t.Fatal("the signature holds for another outpoint")
+		}
+		if want := append(append(append([]byte{}, kind.Tag()...), st0.Record...), append(anchor.Txid[:], 0, 0, 0, 0)...); !bytes.Equal(zonerec.Signed(kind.Tag(), st0.Record, anchor), want) {
+			t.Fatal("the signed bytes are not tag, record, txid, index")
 		}
 		// A change of owner: locked to the new owner, signed by the one before.
 		st1, object := r.State(1, r.Other, zonetest.Leaves(2), lapse)
@@ -44,7 +54,8 @@ func TestTokens(t *testing.T) {
 		if err != nil || !bytes.Equal(got1.Owner(), r.Other.ID) || !bytes.Equal(got1.Signer(got), r.Owner.ID) || !bytes.Equal(got.Signer(nil), r.Owner.ID) {
 			t.Fatalf("%v", err)
 		}
-		if !zonerec.SignedBy(tx1, 0, kind, r.Owner.ID) || zonerec.SignedBy(tx1, 0, kind, r.Other.ID) {
+		spent := transaction.Outpoint{Txid: *tx0.TxID()}
+		if !zonerec.SignedBy(tx1, 0, kind, r.Owner.ID, spent) || zonerec.SignedBy(tx1, 0, kind, r.Other.ID, spent) {
 			t.Fatal("a change of owner is signed by the owner before")
 		}
 		key, _ := zonerec.LockingKey(kind.Derivation(zonerec.KeyIDState), r.Other.ID)
@@ -81,7 +92,7 @@ func TestTokens(t *testing.T) {
 		if zonerec.Classify(*r.Tree.Outputs[0].LockingScript) != zonerec.ClaimFunding || zonerec.Classify([]byte{script.OpTRUE}) != zonerec.ClaimNone {
 			t.Fatal("classify")
 		}
-		if _, err := zonerec.TokenLock(context.Background(), nil, "bdns.test", st0); err == nil {
+		if _, err := zonerec.TokenLock(context.Background(), nil, "bdns.test", st0, anchor); err == nil {
 			t.Fatal("a token with no signer")
 		}
 		if _, err := zonerec.LockingKey(kind.Derivation(zonerec.KeyIDState), []byte{1}); zonerec.Reason(err) != "key" {

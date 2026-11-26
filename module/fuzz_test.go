@@ -31,6 +31,9 @@ func FuzzParseQuery(f *testing.F) {
 		`{"kind":"proof","zone":"` + zone + `","name":["www"],"type":1,"scope":"` + strings.Repeat("07", 32) + `"}`,
 		`{"kind":"state","zone":"` + strings.Repeat("ab", 32) + `"}`,
 		`{}`, `null`, `[]`, `{"kind":"state","zone":"` + zone + `"}{}`,
+		`{"KIND":"state","zone":"` + zone + `"}`, `{"kind":"state","Zone":"` + zone + `"}`,
+		`{"kind":"state","zone":"` + zone + `","kind":"log"}`, `{"kind":"state","zone":"` + zone + `","zone":"` + zone + `"}`,
+		`{"kind":"proof","zone":"` + zone + `","name":["www"],"name":[]}`,
 	} {
 		f.Add([]byte(q))
 	}
@@ -45,6 +48,17 @@ func FuzzParseQuery(f *testing.F) {
 		}
 		if lerr != nil || a == nil {
 			t.Fatalf("an accepted question is not answered: %v", lerr)
+		}
+		// What is accepted has only the known members, spelled exactly, once
+		// each: read strictly, it is the same question.
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		for k := range m {
+			if !queryMembers[k] {
+				t.Fatalf("an accepted question has a member %q", k)
+			}
 		}
 		again, err := json.Marshal(q)
 		if err != nil {

@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -40,6 +42,11 @@ const maxStored = 16 << 20
 // state has mined.
 const askEvery = 30 * time.Second
 
+// maxBuffered bounds the piece bytes the service keeps itself while the
+// host's storage cannot be read (before a restore): only pieces no kept
+// state names yet, which is what admission of their state needs.
+const maxBuffered = 64 << 20
+
 // stateRow is one kept state.
 type stateRow struct {
 	op       transaction.Outpoint
@@ -50,8 +57,10 @@ type stateRow struct {
 	asked    time.Time
 }
 
+func (r *stateRow) object() objKey { return objKey{r.st.Data(), r.st.Size()} }
+
 // pieceRow is one leaves piece. Its bytes are kept only while the host's
-// storage cannot be read (before a restore); after it they are read back.
+// storage cannot be read and no kept state names its object.
 type pieceRow struct {
 	op    transaction.Outpoint
 	bytes []byte
@@ -60,6 +69,16 @@ type pieceRow struct {
 type objKey struct {
 	data [32]byte
 	size uint64
+}
+
+// treeBuild is one building of a state's leaves into a tree: whoever asks
+// while it runs waits for it, and its outcome, a failure too, stands until
+// the chain's states change.
+type treeBuild struct {
+	of   chainhash.Hash
+	done chan struct{}
+	tree *zonerec.Tree
+	err  error
 }
 
 // chain is one carried chain: its kept states by seq, from 0 with no gap,
@@ -72,22 +91,25 @@ type chain struct {
 	states    []*stateRow
 	displaced map[chainhash.Hash]bool
 	pieces    map[objKey]map[uint64]*pieceRow
-	// tree is the leaves of the state whose token treeOf names.
-	treeOf chainhash.Hash
-	tree   *zonerec.Tree
+	// named counts the kept states that commit to each object.
+	named map[objKey]int
+	build *treeBuild
 }
 
 // Service is ls_bdns: every chain this host carries, indexed from what its
-// topics admit, rebuilt from the host's rows at startup (Restore).
+// topics admit, rebuilt from the host's rows at startup (Restore). Its one
+// lock is never held across a read of the host's storage or headers.
 type Service struct {
 	host    bmodule.Host
 	headers chaintracker.ChainTracker
 	now     func() time.Time
+	builds  atomic.Int64
 
-	mu      sync.Mutex
-	chains  map[[32]byte]*chain
-	byTopic map[string]*chain
-	storage bmodule.RestoreStorage
+	mu       sync.Mutex
+	chains   map[[32]byte]*chain
+	byTopic  map[string]*chain
+	storage  bmodule.RestoreStorage
+	buffered int // piece bytes kept, at most maxBuffered
 }
 
 var (
@@ -105,6 +127,11 @@ func NewService(host bmodule.Host, headers chaintracker.ChainTracker, now func()
 	return &Service{host: host, headers: headers, now: now, chains: map[[32]byte]*chain{}, byTopic: map[string]*chain{}}
 }
 
+func newChain(s *Service, zone [32]byte) *chain {
+	return &chain{s: s, zone: zone, topic: zonerec.Topic(zone), displaced: map[chainhash.Hash]bool{},
+		pieces: map[objKey]map[uint64]*pieceRow{}, named: map[objKey]int{}}
+}
+
 // Carry adds a chain the host carries and returns admission's view of it.
 func (s *Service) Carry(zone [32]byte) zonerec.View {
 	s.mu.Lock()
@@ -112,16 +139,9 @@ func (s *Service) Carry(zone [32]byte) zonerec.View {
 	if c := s.chains[zone]; c != nil {
 		return c
 	}
-	c := &chain{s: s, zone: zone, topic: zonerec.Topic(zone)}
-	c.reset()
+	c := newChain(s, zone)
 	s.chains[zone], s.byTopic[c.topic] = c, c
 	return c
-}
-
-func (c *chain) reset() {
-	c.states, c.tree = nil, nil
-	c.displaced = map[chainhash.Hash]bool{}
-	c.pieces = map[objKey]map[uint64]*pieceRow{}
 }
 
 // States is how many states the index keeps.
@@ -147,6 +167,16 @@ func (s *Service) Pieces() int {
 	}
 	return n
 }
+
+// Buffered is how many piece bytes the service keeps itself.
+func (s *Service) Buffered() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buffered
+}
+
+// Builds is how many times a state's leaves were built into a tree.
+func (s *Service) Builds() int64 { return s.builds.Load() }
 
 func (r *stateRow) held() *zonerec.Held {
 	return &zonerec.Held{Outpoint: r.op, State: r.st, Mined: r.mined}
@@ -177,6 +207,20 @@ func (c *chain) HasPiece(data [32]byte, size, index uint64) bool {
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
 	return c.pieces[objKey{data, size}][index] != nil
+}
+
+// Loose implements zonerec.View: the pieces of objects no kept state
+// commits to.
+func (c *chain) Loose() int {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	n := 0
+	for k, m := range c.pieces {
+		if c.named[k] == 0 {
+			n += len(m)
+		}
+	}
+	return n
 }
 
 // Object implements zonerec.View: the pieces of data and size, joined. The
@@ -267,8 +311,9 @@ func (*Service) SpendNotificationMode() bmodule.SpendNotificationMode { return b
 // that would fail the engine's admission.
 func (s *Service) OutputAdmittedByTopic(_ context.Context, p *bmodule.OutputAdmittedByTopic) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.index(p.Outpoint, p.Topic, p.AtomicBEEF); err != nil {
+	err := s.index(p.Outpoint, p.Topic, p.AtomicBEEF)
+	s.mu.Unlock()
+	if err != nil {
 		s.host.Log("ls_bdns could not index an admitted output", map[string]any{"outpoint": p.Outpoint.String(), "topic": p.Topic, "err": err.Error()})
 	}
 	return nil
@@ -283,13 +328,14 @@ func (s *Service) OutputEvicted(_ context.Context, op *transaction.Outpoint) err
 	for _, c := range s.chains {
 		for i, r := range c.states {
 			if r.op == *op {
-				c.states, c.tree = c.states[:i], nil
+				c.keep(c.states[:i])
 				return nil
 			}
 		}
 		for _, m := range c.pieces {
 			for i, r := range m {
 				if r.op == *op {
+					s.buffered -= len(r.bytes)
 					delete(m, i)
 					return nil
 				}
@@ -297,6 +343,29 @@ func (s *Service) OutputEvicted(_ context.Context, op *transaction.Outpoint) err
 		}
 	}
 	return nil
+}
+
+// keep sets the kept states: what they name is counted again, and a tree
+// built for the old tip is forgotten. The caller holds s.mu.
+func (c *chain) keep(states []*stateRow) {
+	c.states, c.build = states, nil
+	c.named = map[objKey]int{}
+	for _, r := range states {
+		c.name(r)
+	}
+}
+
+// name counts a kept state's object as named. Its pieces' bytes, kept for
+// its admission, are dropped. The caller holds s.mu.
+func (c *chain) name(r *stateRow) {
+	k := r.object()
+	c.named[k]++
+	for _, p := range c.pieces[k] {
+		if c.s != nil {
+			c.s.buffered -= len(p.bytes)
+		}
+		p.bytes = nil
+	}
 }
 
 // subject reads an admitted output's BEEF and holds its subject to op.
@@ -324,7 +393,7 @@ func (s *Service) index(op transaction.Outpoint, topic string, beef []byte) erro
 	}
 	switch claim {
 	case zonerec.ClaimPiece:
-		return c.addPiece(tx, op, s.storage == nil)
+		return c.addPiece(tx, op, false)
 	case zonerec.ClaimRecordSet, zonerec.ClaimOrigin:
 		row, err := stateOf(w, tx, op)
 		if err != nil {
@@ -337,8 +406,9 @@ func (s *Service) index(op transaction.Outpoint, topic string, beef []byte) erro
 
 // addPiece files a leaves piece. The first piece of an object and an index
 // is the one kept: no later one takes the place of a piece a state was
-// admitted with.
-func (c *chain) addPiece(tx *transaction.Transaction, op transaction.Outpoint, keep bool) error {
+// admitted with. At a restore, where the order of admission is not known,
+// of two stored pieces of one place the one of the lowest txid is kept.
+func (c *chain) addPiece(tx *transaction.Transaction, op transaction.Outpoint, restoring bool) error {
 	p, err := pieceOf(tx, op)
 	if err != nil {
 		return err
@@ -351,14 +421,21 @@ func (c *chain) addPiece(tx *transaction.Transaction, op transaction.Outpoint, k
 		c.pieces[k] = map[uint64]*pieceRow{}
 	}
 	if have := c.pieces[k][p.Index]; have != nil {
-		if have.op == op {
-			return nil
+		switch {
+		case have.op == op:
+		case !restoring:
+			return fmt.Errorf("a second piece %d of one object", p.Index)
+		case bytes.Compare(op.Txid[:], have.op.Txid[:]) < 0 || (op.Txid == have.op.Txid && op.Index < have.op.Index):
+			have.op = op
 		}
-		return fmt.Errorf("a second piece %d of one object", p.Index)
+		return nil
 	}
 	r := &pieceRow{op: op}
-	if keep {
+	// Until the host's storage can be read the bytes are kept for the
+	// admission of the piece's state, within the bound.
+	if s := c.s; s != nil && !restoring && s.storage == nil && c.named[k] == 0 && s.buffered+len(p.Bytes) <= maxBuffered {
 		r.bytes = p.Bytes
+		s.buffered += len(p.Bytes)
 	}
 	c.pieces[k][p.Index] = r
 	return nil
@@ -406,7 +483,7 @@ func (c *chain) place(r *stateRow, w *chaintoken.Wire, tx *transaction.Transacti
 		for _, d := range c.states[seq:] {
 			c.displaced[d.op.Txid] = true
 		}
-		c.states = c.states[:seq]
+		c.keep(c.states[:seq])
 	}
 	if seq != uint64(len(c.states)) {
 		return fmt.Errorf("seq %d after %d states", seq, len(c.states))
@@ -426,7 +503,8 @@ func (c *chain) place(r *stateRow, w *chaintoken.Wire, tx *transaction.Transacti
 			prev.mined, prev.height = true, e.Tx.MerklePath.BlockHeight
 		}
 	}
-	c.states, c.tree = append(c.states, r), nil
+	c.states, c.build = append(c.states, r), nil
+	c.name(r)
 	return nil
 }
 
@@ -443,25 +521,29 @@ type candidate struct {
 // rows. A chain's spent tokens are not among them, so each unspent token is
 // walked back to seq 0 through storage. Where two states stand at one seq
 // (an unmined rival a mined state replaced stays in the host's storage)
-// the mined one is kept, else the one admitted first.
+// the mined one is kept, else the one admitted first. The new index is
+// built beside the old one, with no lock held while storage is read, and
+// then put in its place.
 func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage bmodule.RestoreStorage) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.storage = storage
+	fresh := map[string]*chain{}
+	for topic, c := range s.byTopic {
+		fresh[topic] = newChain(nil, c.zone)
+	}
+	s.mu.Unlock()
 	found := map[*chain]map[transaction.Outpoint]*candidate{}
-	for _, c := range s.chains {
-		c.reset()
+	for _, c := range fresh {
 		found[c] = map[transaction.Outpoint]*candidate{}
 	}
 	sorted := append([]bmodule.Output(nil), outputs...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Score < sorted[j].Score })
 	n := 0
 	for _, o := range sorted {
-		c := s.byTopic[o.Topic]
+		c := fresh[o.Topic]
 		if c == nil || o.Beef == nil {
 			continue
 		}
-		if err := s.restore(ctx, c, found[c], o); err != nil {
+		if err := restore(ctx, c, found[c], o, storage); err != nil {
 			s.host.Log("ls_bdns could not restore a row", map[string]any{"outpoint": o.Outpoint.String(), "topic": o.Topic, "err": err.Error()})
 			continue
 		}
@@ -470,19 +552,28 @@ func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage
 	for c, set := range found {
 		c.rebuild(set)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storage, s.buffered = storage, 0
+	for topic, f := range fresh {
+		if c := s.byTopic[topic]; c != nil {
+			c.displaced, c.pieces = f.displaced, f.pieces
+			c.keep(f.states)
+		}
+	}
 	return n, nil
 }
 
 // restore files a piece, or walks a token back to seq 0, collecting every
-// state on the way. The caller holds s.mu.
-func (s *Service) restore(ctx context.Context, c *chain, set map[transaction.Outpoint]*candidate, o bmodule.Output) error {
+// state on the way. c is a chain no one else reads yet.
+func restore(ctx context.Context, c *chain, set map[transaction.Outpoint]*candidate, o bmodule.Output, storage bmodule.RestoreStorage) error {
 	for o.Beef != nil {
 		w, tx, claim, err := subject(o.Beef, o.Outpoint)
 		if err != nil {
 			return err
 		}
 		if claim == zonerec.ClaimPiece {
-			return c.addPiece(tx, o.Outpoint, s.storage == nil)
+			return c.addPiece(tx, o.Outpoint, true)
 		}
 		if claim != zonerec.ClaimRecordSet && claim != zonerec.ClaimOrigin {
 			return fmt.Errorf("an output that claims %q", claim)
@@ -508,7 +599,7 @@ func (s *Service) restore(ctx context.Context, c *chain, set map[transaction.Out
 			}
 		}
 		set[o.Outpoint] = cd
-		if row.st.Seq() == 0 || s.storage == nil {
+		if row.st.Seq() == 0 || storage == nil {
 			return nil
 		}
 		// The state before: the input that spends a token the host holds.
@@ -518,7 +609,7 @@ func (s *Service) restore(ctx context.Context, c *chain, set map[transaction.Out
 				return nil
 			}
 			in := in
-			po, err := s.storage.FindOutput(ctx, &in, c.topic)
+			po, err := storage.FindOutput(ctx, &in, c.topic)
 			if err != nil {
 				return err
 			}
@@ -531,8 +622,8 @@ func (s *Service) restore(ctx context.Context, c *chain, set map[transaction.Out
 	return nil
 }
 
-// rebuild keeps one state at each seq from the candidates. The caller
-// holds s.mu.
+// rebuild keeps one state at each seq from the candidates. c is a chain no
+// one else reads yet.
 func (c *chain) rebuild(set map[transaction.Outpoint]*candidate) {
 	bySeq := map[uint64][]*candidate{}
 	for _, cd := range set {
@@ -587,32 +678,49 @@ func spendsOutpoint(inputs []transaction.Outpoint, op transaction.Outpoint) bool
 	return false
 }
 
+// refresh asks the host's storage, at most every askEvery, whether the
+// chain's unmined tip has mined, in case the host learned its proof. The
+// caller does not hold s.mu: the index is locked to read the tip and again
+// to mark it, never while storage or the headers are read, and the mark is
+// applied only if the row is still the one kept at its seq.
+func (s *Service) refresh(ctx context.Context, c *chain) {
+	s.mu.Lock()
+	n := len(c.states)
+	if n == 0 || c.states[n-1].mined || s.storage == nil || s.now().Sub(c.states[n-1].asked) < askEvery {
+		s.mu.Unlock()
+		return
+	}
+	tip, storage := c.states[n-1], s.storage
+	tip.asked = s.now()
+	op, seq := tip.op, tip.st.Seq()
+	s.mu.Unlock()
+
+	o, err := storage.FindOutput(ctx, &op, c.topic)
+	if err != nil || o == nil || o.Beef == nil {
+		return
+	}
+	tx, err := chaintoken.Stored(o.Beef, maxStored)
+	if err != nil || *tx.TxID() != op.Txid || !chaintoken.Mined(ctx, tx, s.headers) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seq < uint64(len(c.states)) && c.states[seq] == tip {
+		tip.mined, tip.height = true, tx.MerklePath.BlockHeight
+	}
+}
+
 // latest is the state a question is answered from: the highest kept state
 // that is believed, which is every mined state and an unmined one until its
-// lapse time. An unmined state is asked of the host's storage, at most
-// every askEvery, in case the host learned its proof. The caller holds
-// s.mu.
-func (s *Service) latest(ctx context.Context, c *chain) *stateRow {
+// lapse time. The caller holds s.mu.
+func (s *Service) latest(c *chain) *stateRow {
 	n := len(c.states)
 	if n == 0 {
 		return nil
 	}
 	tip := c.states[n-1]
-	if tip.mined {
-		return tip
-	}
-	now := s.now()
-	if s.storage != nil && now.Sub(tip.asked) >= askEvery {
-		tip.asked = now
-		op := tip.op
-		if o, err := s.storage.FindOutput(ctx, &op, c.topic); err == nil && o != nil && o.Beef != nil {
-			if tx, err := chaintoken.Stored(o.Beef, maxStored); err == nil && *tx.TxID() == op.Txid && chaintoken.Mined(ctx, tx, s.headers) {
-				tip.mined, tip.height = true, tx.MerklePath.BlockHeight
-				return tip
-			}
-		}
-	}
-	if now.Unix() <= 0 || uint64(now.Unix()) <= tip.st.Lapse() { //nolint:gosec // a clock after 1970
+	now := s.now().Unix()
+	if tip.mined || now <= 0 || uint64(now) <= tip.st.Lapse() {
 		return tip
 	}
 	if n == 1 {
@@ -687,14 +795,12 @@ func ParseQuery(raw []byte) (*Query, error) {
 	if len(raw) > MaxQuestion {
 		return nil, fmt.Errorf("ls_bdns: a question of more than %d bytes", MaxQuestion)
 	}
-	var q Query
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&q); err != nil {
-		return nil, fmt.Errorf("ls_bdns: the query is not {kind, zone, from, limit, seq, name, type, scope}: %w", err)
+	if err := members(raw); err != nil {
+		return nil, err
 	}
-	if dec.More() {
-		return nil, errors.New("ls_bdns: bytes after the query")
+	var q Query
+	if err := json.Unmarshal(raw, &q); err != nil {
+		return nil, fmt.Errorf("ls_bdns: the query is not {kind, zone, from, limit, seq, name, type, scope}: %w", err)
 	}
 	if _, ok := ParseZone(q.Zone); !ok {
 		return nil, errors.New("ls_bdns: a zone is 64 lower-case hex digits")
@@ -723,6 +829,46 @@ func ParseQuery(raw []byte) (*Query, error) {
 		return nil, fmt.Errorf("ls_bdns: kind is one of %s", strings.Join(Kinds, ", "))
 	}
 	return &q, nil
+}
+
+// queryMembers are a question's members, spelled exactly so.
+var queryMembers = map[string]bool{"kind": true, "zone": true, "from": true, "limit": true, "seq": true, "name": true, "type": true, "scope": true}
+
+// members holds a question to one JSON object whose members are each one
+// of queryMembers, spelled exactly (encoding/json alone would take "KIND"
+// for "kind"), none twice (it would take the last), with nothing after it.
+func members(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	not := errors.New("ls_bdns: the query is not one JSON object {kind, zone, from, limit, seq, name, type, scope}")
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return not
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		if err != nil || !ok {
+			return not
+		}
+		if !queryMembers[k] {
+			return fmt.Errorf("ls_bdns: the query has a member %q", k)
+		}
+		if seen[k] {
+			return fmt.Errorf("ls_bdns: the query has the member %q twice", k)
+		}
+		seen[k] = true
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return not
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return not
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("ls_bdns: bytes after the query")
+	}
+	return nil
 }
 
 func (s *Service) stateAnswer(c *chain, r *stateRow) StateAnswer {
@@ -757,9 +903,14 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 	}
 	s.mu.Lock()
 	c := s.chains[zone]
+	s.mu.Unlock()
+	if c != nil {
+		s.refresh(ctx, c)
+	}
+	s.mu.Lock()
 	var latest *stateRow
 	if c != nil {
-		latest = s.latest(ctx, c)
+		latest = s.latest(c)
 	}
 	if latest == nil {
 		s.mu.Unlock()
@@ -793,29 +944,41 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 			of = c.states[*query.Seq]
 		}
 		var ops []transaction.Outpoint
-		for _, r := range c.pieceRows(objKey{of.st.Data(), of.st.Size()}) {
+		for _, r := range c.pieceRows(of.object()) {
 			ops = append(ops, r.op)
 		}
 		return formulas(ops), nil
 	}
-	// A proof: the state's leaves are read outside the lock.
+	// A proof. The state's leaves are read and hashed outside the lock, once
+	// for everyone who asks meanwhile; a failure stands, too, until the
+	// chain's states change.
 	ans := ProofAnswer{StateAnswer: s.stateAnswer(c, latest)}
-	tree := c.tree
-	if c.treeOf != latest.op.Txid {
-		tree = nil
-	}
-	s.mu.Unlock()
 	if latest.critical != nil {
+		s.mu.Unlock()
 		return &lookup.LookupAnswer{Type: lookup.AnswerTypeFreeform, Result: ans}, nil
 	}
-	if tree == nil {
-		if tree, err = c.leaves(ctx, latest); err != nil {
-			return nil, err
-		}
-		s.mu.Lock()
-		c.tree, c.treeOf = tree, latest.op.Txid
-		s.mu.Unlock()
+	b, mine := c.build, false
+	if b == nil || b.of != latest.op.Txid {
+		b, mine = &treeBuild{of: latest.op.Txid, done: make(chan struct{})}, true
+		c.build = b
 	}
+	s.mu.Unlock()
+	if mine {
+		s.builds.Add(1)
+		// Not the asker's context: its cancellation is not the state's failure.
+		b.tree, b.err = c.leaves(context.WithoutCancel(ctx), latest)
+		close(b.done)
+	} else {
+		select {
+		case <-b.done:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("ls_bdns: %w", ctx.Err())
+		}
+	}
+	if b.err != nil {
+		return nil, b.err
+	}
+	tree := b.tree
 	var p *zonerec.Proof
 	if query.Type == 0 {
 		p, err = tree.ProveName(*query.Name)
@@ -847,7 +1010,7 @@ func (c *chain) leaves(ctx context.Context, r *stateRow) (*zonerec.Tree, error) 
 		return nil, fmt.Errorf("ls_bdns: the leaves object: %w", err)
 	}
 	if object == nil {
-		return nil, errors.New("ls_bdns: the host no longer holds the state's leaves object")
+		return nil, errors.New("ls_bdns: the host cannot read the state's leaves object")
 	}
 	leaves, err := r.st.Check(object)
 	if err != nil {

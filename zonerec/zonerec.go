@@ -118,9 +118,9 @@ var reasons = []struct {
 	// Admission (spec section 12).
 	{ErrShape, "shape"}, {ErrBEEF, "beef"}, {ErrZone, "zone"}, {ErrLock, "lock"}, {ErrTokenInput, "token-input"},
 	{ErrAnchor, "anchor"}, {ErrContinuity, "continuity"}, {ErrSerial, "serial"}, {ErrRecovery, "recovery"},
-	{ErrFieldSig, "signature"}, {ErrUnmined, "unmined"}, {ErrLapsed, "lapsed"}, {ErrOrphan, "orphan"},
+	{ErrFieldSig, "signature"}, {ErrUnmined, "unmined"}, {ErrScript, "script"}, {ErrLapsed, "lapsed"}, {ErrOrphan, "orphan"},
 	{ErrFork, "fork"}, {ErrNoLeaves, "no-leaves"}, {ErrPiece, "piece"}, {ErrMineable, "mineable"},
-	{ErrUnlock, "unlock"}, {ErrFunding, "funding"}, {ErrWriter, "writer"}, {ErrHeld, "held"}, {ErrUnsupported, "unsupported"},
+	{ErrUnlock, "unlock"}, {ErrFunding, "funding"}, {ErrWriter, "writer"}, {ErrHeld, "held"}, {ErrFull, "full"}, {ErrUnsupported, "unsupported"},
 	{ErrNotBdns, "not-bdns"}, {ErrHostConfig, "host-config"},
 }
 

@@ -251,8 +251,17 @@ and bweb.
 ```
 
 The lock is always the state's own `owner`'s. The signature is the signer's
-strict low-S DER signature over `SHA-256(tag || record)` under the signer's
-`state` key. The signer is `owner`, so that key is the locking key, except
+strict low-S DER signature over
+
+```text
+SHA-256(tag || record || spent outpoint)
+```
+
+under the signer's `state` key, the spent outpoint being the one the token
+spends, as 36 bytes: the txid in hash byte order, then `uint32be(vout)`. It
+is the previous token's outpoint, or `anchor` at `seq` 0. So a signature is
+good for one place in the chain: the output copied into a transaction that
+spends anything else does not verify. The signer is `owner`, so that key is the locking key, except
 at a change of owner, where the signer is the previous state's owner and the
 key is `derive(previous owner, "state")`. A
 token at `seq` > 0 spends the token at `seq - 1`. A token at `seq` 0 spends
@@ -357,8 +366,11 @@ on nothing else:
 Every refusal is raised, never returned as an empty admission, so a refused
 transaction can be submitted again: a state refused while its leaves were
 on their way, or while the host's headers lagged, is admitted when offered
-again. A host decides one submission at a time for a topic. The code is
-`zonerec.Admit`; each refusal has a fixed label (`zonerec.Reason`).
+again. A host decides one submission at a time for a topic: the rules that
+read the topic (first seen, the place of a piece) mean nothing otherwise,
+and a host whose engine decides two submissions for one topic at once does
+not conform. The code is `zonerec.Admit`; each refusal has a fixed label
+(`zonerec.Reason`).
 
 A transaction claims one kind, by its outputs' first push after
 `<key> OP_CHECKSIG`: a token tag (`62 64 01` or `62 64 03`), or a leaves
@@ -447,19 +459,29 @@ refused (`beef`).
    origin, `serial` unless `serial` is greater, then `recovery` unless
    `recovery` is the same.
 8. `signature`: the field signature is not strict low-S DER, or does not
-   verify over `SHA-256(tag || record)` under `derive(signer, "state")`.
-   The signer is `owner`; when `owner` differs from the state before's, it
-   is the state before's `owner` (section 7).
+   verify over `SHA-256(tag || record || spent outpoint)` under
+   `derive(signer, "state")`, the spent outpoint being the one rule 6 found
+   (section 7). The signer is `owner`; when `owner` differs from the state
+   before's, it is the state before's `owner`.
 9. `unmined`: a proof the BEEF carries (the token's own when it is mined,
    and each other transaction's) does not verify against the host's headers.
-10. `lapsed`: the token is unmined and the host's clock is past `lapse`.
-11. `orphan`, past `seq` 0: the host does not keep a state at `seq - 1`, or
+10. `script`, for an unmined token: an input does not unlock the output it
+    spends. Every input is run against that output, read from the
+    transactions the BEEF carries, by a script interpreter under the rules
+    of the next block (go-sdk `spv.VerifyScripts`), which also refuses
+    outputs worth more than the inputs. Nobody has mined an unmined token,
+    so nobody else has run its scripts: without this rule anyone could copy
+    the owner's token output into a transaction that names the same input
+    and unlocks nothing, and be first seen. A host applies it whatever its
+    engine verified. A mined token's scripts were the miner's to run.
+11. `lapsed`: the token is unmined and the host's clock is past `lapse`.
+12. `orphan`, past `seq` 0: the host does not keep a state at `seq - 1`, or
     the one it keeps is not the output this token spends.
-12. `fork`: the host keeps another token at this `seq`, and that one is
+13. `fork`: the host keeps another token at this `seq`, and that one is
     mined or this one is unmined.
-13. `no-leaves`: the host does not hold every piece of the object of this
+14. `no-leaves`: the host does not hold every piece of the object of this
     state's `data` and `size`.
-14. The checks C1 to C6 (section 8) over the state and the pieces joined in
+15. The checks C1 to C6 (section 8) over the state and the pieces joined in
     order, with their labels. For a state with a critical extension of a
     kind the host does not know, only the first part of C1 (the object is
     `size` bytes and hashes to `data`, label `mismatch`).
@@ -488,22 +510,31 @@ token's BEEF carrying what they spend.
 10. `writer`: the writer is not a key that may sign a successor of a state
     at the chain's tip. With no state kept that is `genesis`. Otherwise it
     is the `owner` of the latest state kept, or, while that state is
-    unmined, the `owner` of the state before it (`genesis` when there is
-    none).
+    unmined and the host's clock is at or before its `lapse`, the `owner`
+    of the state before it (`genesis` when there is none). Once an unmined
+    state's `lapse` has passed, the owner before it writes no more.
 11. `held`: the host already holds a piece of this `data`, `size` and
     `index`. The first piece a host admits for a place is the one it keeps,
     so no later piece changes an object a state was admitted with. A writer
     who published a wrong piece changes the object.
+12. `full`: the host already holds 256 pieces of this chain that no kept
+    state names. A piece of an object a kept state commits to (its `data`
+    and `size`) never counts, and a piece stops counting when its state is
+    admitted.
 
-Only a key that may sign the chain's next state fills a host with pieces. A
-host MAY bound the pieces it holds that no kept state names.
+Only a key that may sign the chain's next state fills a host with pieces,
+and with at most 256 that nothing names: two record sets' objects of the
+greatest size. A host cannot drop a piece it admitted, so a writer who
+fills the bound with pieces of objects he publishes no state for has
+stopped his own chain on that host until states name them.
 
 ### 12.3 Honored on sight
 
-A state is admitted before it is mined: rule 9 asks of an unmined token
-only that every transaction its inputs spend is mined, and rule 10 that its
-`lapse` has not passed. So a state rests on at most one unmined token, its
-own: an unmined state's successor is published once the state has mined.
+A state is admitted before it is mined: rules 9 and 10 ask of an unmined
+token that every transaction its inputs spend is mined and that its inputs
+unlock them, and rule 11 that its `lapse` has not passed. So a state rests
+on at most one unmined token, its own: an unmined state's successor is
+published once the state has mined.
 
 A host answers from the latest state it **believes**: a state whose token
 it knows mined, or an unmined one while its clock is at or before the
@@ -522,7 +553,7 @@ An engine shows a topic's manager a transaction once, so sending a mined
 token again does not tell a host it mined: a host learns it from its own
 proof source or from the next state.
 
-**First seen, mined wins** (rule 12). Of two unmined tokens at one `seq`
+**First seen, mined wins** (rule 13). Of two unmined tokens at one `seq`
 the host keeps the first it admitted, and refuses the other whatever its
 `lapse`, also after the first one's `lapse` has passed. A mined token is
 admitted over an unmined one, which the host then no longer keeps or
@@ -535,13 +566,16 @@ A state with a critical extension of a kind the host does not know is
 admitted and kept, so the chain stays whole on every host whatever version
 it runs, and is marked: lookups say it cannot be rendered and give no proof
 against it (section 13). The extension may change what leaves mean, so the
-host holds only the object's bytes to the state (rule 14). A later state
+host holds only the object's bytes to the state (rule 15). A later state
 without such an extension is rendered again.
 
 ### 12.5 What a host keeps, and what it does not check
 
-A host keeps a chain from `seq` 0 with no gap (rule 11), and every piece it
-admits. Every input that spends an output the topic holds is retained, so
+A host keeps a chain from `seq` 0 with no gap (rule 12), and every piece it
+admits. It reads a piece's bytes from its own storage; while it cannot yet
+(before its index is restored at startup) it keeps in memory only the
+bytes of pieces no kept state names, which is what admitting their state
+needs, and at most 64 MiB of them. Every input that spends an output the topic holds is retained, so
 no admitted output is deleted when something spends it.
 
 A host does not check, at admission, that an origin's `base` is a record
@@ -566,7 +600,8 @@ state's pieces and then its token in its mined shape.
 ## 13. Lookup
 
 `ls_bdns` answers every chain a host carries. A question is one JSON
-object of at most 4,096 bytes, with no member but these:
+object of at most 4,096 bytes, with no member but these, each spelled
+exactly as here (`Kind` is not `kind`) and none twice:
 
 ```text
 {"kind": ..., "zone": "<hex>", "from": n, "limit": n, "seq": n,
@@ -587,7 +622,7 @@ always there.
 BEEF. A chain the host does not carry, or holds nothing it believes of, is
 an empty answer (no outputs; a freeform result of `null`), not an error. A
 question that is not one JSON object of these members, has another `kind`,
-a `zone` that is not an identifier, a `limit` out of range, or for a proof
+a member twice, a `zone` that is not an identifier, a `limit` out of range, or for a proof
 no `name`, a `name` section 2 refuses, a `scope` that is not 32 bytes in
 hexadecimal and not all zero, or a `scope` with no `type`, is an error.
 
@@ -657,5 +692,11 @@ writes and verifies it.
 A host rebuilds its index from its unspent rows at startup, walking each
 chain's spent tokens back to `seq` 0 through its own storage; where two
 tokens stand at one `seq` (an unmined token a mined one replaced stays in
-the host's storage) it keeps the mined one. It reads a piece's bytes back
-through its storage when it joins an object or builds a proof.
+the host's storage) it keeps the mined one, and of two stored pieces of one
+`data`, `size` and `index` (which admission refuses, so only an engine that
+does not conform stores them) the one of the lowest txid. It reads a
+piece's bytes back through its storage when it joins an object or builds a
+proof. It builds a state's leaves into a tree once, whoever asks meanwhile
+waiting for that one build, and a build that failed is not tried again
+until the chain's states change. It holds no lock of its index while it
+reads its storage or its headers.

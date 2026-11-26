@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/spv"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
@@ -32,6 +33,7 @@ var (
 	ErrRecovery    = errors.New("zonerec: recovery differs from the previous state's")
 	ErrFieldSig    = errors.New("zonerec: field signature is not strict or does not verify under its signer")
 	ErrUnmined     = errors.New("zonerec: proof does not verify against the host's headers")
+	ErrScript      = errors.New("zonerec: an unmined token's input does not unlock the output it spends")
 	ErrLapsed      = errors.New("zonerec: an unmined state's lapse time has passed")
 	ErrOrphan      = errors.New("zonerec: the host does not hold the state this one follows")
 	ErrFork        = errors.New("zonerec: the host holds another successor of the same state")
@@ -42,6 +44,7 @@ var (
 	ErrFunding     = errors.New("zonerec: carrier does not spend a funding output of its key, or does not carry its value")
 	ErrWriter      = errors.New("zonerec: a leaves piece's writer may not sign the chain's next state")
 	ErrHeld        = errors.New("zonerec: the host already holds a piece of this object at this index")
+	ErrFull        = errors.New("zonerec: the host holds its bound of pieces that no kept state names")
 	ErrUnsupported = errors.New("zonerec: attached and host records are not admitted yet")
 	ErrNotBdns     = errors.New("zonerec: transaction is not for this topic")
 	ErrHostConfig  = errors.New("zonerec: host configuration or previous coins out of range")
@@ -51,6 +54,7 @@ var (
 const (
 	MaxTokenBEEF   = 196608 // a token with its parent, or with what its inputs spend
 	MaxPieceBEEF   = 196608 // a leaves piece's carrier and its funding tree
+	MaxLoosePieces = 256    // pieces a chain holds that no kept state names
 	DefaultMaxBEEF = 262144
 )
 
@@ -85,6 +89,8 @@ type View interface {
 	// HasPiece reports whether a piece of the object of data and size is
 	// held at index.
 	HasPiece(data [32]byte, size, index uint64) bool
+	// Loose is how many pieces are held that no kept state names.
+	Loose() int
 	// Object is the leaves object of data and size joined from the pieces
 	// held, or nil while a piece is missing. The bytes are not checked.
 	Object(ctx context.Context, data [32]byte, size uint64) ([]byte, error)
@@ -325,7 +331,7 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 			return err
 		}
 	}
-	if !to.SignedBy(mustLockingKey(d, s.Signer(prev))) {
+	if !chaintoken.VerifyField(mustLockingKey(d, s.Signer(prev)), Signed(to.Fields[0], to.Fields[1], a.Spends), to.Signature) {
 		return ErrFieldSig
 	}
 	if mined && !chaintoken.Mined(ctx, tx, h.Headers) {
@@ -336,12 +342,16 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 			return ErrUnmined
 		}
 	}
-	now := time.Now
-	if h.Now != nil {
-		now = h.Now
-	}
-	if !mined && now().Unix() > 0 && uint64(now().Unix()) > s.Lapse() { //nolint:gosec // a clock after 1970
-		return fmt.Errorf("%w: %d", ErrLapsed, s.Lapse())
+	if !mined {
+		// Nobody mined it, so nobody ran its scripts: without this anyone
+		// could copy the owner's token output into a transaction of his own
+		// that names the same input and unlocks nothing.
+		if err := unlocks(ctx, tx, from); err != nil {
+			return err
+		}
+		if past(h.Now, s.Lapse()) {
+			return fmt.Errorf("%w: %d", ErrLapsed, s.Lapse())
+		}
 	}
 	a.State, a.Mined = s, mined
 
@@ -432,8 +442,9 @@ func spendsToken(tx *transaction.Transaction, c Chain, from []*chaintoken.Entry)
 }
 
 // checkPiece is a leaves piece's rules: bcommon's carrier rules with the
-// piece as the record, then, against what the topic holds, the writer rule
-// and that the piece's place is free.
+// piece as the record, then, against what the topic holds, the writer
+// rule, that the piece's place is free, and the bound on pieces no kept
+// state names.
 func (a *Admission) checkPiece(w *chaintoken.Wire, tx *transaction.Transaction, size int, h Admitter) error {
 	if len(tx.Inputs) != 1 || len(tx.Outputs) != 1 {
 		return fmt.Errorf("%w: %d inputs, %d outputs", ErrShape, len(tx.Inputs), len(tx.Outputs))
@@ -478,22 +489,60 @@ func (a *Admission) checkPiece(w *chaintoken.Wire, tx *transaction.Transaction, 
 	if src.Satoshis != out.Satoshis {
 		return fmt.Errorf("%w: output %d of input %d", ErrFunding, out.Satoshis, src.Satoshis)
 	}
-	if !mayWrite(h.View, p) {
+	if !mayWrite(h.View, p, h.Now) {
 		return ErrWriter
 	}
 	if h.View.HasPiece(p.Data, p.Size, p.Index) {
 		return fmt.Errorf("%w: %d", ErrHeld, p.Index)
+	}
+	if h.View.Loose() >= MaxLoosePieces {
+		return fmt.Errorf("%w: %d", ErrFull, MaxLoosePieces)
 	}
 	a.Kind, a.Piece, a.Outputs = KindLeaves, p, []int{0}
 	a.Funding = transaction.Outpoint{Txid: tree.Txid, Index: in.SourceTxOutIndex}
 	return nil
 }
 
+// past reports whether the host's clock is after a lapse time.
+func past(now func() time.Time, lapse uint64) bool {
+	if now == nil {
+		now = time.Now
+	}
+	t := now().Unix()
+	return t > 0 && uint64(t) > lapse
+}
+
+// unlocks runs every input of an unmined token against the output it
+// spends, read from the transactions the BEEF carries, with go-sdk's script
+// interpreter under the rules of the next block (spv.VerifyScripts). The
+// proofs of those transactions are the unmined rule's, checked before.
+func unlocks(ctx context.Context, tx *transaction.Transaction, from []*chaintoken.Entry) error {
+	by := map[chainhash.Hash]*transaction.Transaction{}
+	for _, e := range from {
+		by[e.Txid] = e.Tx
+	}
+	for i, in := range tx.Inputs {
+		src := by[*in.SourceTXID]
+		if src == nil || uint64(in.SourceTxOutIndex) >= uint64(len(src.Outputs)) {
+			return fmt.Errorf("%w: input %d spends no output the BEEF carries", ErrScript, i)
+		}
+		in.SourceTransaction = src
+	}
+	ok, err := spv.VerifyScripts(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrScript, err)
+	}
+	if !ok {
+		return ErrScript
+	}
+	return nil
+}
+
 // mayWrite is the writer rule: a key that may sign a successor of a state
 // at the chain's tip. With no state held that is the genesis key; else the
-// owner of the latest state, or, while that one is unmined, the owner of
-// the state before it.
-func mayWrite(v View, p *Piece) bool {
+// owner of the latest state, or, while that one is unmined and its lapse
+// time has not passed, the owner of the state before it.
+func mayWrite(v View, p *Piece, now func() time.Time) bool {
 	tip := v.Tip()
 	if tip == nil {
 		return bytes.Equal(p.Writer, p.Genesis)
@@ -501,7 +550,7 @@ func mayWrite(v View, p *Piece) bool {
 	if bytes.Equal(p.Writer, tip.State.Owner()) {
 		return true
 	}
-	if tip.Mined {
+	if tip.Mined || past(now, tip.State.Lapse()) {
 		return false
 	}
 	if tip.State.Seq() == 0 {

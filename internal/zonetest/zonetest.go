@@ -181,25 +181,43 @@ func (r *Rig) State(seq uint64, owner Party, leaves []*zonerec.Leaf, lapse uint6
 	return st, object
 }
 
-// Token mints st's token spending parent's output vout, signed by signer:
-// the transaction and its BEEF, mined (the token and its parent) or
-// unmined (the token and what its inputs spend).
+// Token mints st's token spending parent's output vout, signed by signer,
+// who also unlocks that output (the owner before, or at seq 0 the genesis
+// key's chain output): the transaction and its BEEF, mined (the token and
+// its parent) or unmined (the token and what its inputs spend).
 func (r *Rig) Token(st *zonerec.State, parent *transaction.Transaction, vout uint32, signer Party, mined bool) (*transaction.Transaction, []byte) {
 	r.T.Helper()
-	lock, err := zonerec.TokenLock(context.Background(), signer.W, "bdns.test", st)
+	ctx := context.Background()
+	lock, err := zonerec.TokenLock(ctx, signer.W, "bdns.test", st, transaction.Outpoint{Txid: *parent.TxID(), Index: vout})
 	if err != nil {
 		r.T.Fatal(err)
 	}
-	return r.TokenWith(lock, 1, parent, vout, mined)
+	keyID := zonerec.KeyIDState
+	if st.Seq() == 0 {
+		keyID = zonerec.KeyIDChain
+	}
+	return r.build(lock, 1, parent, vout, mined, r.Kind.Derivation(keyID).Unlocker(ctx, signer.W, "bdns.test"))
 }
 
-// TokenWith is Token for an output script and value of the caller's.
+// TokenWith is Token for an output script and value of the caller's, its
+// inputs left unsigned.
 func (r *Rig) TokenWith(lock *script.Script, sats uint64, parent *transaction.Transaction, vout uint32, mined bool) (*transaction.Transaction, []byte) {
 	r.T.Helper()
+	return r.build(lock, sats, parent, vout, mined, nil)
+}
+
+func (r *Rig) build(lock *script.Script, sats uint64, parent *transaction.Transaction, vout uint32, mined bool,
+	unlock transaction.UnlockingScriptTemplate) (*transaction.Transaction, []byte) {
+	r.T.Helper()
 	tx := transaction.NewTransaction()
-	tx.AddInput(Spend(parent, vout))
+	in := Spend(parent, vout)
+	in.UnlockingScriptTemplate = unlock
+	tx.AddInput(in)
 	tx.AddInput(r.Coin())
 	tx.AddOutput(&transaction.TransactionOutput{Satoshis: sats, LockingScript: lock})
+	if err := tx.Sign(); err != nil {
+		r.T.Fatal(err)
+	}
 	if mined {
 		return tx, r.Mine(tx, parent)
 	}
