@@ -63,6 +63,8 @@ func CheckNumber(label string) string {
 		return "C5"
 	case "no-name":
 		return "C6"
+	case "member-rule":
+		return "C7"
 	}
 	return "C1"
 }
@@ -313,6 +315,9 @@ type Reader struct {
 	Chain []*Seen
 	// objects are the leaves read, by state data.
 	objects map[[32]byte]read
+	// marks are the guard check's verdicts, by token: true for a state the
+	// guard check or checks C2 to C7 marked (Guard).
+	marks map[transaction.Outpoint]bool
 }
 
 // read is a leaves object read and held to its state: its leaves, and

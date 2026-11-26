@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -59,6 +60,130 @@ type Config struct {
 	// (default 30): a host or a zone that is slow does not hold the others
 	// back longer.
 	ZoneTimeoutSeconds int `json:"zone_timeout_seconds,omitempty"`
+	// Members is how names with a member rule are answered (docs/render.md
+	// section 5). Optional: without a store, such a name answers no member.
+	Members MembersConfig `json:"members,omitzero"`
+}
+
+// MembersConfig is how the renderer answers a name with a member rule.
+type MembersConfig struct {
+	// TTLSeconds is the lifetime of a member address set and of the records
+	// that follow it (default 60, at most 60, spec B7). A server is
+	// challenged again once a lifetime.
+	TTLSeconds int `json:"ttl_seconds,omitempty"`
+	// LastGoodSeconds bounds how long a name answers its last good set when
+	// every admitted member fails (default 600; 0 answers nothing then).
+	LastGoodSeconds *int `json:"last_good_seconds,omitempty"`
+	// AllowRanges are address ranges a member may name although the
+	// public-address rule refuses them (CIDR, either family). The zone's
+	// records hold no such list in this version, so the operator's
+	// configuration does.
+	AllowRanges []string `json:"allow_ranges,omitempty"`
+	// Challenge is the renderer's own serving challenge.
+	Challenge ChallengeConfig `json:"challenge,omitzero"`
+	// Store is the reference a challenge holds a server's answers to: the
+	// S3 endpoint of a bstore gateway that serves the site's bucket.
+	Store StoreConfig `json:"store,omitzero"`
+	// Workers is how many challenges run at once (default 8).
+	Workers int `json:"workers,omitempty"`
+
+	allow []netip.Prefix
+}
+
+// ChallengeConfig is the serving challenge's bounds.
+type ChallengeConfig struct {
+	// Port is the port a grant member's address is challenged on, over
+	// plain HTTP (default 80).
+	Port int `json:"port,omitempty"`
+	// Samples is how many reads one challenge makes (default 5).
+	Samples int `json:"samples,omitempty"`
+	// FirstByteMS bounds a sample's first byte (default 2000).
+	FirstByteMS int `json:"first_byte_ms,omitempty"`
+	// BudgetSeconds bounds one server's whole challenge (default 20).
+	BudgetSeconds int `json:"budget_seconds,omitempty"`
+}
+
+// StoreConfig is a bstore gateway's S3 endpoint and the key it is read with.
+type StoreConfig struct {
+	Endpoint   string `json:"endpoint,omitempty"`
+	Region     string `json:"region,omitempty"`
+	AccessKey  string `json:"access_key,omitempty"`
+	Secret     string `json:"secret,omitempty"`
+	SecretFile string `json:"secret_file,omitempty"`
+}
+
+// MaxMemberTTL is the longest lifetime of a member address set (B7).
+const MaxMemberTTL = 60
+
+func (m *MembersConfig) check() error {
+	if m.TTLSeconds == 0 {
+		m.TTLSeconds = MaxMemberTTL
+	}
+	if m.TTLSeconds < 1 || m.TTLSeconds > MaxMemberTTL {
+		return fmt.Errorf("members: ttl_seconds is from 1 to %d", MaxMemberTTL)
+	}
+	if m.LastGoodSeconds == nil {
+		d := 600
+		m.LastGoodSeconds = &d
+	}
+	if *m.LastGoodSeconds < 0 || *m.LastGoodSeconds > 86400 {
+		return errors.New("members: last_good_seconds is from 0 to 86400")
+	}
+	m.allow = nil
+	for _, r := range m.AllowRanges {
+		p, err := netip.ParsePrefix(r)
+		if err != nil {
+			return fmt.Errorf("members: allow_ranges: %q is not a CIDR range", r)
+		}
+		m.allow = append(m.allow, p.Masked())
+	}
+	c := &m.Challenge
+	if c.Port == 0 {
+		c.Port = 80
+	}
+	if c.Samples == 0 {
+		c.Samples = 5
+	}
+	if c.FirstByteMS == 0 {
+		c.FirstByteMS = 2000
+	}
+	if c.BudgetSeconds == 0 {
+		c.BudgetSeconds = 20
+	}
+	if c.Port < 1 || c.Port > 65535 || c.Samples < 1 || c.Samples > 100 || c.FirstByteMS < 1 || c.FirstByteMS > 60000 || c.BudgetSeconds < 1 || c.BudgetSeconds > 300 {
+		return errors.New("members: challenge: port is from 1 to 65535, samples from 1 to 100, first_byte_ms from 1 to 60000, budget_seconds from 1 to 300")
+	}
+	if m.Workers == 0 {
+		m.Workers = 8
+	}
+	if m.Workers < 1 || m.Workers > 256 {
+		return errors.New("members: workers is from 1 to 256")
+	}
+	s := &m.Store
+	if s.SecretFile != "" {
+		if s.Secret != "" {
+			return errors.New("members: store: secret and secret_file are one or the other")
+		}
+		b, err := os.ReadFile(s.SecretFile)
+		if err != nil {
+			return fmt.Errorf("members: store: %w", err)
+		}
+		s.Secret = strings.TrimSpace(string(b))
+	}
+	if s.Endpoint != "" {
+		if !httpURL(s.Endpoint) {
+			return fmt.Errorf("members: store: endpoint %q is not an http or https URL", s.Endpoint)
+		}
+		if s.Region == "" {
+			s.Region = "us-east-1"
+		}
+		if s.AccessKey == "" || s.Secret == "" {
+			return errors.New("members: store: endpoint needs access_key and a secret")
+		}
+	} else if s.AccessKey != "" || s.Secret != "" {
+		return errors.New("members: store: access_key and secret need endpoint")
+	}
+	return nil
 }
 
 // EngineConfig names the overlay engine asked for topics.
@@ -220,6 +345,9 @@ func (c *Config) check() error {
 	}
 	if c.Workers < 1 || c.Workers > 256 || c.ZoneTimeoutSeconds < 1 || c.ZoneTimeoutSeconds > 3600 {
 		return errors.New("workers is from 1 to 256, and zone_timeout_seconds from 1 to 3600")
+	}
+	if err := c.Members.check(); err != nil {
+		return err
 	}
 	if len(c.Zones) == 0 {
 		return errors.New("zones names at least one zone")

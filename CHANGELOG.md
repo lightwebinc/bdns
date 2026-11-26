@@ -37,6 +37,31 @@ until 1.0, a minor release may change the configuration.
 - `ls_bdns` answers `members`, `findings`, `challenges` and `hosts`: the
   live records' carriers as outputs, narrowed by `name` and the new `host`
   member (spec section 13).
+- `bdns render` answers names with a member rule (`docs/render.md`
+  section 5, new `members` block). It reads the zone's members, host
+  records, findings and challenges itself and holds each to its writer's
+  signature; admits a member by the rule (`grant`: the writer is a granted
+  key; `advert`: a live bweb advertisement for the bound site); refuses
+  addresses in loopback, private, link-local, multicast, documentation,
+  unspecified and reserved ranges in both families unless
+  `members.allow_ranges` lists one; and runs bweb's serving challenge
+  itself, against a bstore gateway's S3 endpoint as the reference, before
+  an address is answered, once a lifetime after, and at once on a new
+  finding, which removes nothing by itself. Lifetimes are at most 60 s.
+  When every admitted server fails, a name answers its last good set for
+  at most `last_good_seconds`, then nothing. Written: A and AAAA; for a
+  grant name CAA (`issue "<ca>; accounturi=...; validationmethods=..."`,
+  or `issue ";"` with no member), HTTPS from the host records' ports and
+  protocols, and `_acme-challenge` texts of answered members. Member rule
+  leaves are never written. The dnsmasq back end takes the addresses.
+- The renderer applies the guard check (spec section 5.1) from the
+  leaves: a marked state is not rendered (`check`), on every node alike.
+- The engine ask carries a member name's site topic and its bucket's
+  records topic (`BWEB_SITES`, `BSTORE_BUCKETS`).
+- Renderer metrics: `bdns_render_members`, `bdns_render_members_refused`,
+  `bdns_render_challenges_total`, `bdns_render_challenge_seconds`,
+  `bdns_render_last_good_total`, `bdns_render_name_last_good`,
+  `bdns_render_name_topics`, `bdns_render_records_bad`.
 - Metrics: `bdns_admitted_total` gains the record kinds,
   `bdns_expired_total{kind}`, gauges `bdns_members`, `bdns_findings`,
   `bdns_challenges`, `bdns_hosts`; `bdns_unrenderable_total` presets
@@ -44,6 +69,10 @@ until 1.0, a minor release may change the configuration.
 
 ### Changed
 
+- Depends on bweb v0.6.0 (`challenge`, `siterec`) and bstore v0.36.0.
+- `docs/render.md`: sections 5 to 10 are now 6 to 11. A refused zone gets
+  no Extended DNS Error of the blocked kind (B23): Knot DNS 3.6.2 has no
+  setting for one, and answers a withdrawn zone `REFUSED` with EDE 20.
 - The member body is `{1: host key}`. The rule moved to the member rule
   leaf, which the zone's owner writes. The host record's key 9 is new.
   No host admitted either record, so no record kept anywhere changes.

@@ -82,6 +82,9 @@ func TestDocumentedMetrics(t *testing.T) {
 	m.backendError("knot")
 	m.notRepresentable("example.com", 0)
 	m.reload("knot", true)
+	m.challenge("example.com", "passed", time.Second)
+	m.name("example.com", &nameOutcome{refused: map[string]int{}}, 0)
+	m.badRecords("example.com", 0)
 	families, err := m.reg.Gather()
 	if err != nil {
 		t.Fatal(err)

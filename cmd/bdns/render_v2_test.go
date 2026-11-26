@@ -1,0 +1,603 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/script"
+	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
+
+	"github.com/lightwebinc/bcommon/carrier"
+
+	"github.com/lightwebinc/bweb/siterec"
+
+	"github.com/lightwebinc/bdns/internal/render"
+	"github.com/lightwebinc/bdns/internal/zonetest"
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+// faucet pays carrier funding trees on the rig's chain: one matured
+// coinbase of its own key, split into small outputs.
+type faucet struct {
+	t    *testing.T
+	r    *rig
+	key  *ec.PrivateKey
+	lock *script.Script
+	src  *transaction.Transaction
+	next uint32
+}
+
+// newFaucet mines a coinbase to a key of the test's own. Call before
+// r.fund, whose blocks mature it.
+func newFaucet(t *testing.T, r *rig) *faucet {
+	t.Helper()
+	k, _ := ec.PrivateKeyFromBytes(bytes.Repeat([]byte{0x5a}, 32))
+	addr, err := script.NewAddressFromPublicKey(k.PubKey(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := p2pkh.Lock(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]bool{}
+	for _, id := range r.chain.Txids() {
+		before[id] = true
+	}
+	if _, err := r.chain.Generate(1, addr.AddressString); err != nil {
+		t.Fatal(err)
+	}
+	f := &faucet{t: t, r: r, key: k, lock: lock}
+	for _, id := range r.chain.Txids() {
+		if !before[id] {
+			f.src = r.chain.Tx(id)
+		}
+	}
+	if f.src == nil {
+		t.Fatal("no coinbase")
+	}
+	return f
+}
+
+// split turns the matured coinbase into 200 outputs of the faucet's key.
+func (f *faucet) split() {
+	f.t.Helper()
+	tx := transaction.NewTransaction()
+	unlock, err := p2pkh.Unlock(f.key, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	tx.AddInput(&transaction.TransactionInput{SourceTXID: f.src.TxID(), SourceTxOutIndex: 0, SourceTransaction: f.src,
+		SequenceNumber: transaction.MaxTxInSequenceNum, UnlockingScriptTemplate: unlock})
+	for range 200 {
+		tx.AddOutput(&transaction.TransactionOutput{Satoshis: 10_000, LockingScript: f.lock})
+	}
+	if err := tx.Sign(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.r.chain.Send(tx); err != nil {
+		f.t.Fatal(err)
+	}
+	f.src = tx
+}
+
+// record mints one carrier of an attached or host record, written by
+// writer, from a mined tree the faucet pays, and has the rig's host admit
+// it on the topic of zone.
+func (f *faucet) record(zone [32]byte, rec any, writer zonetest.Party) transaction.Outpoint {
+	f.t.Helper()
+	ctx := context.Background()
+	var raw []byte
+	var err error
+	keyID := zonerec.KeyIDAttach
+	switch x := rec.(type) {
+	case *zonerec.Attached:
+		raw, err = x.Encode()
+	case *zonerec.Host:
+		raw, err = x.Encode()
+		keyID = zonerec.KeyIDHost
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	params := zonetest.RecordParams(keyID)
+	fl, err := carrier.FundingLock(ctx, writer.W, "bdns.test", params)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	unlock, _ := p2pkh.Unlock(f.key, nil)
+	tree := transaction.NewTransaction()
+	tree.AddInput(&transaction.TransactionInput{SourceTXID: f.src.TxID(), SourceTxOutIndex: f.next, SourceTransaction: f.src,
+		SequenceNumber: transaction.MaxTxInSequenceNum, UnlockingScriptTemplate: unlock})
+	f.next++
+	tree.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: fl})
+	if err := tree.Sign(); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.r.chain.Send(tree); err != nil {
+		f.t.Fatal(err)
+	}
+	mp, _, ok := f.r.chain.Proof(tree.TxID().String())
+	if !ok {
+		f.t.Fatal("the funding tree did not mine")
+	}
+	tree.MerklePath = mp
+	tx, err := carrier.Mint(ctx, writer.W, "bdns.test", params, raw, tree, 0)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.r.eng.mu.Lock()
+	admit, _, status, msg := f.r.eng.submit(zonerec.Topic(zone), zonetest.BEEF(f.t, tx))
+	f.r.eng.mu.Unlock()
+	if status != http.StatusOK || len(admit) != 1 {
+		f.t.Fatalf("the host did not admit the record: %d %s %v", status, msg, admit)
+	}
+	return transaction.Outpoint{Txid: *tx.TxID(), Index: 0}
+}
+
+// object is one object of the test site.
+type object struct {
+	body []byte
+	etag string
+}
+
+// siteContent is the test site's bucket: an index and one more object.
+var siteContent = map[string]object{
+	"index.html": {body: []byte("<html>the site</html>"), etag: `"e-index"`},
+	"a.txt":      {body: []byte("an object of the site"), etag: `"e-a"`},
+}
+
+// fakeS3 is the reference store: a bstore gateway's S3 API, as far as a
+// challenge reads it. It refuses a request with no signature.
+func fakeS3(t *testing.T, bucket string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=key/") {
+			http.Error(w, "unsigned", http.StatusForbidden)
+			return
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		if path == bucket && r.URL.Query().Get("list-type") == "2" {
+			keys := make([]string, 0, len(siteContent))
+			for k := range siteContent {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			var b strings.Builder
+			b.WriteString("<ListBucketResult><IsTruncated>false</IsTruncated>")
+			for _, k := range keys {
+				if after := r.URL.Query().Get("start-after"); after != "" && k <= after {
+					continue
+				}
+				fmt.Fprintf(&b, "<Contents><Key>%s</Key><ETag>%s</ETag><Size>%d</Size></Contents>", k, siteContent[k].etag, len(siteContent[k].body))
+			}
+			b.WriteString("</ListBucketResult>")
+			_, _ = io.WriteString(w, b.String())
+			return
+		}
+		key, ok := strings.CutPrefix(path, bucket+"/")
+		o, found := siteContent[key]
+		if !ok || !found {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", o.etag)
+		w.Header().Set("Content-Length", strconv.Itoa(len(o.body)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(o.body)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// webServer is a member's server: the site's content at one loopback
+// address, or other bytes, or nothing once stopped.
+type webServer struct {
+	t     *testing.T
+	addr  string
+	mu    sync.Mutex
+	wrong bool
+	srv   *http.Server
+}
+
+func (s *webServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	wrong := s.wrong
+	s.mu.Unlock()
+	key := strings.TrimPrefix(r.URL.Path, "/")
+	if key == "" {
+		key = "index.html"
+	}
+	o, ok := siteContent[key]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("ETag", o.etag)
+	if wrong {
+		_, _ = w.Write([]byte("other bytes"))
+		return
+	}
+	_, _ = w.Write(o.body)
+}
+
+func (s *webServer) start() {
+	s.t.Helper()
+	l, err := net.Listen("tcp", s.addr)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = s.srv.Serve(l) }()
+	s.t.Cleanup(func() { _ = s.srv.Close() })
+}
+
+func (s *webServer) stop() { _ = s.srv.Close() }
+
+func (s *webServer) setWrong(w bool) {
+	s.mu.Lock()
+	s.wrong = w
+	s.mu.Unlock()
+}
+
+// webPort is a port free on 127.0.0.2 to 127.0.0.5.
+func webPort(t *testing.T) int {
+	t.Helper()
+	for range 20 {
+		l, err := net.Listen("tcp", "127.0.0.2:0")
+		if err != nil {
+			t.Skipf("no second loopback address: %v", err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		l.Close()
+		free := true
+		for _, ip := range []string{"127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"} {
+			l, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
+			if err != nil {
+				free = false
+				break
+			}
+			l.Close()
+		}
+		if free {
+			return port
+		}
+	}
+	t.Fatal("no free port")
+	return 0
+}
+
+// sites is the test's bweb side: one site's record. Its advertisements
+// are none: every name here is a grant name.
+type sites struct{ site *siterec.Site }
+
+func (s *sites) Site(_ context.Context, id [32]byte) (*siterec.Site, error) {
+	if s.site == nil || s.site.Site != id {
+		return nil, errors.New("no such site")
+	}
+	return s.site, nil
+}
+
+func (s *sites) Ads(context.Context, [32]byte, int64) ([]*siterec.Advertisement, error) {
+	return nil, nil
+}
+
+// setID is the record set of an origin, as bdns show reads it.
+func (r *rig) setID(origin string) [32]byte {
+	r.t.Helper()
+	var o struct{ Base string }
+	if err := json.Unmarshal([]byte(r.ok("show", "-origin", origin, "-json")), &o); err != nil {
+		r.t.Fatal(err)
+	}
+	b, err := hex.DecodeString(o.Base)
+	if err != nil || len(b) != 32 {
+		r.t.Fatalf("base %q", o.Base)
+	}
+	return [32]byte(b)
+}
+
+func addrs(ips ...string) [][]byte {
+	var out [][]byte
+	for _, s := range ips {
+		ip := net.ParseIP(s)
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
+		}
+		out = append(out, []byte(ip))
+	}
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i], out[j]) < 0 })
+	return out
+}
+
+func memberRec(zone [32]byte, writer, host zonetest.Party, name zonerec.Name, expiry uint64) *zonerec.Attached {
+	body, _ := (&zonerec.Member{Host: host.ID}).Encode()
+	return &zonerec.Attached{Zone: zone, Kind: zonerec.KindMember, Writer: writer.ID, Name: name, Expiry: expiry, Body: body}
+}
+
+func findingRec(zone [32]byte, writer, host zonetest.Party, name zonerec.Name, expiry uint64) *zonerec.Attached {
+	body, _ := (&zonerec.Finding{Host: host.ID}).Encode()
+	return &zonerec.Attached{Zone: zone, Kind: zonerec.KindFinding, Writer: writer.ID, Name: name, Expiry: expiry, Body: body}
+}
+
+func challengeRec(zone [32]byte, writer zonetest.Party, name zonerec.Name, expiry uint64, texts ...string) *zonerec.Attached {
+	body, _ := (&zonerec.Challenge{Texts: texts}).Encode()
+	return &zonerec.Attached{Zone: zone, Kind: zonerec.KindChallenge, Writer: writer.ID, Name: name, Expiry: expiry, Body: body}
+}
+
+// metric is the value of one series in a metrics page, or -1.
+func metric(page, series string) float64 {
+	for _, line := range strings.Split(page, "\n") {
+		if rest, ok := strings.CutPrefix(line, series+" "); ok {
+			v, err := strconv.ParseFloat(rest, 64)
+			if err == nil {
+				return v
+			}
+		}
+	}
+	return -1
+}
+
+var aLine = regexp.MustCompile(`(?m)^www 60 IN A (\S+)$`)
+
+// answered are the addresses the zone file answers for www.
+func answered(file string) []string {
+	var out []string
+	for _, m := range aLine.FindAllStringSubmatch(file, -1) {
+		out = append(out, m[1])
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Version 2's members on the rig: a grant name answers only its granted
+// members' servers that pass the renderer's own challenge, at public or
+// allowed addresses, with CAA, HTTPS and _acme-challenge records that
+// follow them, and its last good set when every server fails.
+//
+//	V2 a member of a key the grant does not list is never answered
+//	V3 a failing server is gone within a lifetime; a finding challenges at once and removes nothing
+//	V4 addresses in refused ranges are not answered, in either family; an allowed range is
+//	V5 every server failing answers the last good set, then nothing
+//	V6 CAA names exactly the answered members' authorities; _acme-challenge only their texts
+//	V7 HTTPS follows the host records; _bweb.<name> names the site
+func TestRenderMembers(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	f := newFaucet(t, r)
+	r.fund()
+	f.split()
+	com := created(t, "example.com", r.ok("create", "-domain", "example.com"))
+	r.ok("set", "@", "3600", "NS", "ns1")
+	r.ok("set", "ns1", "300", "A", "192.0.2.53")
+	siteID := [32]byte{0xb3, 0x0b}
+	r.ok("set", "_bweb.www", "300", "TXT", `"v=bweb1 site=`+hex.EncodeToString(siteID[:])+`"`)
+	set := r.setID(com.origin)
+
+	// Writers A and B are granted, C is not. Their hosts serve at
+	// 127.0.0.2 to .4; D's host names only refused addresses.
+	wA, wB, wC, wD := zonetest.NewParty(t, 0x21), zonetest.NewParty(t, 0x22), zonetest.NewParty(t, 0x23), zonetest.NewParty(t, 0x24)
+	hA, hB, hC, hD := zonetest.NewParty(t, 0x31), zonetest.NewParty(t, 0x32), zonetest.NewParty(t, 0x33), zonetest.NewParty(t, 0x34)
+	keys := [][]byte{wA.ID, wB.ID, wD.ID}
+	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i], keys[j]) < 0 })
+	www := zonerec.Name{"www"}
+	r.hand("", "", func(leaves []*zonerec.Leaf) []*zonerec.Leaf {
+		l, err := (&zonerec.MemberRule{Rule: zonerec.RuleGrant, Keys: keys}).Leaf(www, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(leaves, l)
+	}, nil)
+
+	now := uint64(r.now.Unix()) //nolint:gosec // a test clock
+	for _, m := range []struct{ w, h zonetest.Party }{{wA, hA}, {wB, hB}, {wC, hC}, {wD, hD}} {
+		f.record(set, memberRec(set, m.w, m.h, www, now+3000), m.w)
+	}
+	port := webPort(t)
+	hostRec := func(h zonetest.Party, ips []string, ca, account string, methods ...string) *zonerec.Host {
+		return &zonerec.Host{Host: h.ID, Addresses: addrs(ips...), Port: 8443, Protocols: []string{"h2", "http/1.1"}, CA: ca, Account: account, Methods: methods, Expiry: now + 80000}
+	}
+	f.record(set, hostRec(hA, []string{"127.0.0.2"}, "ca.example.org", "https://ca.example.org/acct/1", "dns-01"), hA)
+	f.record(set, &zonerec.Host{Host: hB.ID, Addresses: addrs("127.0.0.3"), Port: 443, Protocols: []string{"h2"}, CA: "ca.example.net", Methods: []string{"http-01"}, Expiry: now + 80000}, hB)
+	f.record(set, hostRec(hC, []string{"127.0.0.4"}, "rogue.example.com", ""), hC)
+	f.record(set, hostRec(hD, []string{"10.0.0.1", "169.254.0.1", "192.0.2.1", "192.168.1.1", "224.0.0.1", "::1", "2001:db8::1", "fe80::1", "fc00::1"}, "ca.example.org", ""), hD)
+	f.record(set, challengeRec(set, wA, www, now+590, "tok-a1", "tok-a2"), wA)
+	f.record(set, challengeRec(set, wC, www, now+590, "tok-c"), wC)
+
+	servers := map[string]*webServer{}
+	for _, ip := range []string{"127.0.0.2", "127.0.0.3", "127.0.0.4"} {
+		s := &webServer{t: t, addr: net.JoinHostPort(ip, strconv.Itoa(port))}
+		s.start()
+		servers[ip] = s
+	}
+	s3 := fakeS3(t, "site-bucket")
+	src := &sites{site: &siterec.Site{Site: siteID, Bucket: "site-bucket", Hosts: []string{"www.example.com"}, Index: "index.html", Public: true}}
+	members := func(cfg map[string]any) {
+		cfg["members"] = map[string]any{"allow_ranges": []string{"127.0.0.0/8"}, "last_good_seconds": 120,
+			"store":     map[string]any{"endpoint": s3.URL, "access_key": "key", "secret": "secret"},
+			"challenge": map[string]any{"port": port, "samples": 3, "first_byte_ms": 5000, "budget_seconds": 10}}
+	}
+	base := t.TempDir()
+	a, b := r.node(filepath.Join(base, "a"), []zoneArg{com}, members), r.node(filepath.Join(base, "b"), []zoneArg{com}, members)
+	a.r.Sites, b.r.Sites = src, src
+	if not, _ := both(t, a, b, "example.com"); len(not) != 0 {
+		t.Fatalf("not rendered: %v\n%v", not, a.logs.lines())
+	}
+	file := a.zone("example.com")
+	// V2 and V4: A and B only. C's server passes the challenge and is never
+	// answered; D's addresses are all refused, in both families.
+	if got := answered(file); strings.Join(got, " ") != "127.0.0.2 127.0.0.3" || strings.Contains(file, "127.0.0.4") || strings.Contains(file, "AAAA") {
+		t.Fatalf("V2/V4: www answers %v:\n%s\n%v", got, file, a.logs.lines())
+	}
+	m := a.metrics()
+	for series, want := range map[string]float64{
+		`bdns_render_members_refused{name="www",reason="not-granted",zone="example.com"}`: 1,
+		`bdns_render_members_refused{name="www",reason="address",zone="example.com"}`:     9,
+		`bdns_render_members{name="www",state="admitted",zone="example.com"}`:             3,
+		`bdns_render_members{name="www",state="answered",zone="example.com"}`:             2,
+		`bdns_render_challenges_total{result="passed",zone="example.com"}`:                2,
+		`bdns_render_name_topics{name="www",zone="example.com"}`:                          4,
+	} {
+		if got := metric(m, series); got != want {
+			t.Fatalf("%s is %v, want %v", series, got, want)
+		}
+	}
+	// V6: CAA of A's and B's authorities, deduplicated, never C's; the
+	// challenge texts of A, never C's.
+	for _, want := range []string{
+		`www 60 IN CAA 0 issue "ca.example.net; validationmethods=http-01"` + "\n",
+		`www 60 IN CAA 0 issue "ca.example.org; accounturi=https://ca.example.org/acct/1; validationmethods=dns-01"` + "\n",
+		`_acme-challenge.www 60 IN TXT "tok-a1"` + "\n", `_acme-challenge.www 60 IN TXT "tok-a2"` + "\n",
+	} {
+		if !strings.Contains(file, want) {
+			t.Fatalf("V6: the zone file lacks %q:\n%s", want, file)
+		}
+	}
+	if strings.Count(file, " IN CAA ") != 2 || strings.Contains(file, "rogue") || strings.Contains(file, "tok-c") {
+		t.Fatalf("V6: CAA or _acme-challenge beyond the answered members:\n%s", file)
+	}
+	// V7: HTTPS from each host record's port and protocols; the binding.
+	for _, want := range []string{
+		`www 60 IN HTTPS 1 . alpn="h2" ipv4hint="127.0.0.3"` + "\n",
+		`www 60 IN HTTPS 1 . alpn="h2,http/1.1" port="8443" ipv4hint="127.0.0.2"` + "\n",
+		`_bweb.www 300 IN TXT "v=bweb1 site=` + hex.EncodeToString(siteID[:]) + `"` + "\n",
+	} {
+		if !strings.Contains(file, want) {
+			t.Fatalf("V7: the zone file lacks %q:\n%s", want, file)
+		}
+	}
+	// The member rule is never a record; dnsmasq takes the addresses.
+	if strings.Contains(file, "65534") || !strings.Contains(a.hostsFile("example.com"), "127.0.0.2 www.example.com\n") {
+		t.Fatalf("the member rule, or the hosts file:\n%s\n%s", file, a.hostsFile("example.com"))
+	}
+
+	// V3: a server stopped stays answered until its lifetime ends, and is
+	// gone at the first pass after it.
+	servers["127.0.0.3"].stop()
+	both(t, a, b, "example.com")
+	if got := answered(a.zone("example.com")); len(got) != 2 {
+		t.Fatalf("V3: within the lifetime: %v", got)
+	}
+	r.now = r.now.Add(61 * time.Second)
+	both(t, a, b, "example.com")
+	file = a.zone("example.com")
+	if got := answered(file); strings.Join(got, " ") != "127.0.0.2" || strings.Contains(file, "ca.example.net") || strings.Contains(file, "127.0.0.3") {
+		t.Fatalf("V3: after a lifetime: %v\n%s", got, file)
+	}
+	// A server that serves other bytes is not answered either.
+	servers["127.0.0.3"].start()
+	servers["127.0.0.3"].setWrong(true)
+	r.now = r.now.Add(61 * time.Second)
+	both(t, a, b, "example.com")
+	if got := answered(a.zone("example.com")); strings.Join(got, " ") != "127.0.0.2" {
+		t.Fatalf("V3: a server of other bytes is answered: %v", got)
+	}
+	servers["127.0.0.3"].setWrong(false)
+	r.now = r.now.Add(61 * time.Second)
+	both(t, a, b, "example.com")
+	if got := answered(a.zone("example.com")); len(got) != 2 {
+		t.Fatalf("V3: the server serving again: %v", got)
+	}
+	// A finding against A, a good server: challenged at once, within the
+	// lifetime, and still answered.
+	passed := metric(a.metrics(), `bdns_render_challenges_total{result="passed",zone="example.com"}`)
+	f.record(set, findingRec(set, wC, hA, www, uint64(r.now.Unix())+600), wC) //nolint:gosec // a test clock
+	both(t, a, b, "example.com")
+	if got := metric(a.metrics(), `bdns_render_challenges_total{result="passed",zone="example.com"}`); got != passed+1 {
+		t.Fatalf("V3: a finding ran %v challenges, want 1", got-passed)
+	}
+	if got := answered(a.zone("example.com")); len(got) != 2 {
+		t.Fatalf("V3: a finding removed a member: %v", got)
+	}
+
+	// V5: every server stopped: the last good set, within its bound, then
+	// nothing, and a CAA that forbids issuance.
+	servers["127.0.0.2"].stop()
+	servers["127.0.0.3"].stop()
+	r.now = r.now.Add(61 * time.Second)
+	both(t, a, b, "example.com")
+	file = a.zone("example.com")
+	if got := answered(file); strings.Join(got, " ") != "127.0.0.2 127.0.0.3" || strings.Contains(file, "127.0.0.4") ||
+		metric(a.metrics(), `bdns_render_name_last_good{name="www",zone="example.com"}`) != 1 {
+		t.Fatalf("V5: the last good set: %v\n%s", answered(file), file)
+	}
+	r.now = r.now.Add(130 * time.Second)
+	both(t, a, b, "example.com")
+	file = a.zone("example.com")
+	if got := answered(file); len(got) != 0 || !strings.Contains(file, `www 60 IN CAA 0 issue ";"`+"\n") || strings.Contains(file, "_acme-challenge") || strings.Contains(file, "HTTPS") {
+		t.Fatalf("V5: past the bound: %v\n%s", got, file)
+	}
+	if metric(a.metrics(), `bdns_render_last_good_total{zone="example.com"}`) < 1 {
+		t.Fatal("V5: no fallback counted")
+	}
+}
+
+// V8: a state that changes a protected name without the guard's signature
+// is admitted by the host and rendered by no node: each stays on the state
+// before it, and the next state that passes renders.
+func TestRenderGuard(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	com := created(t, "example.com", r.ok("create", "-domain", "example.com"))
+	r.ok("set", "@", "3600", "NS", "ns1")
+	r.ok("set", "ns1", "300", "A", "192.0.2.53")
+	r.ok("set", "@", "300", "CAA", `0 issue "ca.example.org"`)
+	guard := zonetest.NewParty(t, 0x44)
+	r.hand("", "", nil, func(s *zonerec.RecordSet) { s.Guard = guard.ID })
+	base := t.TempDir()
+	a, b := r.node(filepath.Join(base, "a"), []zoneArg{com}, nil), r.node(filepath.Join(base, "b"), []zoneArg{com}, nil)
+	if not, _ := both(t, a, b, "example.com"); len(not) != 0 {
+		t.Fatalf("not rendered: %v\n%v", not, a.logs.lines())
+	}
+	good := a.zone("example.com")
+	admitted := r.eng.admitted
+	r.hand("", "", func(leaves []*zonerec.Leaf) []*zonerec.Leaf {
+		for i, l := range leaves {
+			if l.Type == zonerec.TypeCAA {
+				leaves[i] = mustLeaf(t, "@", "300", "CAA", `0 issue "rogue.example.com"`)
+			}
+		}
+		return leaves
+	}, nil)
+	if r.eng.admitted == admitted {
+		t.Fatal("the host did not admit the guard-marked state")
+	}
+	not, _ := both(t, a, b, "example.com")
+	if not["example.com"] != render.ReasonCheck || a.zone("example.com") != good || strings.Contains(a.zone("example.com"), "rogue") {
+		t.Fatalf("V8: %v\n%s", not, a.zone("example.com"))
+	}
+	if !strings.Contains(strings.Join(a.logs.lines(), "\n"), "guard check") {
+		t.Fatalf("V8: the log does not name the guard check:\n%v", a.logs.lines())
+	}
+	// A state that changes nothing protected renders again.
+	r.hand("", "", func(leaves []*zonerec.Leaf) []*zonerec.Leaf {
+		for i, l := range leaves {
+			if l.Type == zonerec.TypeCAA {
+				leaves[i] = mustLeaf(t, "@", "300", "CAA", `0 issue "ca.example.org"`)
+			}
+		}
+		return append(leaves, mustLeaf(t, "www", "300", "A", "192.0.2.80"))
+	}, nil)
+	if not, _ := both(t, a, b, "example.com"); len(not) != 0 || !strings.Contains(a.zone("example.com"), "www 300 IN A 192.0.2.80\n") {
+		t.Fatalf("after a good state: %v\n%s", not, a.zone("example.com"))
+	}
+}

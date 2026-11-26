@@ -53,6 +53,15 @@ type Metrics struct {
 	passSeconds prometheus.Histogram
 	reloads     *prometheus.CounterVec // backend, result
 	listBad     prometheus.Gauge
+
+	members        *prometheus.GaugeVec     // zone, name, state
+	membersRefused *prometheus.GaugeVec     // zone, name, reason
+	challenges     *prometheus.CounterVec   // zone, result
+	challengeTime  *prometheus.HistogramVec // result
+	lastGood       *prometheus.CounterVec   // zone
+	lastGoodNow    *prometheus.GaugeVec     // zone, name
+	nameTopics     *prometheus.GaugeVec     // zone, name
+	recordsBad     *prometheus.GaugeVec     // zone
 }
 
 // NewMetrics are metrics for one renderer, with the Go runtime's and the
@@ -95,6 +104,16 @@ func NewMetrics(version string) *Metrics {
 	m.passSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "bdns_render_pass_seconds", Help: "One pass over every zone: read, verify, write.",
 		Buckets: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}})
 	f(m.passSeconds)
+	m.members = gauge("bdns_render_members", "Members of a name with a member rule at the last pass, by state: admitted (the rule admits it and it has a host record or is a live advertisement), answered (at least one of its addresses is answered).", "zone", "name", "state")
+	m.membersRefused = gauge("bdns_render_members_refused", "Members, or for address, challenge and unjudged their addresses, a name did not answer at the last pass, by reason.", "zone", "name", "reason")
+	m.challenges = counter("bdns_render_challenges_total", "The renderer's own serving challenges, by result: passed, failed, error (the renderer could not judge it: its store did not answer).", "zone", "result")
+	m.challengeTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "bdns_render_challenge_seconds", Help: "One server's challenge, by result.",
+		Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 60}}, []string{"result"})
+	f(m.challengeTime)
+	m.lastGood = counter("bdns_render_last_good_total", "Passes in which a name answered its last good set because every admitted server failed (B2).", "zone")
+	m.lastGoodNow = gauge("bdns_render_name_last_good", "1 while a name answers its last good set.", "zone", "name")
+	m.nameTopics = gauge("bdns_render_name_topics", "Topics one front-door name costs this node: the origin's, the record set's, the bound site's and its bucket's records topic, as far as they are known.", "zone", "name")
+	m.recordsBad = gauge("bdns_render_records_bad", "Records a host answered for the zone at the last pass that do not hold to their writer's signature, chain or expiry, and were left out.", "zone")
 	return m
 }
 
@@ -116,6 +135,10 @@ func (m *Metrics) preset(zone string, asks bool) {
 	}
 	m.polls.WithLabelValues(zone, "ok")
 	m.polls.WithLabelValues(zone, "error")
+	m.lastGood.WithLabelValues(zone)
+	for _, r := range []string{"passed", "failed", "error"} {
+		m.challenges.WithLabelValues(zone, r)
+	}
 	if asks {
 		m.asks.WithLabelValues(zone, "ok")
 		m.asks.WithLabelValues(zone, "failed")
@@ -217,5 +240,37 @@ func (m *Metrics) reload(backend string, ok bool) {
 func (m *Metrics) listProblems(n int) {
 	if m != nil {
 		m.listBad.Set(float64(n))
+	}
+}
+
+func (m *Metrics) challenge(zone, result string, d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.challenges.WithLabelValues(zone, result).Inc()
+	m.challengeTime.WithLabelValues(result).Observe(d.Seconds())
+}
+
+// name reports one member name's outcome at a pass.
+func (m *Metrics) name(zone string, o *nameOutcome, answeredMembers int) {
+	if m == nil {
+		return
+	}
+	n := o.name.String()
+	m.members.WithLabelValues(zone, n, "admitted").Set(float64(o.admitted))
+	m.members.WithLabelValues(zone, n, "answered").Set(float64(answeredMembers))
+	for _, r := range MemberRefusals {
+		m.membersRefused.WithLabelValues(zone, n, r).Set(float64(o.refused[r]))
+	}
+	m.lastGoodNow.WithLabelValues(zone, n).Set(oneIf(o.fallback))
+	if o.fallback {
+		m.lastGood.WithLabelValues(zone).Inc()
+	}
+	m.nameTopics.WithLabelValues(zone, n).Set(float64(o.topics))
+}
+
+func (m *Metrics) badRecords(zone string, n int) {
+	if m != nil {
+		m.recordsBad.WithLabelValues(zone).Set(float64(n))
 	}
 }

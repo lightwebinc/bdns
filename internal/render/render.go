@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +22,9 @@ import (
 	"github.com/lightwebinc/bcommon/engineask"
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/nodeapi"
+
+	"github.com/lightwebinc/bweb/challenge"
+	"github.com/lightwebinc/bweb/siterec"
 
 	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"
@@ -71,6 +77,19 @@ type Renderer struct {
 	// ask it replaces (after, nil for none) has stopped; it closes what it
 	// returns when it has stopped itself. Nil sends each ask once.
 	keep func(ctx context.Context, a *engineask.Asker, after <-chan struct{}) <-chan struct{}
+
+	// Sites reads a bound site's record and advertisements: ls_bweb on the
+	// configured hosts unless a test sets another before Start.
+	Sites SiteSource
+	// ref is the challenge's reference store, nil when none is configured.
+	ref challenge.Reference
+	// hmu guards health, prepared, siteBuckets and logged: zones are judged
+	// several at once.
+	hmu         sync.Mutex
+	health      map[string]health
+	prepared    map[string]*prepared
+	siteBuckets map[[32]byte]string
+	logged      map[string]string
 }
 
 // zone is one configured zone and what the last pass made of it.
@@ -89,6 +108,11 @@ type zone struct {
 	asked   string
 	stop    context.CancelFunc
 	stopped <-chan struct{}
+	// sites are the bound sites of the zone's member names and their
+	// buckets, by site id in hex: their topics are asked for too (B4).
+	sites map[string]string
+	// mstate is what the members phase keeps between passes.
+	mstate *memberState
 }
 
 // New is a renderer over c, with a back end for each c names and the
@@ -101,7 +125,16 @@ func New(c *Config) (*Renderer, error) {
 	if c.Network != "" {
 		hc.Network = c.Network
 	}
-	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, flushed: map[string]string{}, Now: time.Now}
+	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, flushed: map[string]string{}, Now: time.Now,
+		health: map[string]health{}, prepared: map[string]*prepared{}, siteBuckets: map[[32]byte]string{}, logged: map[string]string{}}
+	r.Sites = &lsBweb{hosts: c.Hosts, headers: hc}
+	if c.Members.Store.Endpoint != "" {
+		ref, err := NewS3Ref(c.Members.Store)
+		if err != nil {
+			return nil, err
+		}
+		r.ref = ref
+	}
 	if c.Chain != "" {
 		view, err := nodeapi.ParseChain(c.Chain, nodeapi.ChainOptions{Headers: hc})
 		if err != nil {
@@ -301,6 +334,26 @@ func (r *Renderer) askFor(ctx context.Context, z *zone) bool {
 		settings["OVERLAY_TOPICS"] = append(settings["OVERLAY_TOPICS"], zonerec.Topic([32]byte(id)))
 		settings["BDNS_ZONES"] = append(settings["BDNS_ZONES"], z.base)
 	}
+	// The sites the zone's member names are bound to, and their buckets'
+	// records topics: the renderer reads the site and its advertisements,
+	// and the bucket token a read is held to (B4).
+	sites := make([]string, 0, len(z.sites))
+	for s := range z.sites {
+		sites = append(sites, s)
+	}
+	sort.Strings(sites)
+	for _, s := range sites {
+		id, _ := hex.DecodeString(s)
+		settings["OVERLAY_TOPICS"] = append(settings["OVERLAY_TOPICS"], siterec.Topic([32]byte(id)))
+		settings["BWEB_SITES"] = append(settings["BWEB_SITES"], s)
+		if b := z.sites[s]; b != "" {
+			topic, name := bucketTopic(b)
+			if !slices.Contains(settings["OVERLAY_TOPICS"], topic) {
+				settings["OVERLAY_TOPICS"] = append(settings["OVERLAY_TOPICS"], topic)
+				settings["BSTORE_BUCKETS"] = append(settings["BSTORE_BUCKETS"], name)
+			}
+		}
+	}
 	key := fmt.Sprint(settings)
 	if key == z.asked {
 		return false
@@ -441,6 +494,23 @@ func (r *Renderer) believe(ctx context.Context, rd *chainread.Reader) *view {
 		v.err = fmt.Errorf("%s: %w", rd.Host, err)
 		return v
 	}
+	// The guard check (spec section 5.1), from the leaves themselves: a
+	// state it marks is the chain's and is not rendered, as one that fails
+	// a check of C2 to C7.
+	if err := rd.Guard(ctx, i); err != nil {
+		var ge *chainread.GuardError
+		var ve *chainread.VerifyError
+		switch {
+		case errors.As(err, &ge):
+			v.reason = ReasonCheck
+		case errors.As(err, &ve):
+			v.reason = ReasonVerify
+		default:
+			v.reason = ReasonUnreachable
+		}
+		v.err = fmt.Errorf("%s: %w", rd.Host, err)
+		return v
+	}
 	rd.Forget(v.tip.St.Data())
 	v.leaves = leaves
 	return v
@@ -457,6 +527,11 @@ type verdict struct {
 	set     *view
 	// base is the record set the origin's state names, in hex, or "".
 	base string
+	// answer is what the origin answers, member rules taken out, and rules
+	// the member rules (members.go). members is the members phase's.
+	answer  []*zonerec.Leaf
+	rules   []rule
+	members *memberPass
 }
 
 func (r *Renderer) refused(z *zone, keys ...[]byte) (string, bool) {
@@ -587,6 +662,10 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 		out.reason, out.err = ReasonSerial, fmt.Errorf("the origin's serial %d and the record set's seq %d pass %d", o.Serial, s.Seq, uint64(zonerec.MaxSerial))
 		return out
 	}
+	// A member rule is never written as a record (spec section 4.1): it
+	// decides which members its name answers.
+	answer, out.rules = rulesOf(answer)
+	out.answer = answer
 	kept, skipped := Fit(answer, z.cfg.Domain)
 	out.zone = &Zone{Domain: z.cfg.Domain, Origin: z.cfg.id, Serial: uint32(serial), SOA: z.cfg.SOA, Leaves: kept}
 	out.skipped = skipped
@@ -627,7 +706,18 @@ func (r *Renderer) Pass(ctx context.Context) (asked bool) {
 				zctx, cancel = context.WithTimeout(ctx, limit)
 				defer cancel()
 			}
-			verdicts[i] = r.judge(zctx, z, p)
+			v := r.judge(zctx, z, p)
+			if v.reason == "" && len(v.rules) > 0 {
+				// The members phase: its records read under the zone's bound,
+				// its challenges under their own on top of it.
+				mctx, cancel := context.WithTimeout(ctx, limit+time.Duration(r.cfg.Members.Challenge.BudgetSeconds+5)*time.Second)
+				r.members(mctx, z, v)
+				cancel()
+				if m := v.members; m != nil && m.reason != "" {
+					v.reason, v.err, v.zone = m.reason, m.err, nil
+				}
+			}
+			verdicts[i] = v
 		}()
 	}
 	wg.Wait()
@@ -639,6 +729,10 @@ func (r *Renderer) Pass(ctx context.Context) (asked bool) {
 		if v.base != "" {
 			// The record set's topic, once the origin named it.
 			z.base = v.base
+			asked = r.askFor(ctx, z) || asked
+		}
+		if v.members != nil && len(v.members.sites) > 0 && !maps.Equal(v.members.sites, z.sites) {
+			z.sites = v.members.sites
 			asked = r.askFor(ctx, z) || asked
 		}
 		r.apply(z, v)
@@ -662,6 +756,7 @@ func (r *Renderer) Pass(ctx context.Context) (asked bool) {
 			r.flushed[b.Name()] = text
 		}
 	}
+	r.pruneHealth()
 	r.Metrics.pass(time.Since(start))
 	return asked
 }
@@ -683,6 +778,10 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 	case "":
 		ot, st := v.origin.tip, v.set.tip
 		state = ot.Tx.TxID().String() + " " + st.Tx.TxID().String()
+		if v.members != nil {
+			// What the members answer changes without a new state.
+			state += " " + v.members.digest
+		}
 		if state == z.state && z.reason != ReasonBackend && z.reason != ReasonRefused {
 			break // the back ends hold exactly this
 		}
@@ -703,6 +802,9 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 		}
 	}
 	r.Metrics.state(domain, passed, unmined)
+	if v.members != nil {
+		r.reportMembers(domain, v.members)
+	}
 	if v.reason == "" && state != z.state {
 		ot, st := v.origin.tip, v.set.tip
 		r.Metrics.rendered(domain, v.zone.Serial, ot.St.Seq(), st.St.Seq(), len(v.zone.Leaves), len(v.skipped), r.Now())

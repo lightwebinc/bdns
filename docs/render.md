@@ -84,8 +84,9 @@ One JSON file. An unknown key is refused.
 | `zones[].record_set` | no | none | the origin's record set, 64 lower-case hexadecimal digits. Given, the first ask carries its topic too (section 3), so a new zone renders in one pass. It must be the origin's `base` when read: if not, the zone is not rendered (`no-record-set`) and the ask follows the `base` |
 | `zones[].soa` | no | below | the SOA record's fields other than the serial (section 4) |
 | `backends[]` | yes | | one or more back ends; every zone is written to each |
-| `refuse_file` | no | none | the refusal list (section 6) |
-| `listen` | no | none | an address for `/metrics` and `/health` (section 8). Loopback or a private address |
+| `refuse_file` | no | none | the refusal list (section 7) |
+| `listen` | no | none | an address for `/metrics` and `/health` (section 9). Loopback or a private address |
+| `members` | no | none | how names with a member rule are answered (section 5) |
 | `poll_ms` | no | 2000 | how often each zone's chains are read again, at least 100 |
 | `workers` | no | 8 | how many zones are read and judged at once, 1 to 256 |
 | `zone_timeout_seconds` | no | 30 | the bound on reading one zone's chains in one pass. A host or a zone that is slow holds no other zone back longer; the zone is `unreachable` for that pass |
@@ -126,7 +127,10 @@ Every pass, for each zone, the renderer:
 8. leaves out, and reports, each record set whose name, or a name in its
    data, would pass 255 bytes under the domain, and each record set with
    a record that is not data of its type (section 4);
-9. hands the zone to every back end.
+9. answers each name with a member rule from its members (section 5),
+   and leaves the member rule leaves themselves out: they are not DNS
+   records;
+10. hands the zone to every back end.
 
 A chain is verified from `seq` 0 when the renderer first reads it, and
 from its first state not known mined after that. Nothing a host says is
@@ -158,8 +162,8 @@ zone writes nothing for it.
 
 | Reason | When |
 | --- | --- |
-| `refused` | the refusal list names the zone. Its files are withdrawn (section 6) |
-| `unreachable` | no overlay host answered |
+| `refused` | the refusal list names the zone. Its files are withdrawn (section 7) |
+| `unreachable` | no overlay host answered, for the chains or for the zone's member records |
 | `no-chain` | no host holds a state it believes of the origin (does it carry the topic?) |
 | `verify` | what a host answered does not verify from `seq` 0, or a leaves object is not its state's (check C1) |
 | `not-origin` | the identifier is a record set's |
@@ -168,7 +172,7 @@ zone writes nothing for it.
 | `not-accepted` | the record set's latest state does not list the origin's commitment |
 | `critical` | a state of the origin or of the record set has a critical extension of a kind this version does not know |
 | `lapsed` | every state read is unmined and past its `lapse` |
-| `check` | the latest state of the origin or of the record set fails one of checks C2 to C7, or what the origin answers breaks one of C3 to C7; the line names it, as `check C4 (cname)`. The renderer decides this from the leaves itself, not from a host's `renderable` or `check` |
+| `check` | the latest state of the origin or of the record set fails one of checks C2 to C7, or what the origin answers breaks one of C3 to C7; the line names it, as `check C4 (cname)`. Or the state fails the guard check (spec section 5.1): it changes a protected name without the guard's signature; the line says `fails the guard check`. The renderer decides both from the leaves itself, not from a host's `renderable` or `check` |
 | `serial` | the origin's `serial` plus the record set's `seq` passes 4,294,967,295 |
 | `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file |
 
@@ -192,6 +196,7 @@ kept alive at half its lifetime.
 | --- | --- |
 | At start | `OVERLAY_TOPICS`: the origin's topic, `tm_bdns_<z>`; `BDNS_ZONES`: the origin's identifier. So the origin's states can arrive. With `record_set` in the zone entry, also the record set's topic and identifier |
 | Once an origin state names its record set | also the record set's topic and identifier. When `record_set` named another, the ask is corrected to the origin's `base` |
+| Once a member name's binding names a site (section 5) | also the site's topic `tm_bweb_<site>` and `BWEB_SITES`: the site; once its record names its bucket, the bucket's records topic and `BSTORE_BUCKETS`: the bucket (spec B4) |
 | The ask changes | the new one replaces the old under the same name, and is sent once more 12 s later, so a late copy of the old one cannot stand |
 | The zone is not rendered, or is refused | unchanged |
 | The renderer stops | nothing is withdrawn: a restart asks again within the lifetime, and a zone taken out of the file lapses after it |
@@ -200,7 +205,9 @@ What it needs:
 
 - The engine on the same host: an engine takes asks from loopback only.
 - An engine with topics on demand and bdns's module mounted, whose
-  `OVERLAY_TOPICS_DYNAMIC_KEYS` lists `OVERLAY_TOPICS` and `BDNS_ZONES`,
+  `OVERLAY_TOPICS_DYNAMIC_KEYS` lists `OVERLAY_TOPICS` and `BDNS_ZONES`
+  (and `BWEB_SITES` and `BSTORE_BUCKETS` for a zone with member names,
+  with bweb's and bstore's modules mounted),
   with room for one ask a zone and a lifetime bound at or above
   `ask_ttl_seconds`.
 
@@ -291,7 +298,7 @@ new record set state raises `seq` (spec section 6). Every renderer
 computes the same serial for the same two states. A state passed over at
 its `lapse` takes the serial back to the earlier state's; a server that
 loads the whole file takes that, and a secondary or a cache that compares
-serials keeps what it has until the serial passes it again (section 9).
+serials keeps what it has until the serial passes it again (section 10).
 
 **The catalog zone** (RFC 9432, version 2) is `<dir>/<catalog_zone>.zone`.
 It lists the zones that have a file, so Knot DNS adds and drops zones with
@@ -356,7 +363,7 @@ zone:
 - Without `catalog`, name each zone in Knot's own `zone` section with the
   template.
 
-The integration test (section 10) runs this configuration against Knot DNS
+The integration test (section 11) runs this configuration against Knot DNS
 3.6.2: a zone taken from an empty directory through the catalog, a change
 with a greater serial and with a lower one, a second
 zone joining, a zone withdrawn and brought back.
@@ -364,7 +371,178 @@ zone joining, a zone withdrawn and brought back.
 Any server that loads RFC 1035 master files can read the zone files (NSD,
 BIND 9). Only Knot DNS is tested.
 
-## 5. The dnsmasq back end
+## 5. Names with a member rule
+
+A name with a member rule (spec section 4.1) has no addresses of its own:
+its addresses are its members'. The renderer decides them at every pass,
+and writes them with the records that follow them. The member rule leaf
+itself (type 65534) is never written: not to a zone file, not to a hosts
+file.
+
+```json
+{
+  "members": {
+    "ttl_seconds": 60,
+    "last_good_seconds": 600,
+    "allow_ranges": [],
+    "workers": 8,
+    "challenge": {"port": 80, "samples": 5, "first_byte_ms": 2000, "budget_seconds": 20},
+    "store": {
+      "endpoint": "http://127.0.0.1:9000",
+      "region": "us-east-1",
+      "access_key": "bdns-render",
+      "secret_file": "/etc/bdns/store.secret"
+    }
+  }
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ttl_seconds` | 60 | the lifetime of a member address set and of the records below, 1 to 60 (B7). A server is challenged again once a lifetime |
+| `last_good_seconds` | 600 | how long a name answers its last good set when every admitted server fails (B2), 0 to 86400; 0 answers nothing then |
+| `allow_ranges` | none | address ranges (CIDR, either family) a member may name although the public-address rule refuses them |
+| `workers` | 8 | challenges run at once, 1 to 256 |
+| `challenge.port` | 80 | the port a grant member's address is challenged on, over plain HTTP |
+| `challenge.samples` | 5 | reads one challenge makes, 1 to 100 |
+| `challenge.first_byte_ms` | 2000 | the bound on one read's first byte |
+| `challenge.budget_seconds` | 20 | the bound on one server's whole challenge, 1 to 300 |
+| `store.endpoint` | none | the S3 endpoint of a bstore gateway that serves the site's bucket: the reference (section 5.4). Without it, a member name answers no member (`no-store`) |
+| `store.region`, `store.access_key`, `store.secret` or `store.secret_file` | `us-east-1` | the gateway's region and key |
+
+### 5.1 Every pass, for each name with a member rule
+
+1. **The records.** The renderer asks the lookup service for the live
+   members, host records, findings and challenges of the origin's chain
+   and of its record set's (spec section 13), and holds each to its
+   writer itself: the carrier output is the canonical PushDrop of the
+   record under the writer's `attach` or `host` key, its field signature
+   verifies, an attached record is of the chain asked about, and it is
+   live by the renderer's clock. One that does not hold is left out and
+   counted (`bdns_render_records_bad`). The carrier's funding is the
+   host's to check: a record's signature binds only its signer. The
+   `hosts` question without a `name` can answer a host record whose member
+   has expired; the renderer counts a host record only while a live
+   member on its own chain names its host. A host that does not answer
+   leaves the zone as it was last rendered (`unreachable`).
+2. **The binding.** `_bweb.<name> TXT "v=bweb1 site=<id>"` names the site
+   (spec section 11). A name with no binding, or one whose texts name two
+   sites, answers no member (`no-binding`): there is nothing to challenge
+   against. The binding is the owner's leaf and is written as it stands.
+3. **The site.** Its record, from `ls_bweb` on the configured hosts: the
+   token's lock and signature under its owner, the site identifier (which
+   hashes in the owner's key and the chain's first outpoint), its proof
+   against `headers`, and public. It names the bucket, the host name and
+   the documents a challenge reads.
+4. **The rule.** For `grant`, a member counts when its writer is one of
+   the rule's keys (else `not-granted`) and a live host record of its
+   host is there (else `no-host`); its servers are the host record's
+   addresses, each challenged at `http://<address>:<challenge.port>`. For
+   `advert`, the members are the site's live serving advertisements
+   (from `ls_bweb`, each held to its host's key, its site, its expiry and
+   its proof); a server is the advertisement's URL, its address the URL's
+   or what its host name resolves to. Member records at an `advert` name
+   are not read.
+5. **The public-address rule** (B6). An address that is loopback,
+   private, link-local, multicast, documentation, unspecified, shared
+   (RFC 6598), reserved, an IETF protocol assignment, benchmarking or
+   in the NAT64 prefix, in either family, is not answered and not
+   challenged (`address`), unless `allow_ranges` holds it. The spec has
+   no field for allowed ranges in a zone's records in this version, so
+   the list is the operator's. A host name is resolved by the renderer
+   and written as addresses, never as a CNAME.
+6. **The challenge** (W7, B3). Every renderer runs its own, with bweb's
+   challenge package: a server is challenged before its address is first
+   answered, again once a lifetime, and at once when a new finding names
+   its host (B5). A finding removes nothing by itself. A server that
+   fails is not answered from that pass (`challenge`); one whose
+   challenge the renderer could not judge (its store did not answer) keeps
+   its last verdict, which counts for three lifetimes at most
+   (`unjudged`). Health only removes (B9): a server is answered only when
+   the records admit it and its own challenge passed.
+7. **The answer.** The addresses of the servers that passed. When every
+   admitted server fails, the name answers its **last good set**: the
+   servers it answered last, as far as the rule still admits them and B6
+   still lets them through, for at most `last_good_seconds` after they
+   last passed; then nothing (B2). Never an address outside the rule.
+
+### 5.2 What is written
+
+| Record | From | At |
+| --- | --- | --- |
+| `<name> A`, `AAAA` | the answered servers' addresses, TTL `ttl_seconds` | every member name |
+| `<name> CAA 0 issue "<ca>; accounturi=<account>; validationmethods=<methods>"` | each answered member's host record with a `ca`, deduplicated; `accounturi` and `validationmethods` left out when empty. With none: `<name> CAA 0 issue ";"`, which forbids issuance (W8, B16) | `grant` names |
+| `<name> HTTPS 1 . alpn=<protocols> port=<port> ipv4hint=... ipv6hint=...` | one record for each port and protocols of the answered members' host records, with those servers' addresses as hints; `port` left out at 443, `alpn` when there are no protocols (B20) | `grant` names |
+| `_acme-challenge.<name> TXT` | each text of each live challenge whose writer is an answered member at the name (W9, B18) | `grant` names |
+| `_bweb.<name> TXT` | the owner's binding leaf, as it stands (B11) | every bound name |
+
+At a `grant` name the renderer's CAA, HTTPS and `_acme-challenge` TXT
+replace any leaf of the owner's of the same name and type: they follow
+admission. At an `advert` name only the addresses are the renderer's: an
+advertisement carries no authority, account or protocols, so the
+renderer writes no CAA (absence allows any authority, as for any name
+without CAA), and the owner's own CAA leaf there, if any, is written as
+it stands. This is the unprotected mode (B1).
+
+The dnsmasq back end takes the A and AAAA records alone: a hosts file
+holds nothing else (section 6). CAA, HTTPS and `_acme-challenge` reach
+Knot DNS only.
+
+A change of the answered set rewrites the zone file with the same SOA
+serial: the serial is the chains' (spec section 6), and the members are
+not on them. Knot DNS as configured in section 4 (`zonefile-load: whole`,
+`journal-content: none`) loads a changed file at the same serial (seen
+with 3.6.2). A secondary by zone transfer does not see it until the
+serial rises.
+
+### 5.3 Two renderers
+
+Admission is a function of the records, which every renderer reads
+alike. Health is each renderer's own: two renderers whose challenges of
+one server disagree answer different sets for a while, and each answers
+only servers the records admit (B9). The last good set is each
+renderer's own, from its own passes.
+
+### 5.4 The reference
+
+A challenge compares each server's answer with the site's content as the
+renderer's own **reference** reads it: bweb's `challenge` package needs a
+listing of the bucket and a read of each object. The renderer takes the
+simplest source that proves what it serves: the S3 endpoint of a bstore
+gateway (`store`), the same source bweb's own hosting race reads through
+(`bweb race` with its store block). The gateway proves every object
+against the bucket's chain before it answers, so a sample is compared with
+the site's proven content, not with any server's word. The renderer reads
+it path style with Signature Version 4, and holds no other state of it.
+One gateway can serve every site a renderer challenges, as long as it
+serves their buckets. A node that runs the bstore gateway in process
+already can name it on loopback.
+
+The challenge is bweb's (`challenge.New`, `Prepare`, `Run`, `Result.Pass`)
+with its own HTTP client: the renderer sets no client of its own, so
+bweb's private-address guard stays on. It dials a private address only
+for an address an `allow_ranges` entry holds, never for a host name an
+advertisement names.
+
+**Why plain HTTP for a grant member.** A host record holds addresses, not
+a name. A new member holds no certificate for the front-door name before
+it is answered: `dns-01` needs the `_acme-challenge` texts the renderer
+writes only for answered members, and `http-01` needs the name to resolve
+to it. A challenge over TLS for the name would never let a first member
+in. The challenge proves the bytes, not the TLS identity, so it reads
+over plain HTTP on `challenge.port`. A member's server answers the site
+there.
+
+### 5.5 Costs
+
+A front-door name costs this node four topics: the origin's, the record
+set's, the site's and the bucket's records topic
+(`bdns_render_name_topics`), and a challenge of each server once a
+lifetime: `challenge.samples` reads of the server and twice as many of
+the reference (a head and a read each), plus one listing of the bucket a
+lifetime for each site. Measure it on the node (V9).
+
+## 6. The dnsmasq back end
 
 ```json
 {"kind": "dnsmasq", "hostsdir": "/var/lib/bdns/hosts"}
@@ -381,7 +559,9 @@ AAAA records, each name in full:
 2001:db8::1 www.example.com
 ```
 
-Every other type, and a wildcard name, cannot be held by a hosts file.
+A member name's addresses (section 5) are A and AAAA records like any
+other, and reach the hosts file. Every other type, and a wildcard name,
+cannot be held by a hosts file.
 They are left out and counted (`bdns_render_dnsmasq_not_representable`),
 not an error. A hosts file carries no TTL: dnsmasq answers with the one
 its `--local-ttl` sets.
@@ -410,7 +590,7 @@ answered at once; check this on an older dnsmasq before relying on it. The
 integration test runs it as
 `dnsmasq --no-daemon --no-resolv --no-hosts --port=<high port> --listen-address=127.0.0.1 --bind-interfaces --hostsdir=<dir>`.
 
-## 6. The refusal list
+## 7. The refusal list
 
 The node's operator decides what it renders. `refuse_file` names a list,
 one entry a line, `kind:value`; blank lines and lines starting with `#`
@@ -450,14 +630,20 @@ A refused zone is withdrawn from every back end at the next pass:
   configuration; the renderer says so in its log. Use the catalog.
 - **dnsmasq**: the hosts file is removed.
 
-An answer that says the name is refused (an Extended DNS Error, RFC 8914)
-is not written in this version: the zone is not served, and the answer
-does not say why.
+**No Extended DNS Error of the blocked or censored kind (B23).** Knot
+DNS 3.6.2 has no setting that attaches an Extended DNS Error (RFC 8914)
+of its choosing to a zone: a withdrawn zone is answered `REFUSED` with
+EDE 20, Not Authoritative, as for any zone the server does not hold, and
+a zone refused by its query ACL module (`mod-queryacl`) is answered
+`NOTAUTH` with none. Both were seen with the pinned image. So the renderer
+cannot make the server say "blocked" (15) or "censored" (16): a refusal
+reads as a zone the server does not serve. Doing so would take a module
+of Knot's own or a server in front of it.
 
 A zone taken off the list is rendered again at the next pass. A refused
 zone's topics are still asked for: a key entry is judged from the chain.
 
-## 7. Restarts
+## 8. Restarts
 
 Nothing is kept but the files. At start each back end reconciles its
 directory with the configured zones:
@@ -475,7 +661,7 @@ directory with the configured zones:
 
 Each chain is then read and verified from `seq` 0 again.
 
-## 8. Metrics, health, logs
+## 9. Metrics, health, logs
 
 `listen` serves `GET /health` (`200 ok`: the renderer runs; it does not
 say a zone is rendered) and `GET /metrics` in Prometheus form, with the Go
@@ -500,8 +686,19 @@ runtime's and the process's own.
 | `bdns_render_refusal_list_problems` | | lines of the refusal list in force that are not entries; 1 when the list cannot be read |
 | `bdns_render_dnsmasq_not_representable` | `zone` | record sets a hosts file cannot hold |
 | `bdns_render_pass_seconds` | | one pass over every zone |
+| `bdns_render_members` | `zone`, `name`, `state` | members of a member name at the last pass: `admitted` (the rule admits it and it has a host record, or a live advertisement), `answered` (one of its addresses is answered) |
+| `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `no-host`, `no-binding`, `no-site`, `no-store`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
+| `bdns_render_challenges_total` | `zone`, `result` | the renderer's own challenges: `passed`, `failed`, `error` (the renderer could not judge it) |
+| `bdns_render_challenge_seconds` | `result` | one server's challenge |
+| `bdns_render_last_good_total` | `zone` | passes in which a name answered its last good set |
+| `bdns_render_name_last_good` | `zone`, `name` | 1 while a name answers its last good set |
+| `bdns_render_name_topics` | `zone`, `name` | topics a member name costs this node (section 5.5) |
+| `bdns_render_records_bad` | `zone` | records a host answered at the last pass that do not hold to their writer and were left out |
 
 Alert on `bdns_render_zone_not_rendered == 1` for any reason, on
+`bdns_render_name_last_good == 1`, on
+`bdns_render_members{state="answered"} == 0` for a name that has members,
+on a rising `bdns_render_challenges_total{result="error"}`, on
 `bdns_render_ask_ok == 0`, on `bdns_render_refusal_list_problems > 0`, on
 failed reloads, and on a
 `bdns_render_zone_last_render_timestamp_seconds` that falls behind a zone
@@ -509,14 +706,21 @@ known to change.
 
 The log is on standard error: a line for each new state rendered, for each
 change of a zone's reason, for each record set left out, for each ask's
-change of outcome, and for each back end error.
+change of outcome, for each back end error, for each change of what a
+member name answers, and for each change of a server's challenge verdict.
 
-## 9. What is not done in this version
+## 10. What is not done in this version
 
 - **No control proof.** Zones come from the configuration alone.
-- **No Extended DNS Error** for a refused zone (section 6).
+- **No Extended DNS Error of the blocked or censored kind** for a refused
+  zone: Knot DNS cannot be made to attach one (section 7).
 - **No DNSSEC.** The zone is not signed, and `signing` is not read.
-- **No members, host records or attached records**: version 1 admits none.
+- **The site chain is not walked.** The site record is the latest token a
+  host answers, held to the site's identifier and its proof; a host that
+  answers an older token of the same chain is not caught.
+- **Member changes keep the serial** (section 5.2).
+- **Members by a borg organization** (PR M), the `certified` rule, and the
+  admission parameters of B8 are not read.
 - **The serial can go back.** When an unmined state is passed over at
   its `lapse`, the zone and its serial are the earlier state's. Knot DNS
   as configured above answers the earlier records at once; a secondary by
@@ -527,9 +731,9 @@ change of outcome, and for each back end error.
   it: which pairs of origin and record set states stood together is not
   in the chains.
 - **Withdrawal without a catalog** leaves a loaded zone answering
-  (section 6).
+  (section 7).
 - **The dnsmasq back end answers reverse lookups** for every address a
-  rendered zone lists (section 5).
+  rendered zone lists (section 6).
 - **A file removed by hand comes back at the zone's next state or at a
   restart**, not at the next pass: a pass writes a zone only when its
   states changed.
@@ -541,7 +745,7 @@ change of outcome, and for each back end error.
   zones is not measured here.
 - **A change of the configuration takes a restart.**
 
-## 10. Tests
+## 11. Tests
 
 `go test ./...` covers the master file writer with golden files (each
 parsed back and held to the zone on the wire), data that reads as lines of
@@ -552,6 +756,21 @@ list, and the renderer end to end against bdns's module: two renderers
 that write the same files, a change rendered before its block, a state
 that fails a check, two origins over one record set, a refused zone, and a
 record set that drops an origin's commitment.
+
+Version 2's members on the same rig (`cmd/bdns/render_v2_test.go`), with
+member, host, finding and challenge records on carriers the rig's host
+admits, member servers on loopback addresses, a reference store over S3
+and an allowed range of `127.0.0.0/8`:
+
+| # | Shown by |
+| --- | --- |
+| V2 | a member of a key the grant does not list, whose server passes the challenge, is never answered, and neither are its CAA authority or challenge texts |
+| V3 | a stopped server is answered within its lifetime and gone at the first pass after it; one that serves other bytes is not answered; a finding against a good member runs one challenge at once and removes nothing |
+| V4 | a host record of loopback, private, link-local, multicast and documentation addresses in both families answers none of them; loopback addresses of the allowed range are answered (`TestPublic` covers every range) |
+| V5 | every server stopped answers the last good set, then nothing past `last_good_seconds`, with `CAA 0 issue ";"` |
+| V6 | CAA names exactly the answered members' authorities, deduplicated; `_acme-challenge` only their texts |
+| V7 | HTTPS records follow each host record's port and protocols; `_bweb.<name>` names the site |
+| V8 | a state that changes a protected name without the guard's signature is admitted by the host and rendered by neither of two renderers; the next state that passes is (`TestRenderGuard`) |
 
 The back ends against real servers, when Docker and `dnsmasq` are there:
 
