@@ -5,16 +5,15 @@ is frozen yet; everything here freezes when the first token is minted on a
 chain that is kept.
 
 This file states the records, their encodings, the root a state commits to
-and its proofs. Admission (which transactions a host accepts) and lookup,
-with the byte form of a proof, are sections 12 and 13, written with the
-module.
+and its proofs, then admission (which transactions a host accepts, section
+12) and lookup, with the byte form of a proof (section 13).
 
 ## 1. Common rules
 
 Every record is a canonical CBOR map with unsigned-integer keys, read with
 bcommon's record rules:
 
-1. At most 16 KiB.
+1. At most 16 KiB. A leaves piece (section 12.1) has its own bound.
 2. Valid CBOR, a definite-length map, unsigned-integer keys.
 3. Key 0 is the record's four-byte magic; the last byte is its version.
 4. Then each defined key in key order: present, of its type, within its own
@@ -34,6 +33,7 @@ and whatever the decoder accepts re-encodes to the same bytes.
 | Origin state | `bdo` 0x01 | a chain token | the origin's owner |
 | Attached record | `bda` 0x01 | a PushDrop | its writer |
 | Host record | `bdh` 0x01 | a PushDrop | the host |
+| Leaves piece (section 12.1) | `bdl` 0x01 | a carrier | its writer |
 
 A key is a canonical compressed secp256k1 public key, 33 bytes, never the
 `anyone` key. A time is seconds since the Unix epoch, 1 to 2^53 - 1. A
@@ -154,8 +154,9 @@ Magic `bdr` 0x01. Last key 12.
 | 12 | lapse | time | an unmined state is not believed after this |
 
 **The leaves object** is the canonical CBOR array of the state's leaves in
-key order. It travels beside the token, not in it. `data` and `size`
-commit to its bytes, `root` and `count` to its leaves.
+key order. It travels beside the token, not in it, cut into leaves pieces
+(section 12.1). `data` and `size` commit to its bytes, `root` and `count` to
+its leaves.
 
 **An extension** is the array `[kind, critical, body]`: `kind` unsigned,
 `critical` a boolean, `body` a byte string of at most 1,024 bytes.
@@ -233,6 +234,7 @@ operator's configuration or from the control proof (section 11).
 | The outputs of the tree that pays for a chain's first token | key id `chain` |
 | Attached record lock and field signature | key id `attach` |
 | Host record lock and field signature | key id `host` |
+| Leaves piece carrier lock and field signature, and the trees that fund them, under the chain's own protocol | key id `leaves` |
 | Record set token tag | `62 64 01` (`"bd"` 0x01) |
 | Funding-output tag | `62 64 02` |
 | Origin token tag | `62 64 03` |
@@ -248,9 +250,11 @@ and bweb.
 <derive(owner, "state")> OP_CHECKSIG <tag> <state record> <signature> OP_2DROP OP_DROP
 ```
 
-The signature is the signer's strict low-S DER signature over
-`SHA-256(tag || record)` under the locking key. The signer is `owner`,
-except at a change of owner, where it is the previous state's owner. A
+The lock is always the state's own `owner`'s. The signature is the signer's
+strict low-S DER signature over `SHA-256(tag || record)` under the signer's
+`state` key. The signer is `owner`, so that key is the locking key, except
+at a change of owner, where the signer is the previous state's owner and the
+key is `derive(previous owner, "state")`. A
 token at `seq` > 0 spends the token at `seq - 1`. A token at `seq` 0 spends
 exactly one output of the owner's chain tree, and `anchor` is that
 outpoint.
@@ -332,3 +336,326 @@ version 1 admits none.
 | --- | --- |
 | The control proof | `_bdns.<domain> TXT "v=bdns1 zone=<z> key=<hex>"`: `<z>` is the origin's 28 letters, `<hex>` its genesis key in 66 lower-case hexadecimal digits |
 | The binding to a bweb site | `_bweb.<name> TXT "v=bweb1 site=<id>"` |
+
+## 12. Admission
+
+A host admits one chain's records on the chain's topic, `tm_bdns_<z>`, for
+each identifier its operator names. One topic is one chain: a record set's
+or an origin's, whichever the identifier is. It admits two things: the
+chain's **state tokens** and the **leaves pieces** that carry each state's
+leaves object. An attached record and a host record are refused
+(`unsupported`): version 1 admits none.
+
+A verdict depends on the submission's own bytes, the host's block headers,
+the host's clock (for `lapse` alone), and three things the topic holds, and
+on nothing else:
+
+- the state the host keeps at the `seq` before the submitted one;
+- the state the host keeps at the submitted `seq`, if any (a rival);
+- the leaves pieces the host holds.
+
+Every refusal is raised, never returned as an empty admission, so a refused
+transaction can be submitted again: a state refused while its leaves were
+on their way, or while the host's headers lagged, is admitted when offered
+again. A host decides one submission at a time for a topic. The code is
+`zonerec.Admit`; each refusal has a fixed label (`zonerec.Reason`).
+
+A transaction claims one kind, by its outputs' first push after
+`<key> OP_CHECKSIG`: a token tag (`62 64 01` or `62 64 03`), or a leaves
+piece's magic. A transaction with an output that claims an attached record
+(`62 64 04`) or a host record (`62 64 05`) is refused (`unsupported`). One
+with a token and a piece, or with two tokens, is refused (`shape`). One that
+claims nothing is refused (`not-bdns`).
+
+### 12.1 The leaves piece
+
+A leaves object is cut every 131,072 bytes into **pieces**, numbered from 0,
+so one object has one cutting: every piece but the last is 131,072 bytes. A
+record set's object is at most 128 pieces and an origin's at most 8. A
+piece is a record, magic `bdl` 0x01, last key 8, read by section 1's rules
+with a bound of 131,584 bytes in place of 16 KiB.
+
+| Key | Field | Type | Rule |
+| --- | --- | --- | --- |
+| 1 | zone | 32 bytes | the chain's identifier |
+| 2 | genesis | key | the chain's genesis key |
+| 3 | anchor | 36 bytes | the chain's anchor, as section 5's key 5 |
+| 4 | writer | key | who signs the piece |
+| 5 | data | 32 bytes | SHA-256 of the whole leaves object: the state's `data` |
+| 6 | size | unsigned | bytes of the whole leaves object, 1 to 16,777,216: the state's `size` |
+| 7 | index | unsigned | which piece, 0 to 127 |
+| 8 | bytes | byte string | 1 to 131,072 bytes: the object from byte `index` x 131,072 |
+
+Then the rules that join keys, in this order: `zone` is the identifier
+`genesis` and `anchor` give, as a record set's or as an origin's (label
+`id`), which also says which chain the piece is of; then (label `piece`)
+`size` is at most 1,048,576 for an origin, `index` is below the number of
+pieces `size` gives, and `bytes` is exactly that piece's length.
+
+A piece rides a **carrier** (bcommon `carrier.Mint`, as bstore's and bweb's
+carriers): a transaction that is never mined, with exactly one input,
+spending one output of the writer's mined funding tree, and exactly one
+output, a PushDrop of one field (the piece) with the writer's field
+signature over `SHA-256(piece)`, carrying the whole value of the output it
+spends; `nLockTime = 4102444800` with `nSequence = 0`. The output is locked
+to `derive(writer, "leaves")` under the chain's own protocol (section 7),
+and the tree's outputs are
+`<derive(writer, "leaves")> OP_CHECKSIG <62 64 02> OP_DROP`.
+
+A piece cannot be checked against `data` alone, so a host holds the whole
+object to the state when the state arrives. A host that holds the pieces of
+an object needs none of them again: a state whose leaves object an earlier
+state already brought (a change of owner, say) is published with its token
+alone.
+
+### 12.2 What is admitted
+
+| Kind | BEEF | Admitted |
+| --- | --- | --- |
+| State token, mined | BEEF V1 or V2, never Atomic: exactly the token and one transaction an input of it spends, each proven by its minimal path, or by one merged path when both are in one block (bcommon `chaintoken` token shape); at most 196,608 bytes | the token output |
+| State token, unmined | BEEF V1, V2 or Atomic: the token, unproven, and exactly the transactions its inputs spend, each carried whole and proven, every BUMP naming at its lowest level exactly the txids of the transactions it proves; at most 196,608 bytes | the token output |
+| Leaves piece | the carrier and its funding tree with the tree's one minimal path (bcommon carrier shape); at most 196,608 bytes | the carrier's output |
+
+A token whose own transaction the BEEF proves is read as mined, any other
+as unmined. Before any rule below, a submission over the host's BEEF bound,
+one that is not exactly one well-formed BEEF with its subject carried
+whole, and one that carries an output of more than 2^53 - 1 satoshis are
+refused (`beef`).
+
+**State token.** The rules, in order, with their labels:
+
+1. `shape`: the token output is not a PushDrop of exactly two fields (the
+   tag, the record) and a signature holding 1 satoshi.
+2. `beef`: the BEEF is not the shape above, or is over its bound.
+3. The record's own rules (sections 1, 5 and 6), with their labels, read as
+   the chain the tag names.
+4. `zone`: `id` is not this topic's identifier.
+5. `lock`: the output script is not, byte for byte, the canonical PushDrop
+   locked to `derive(owner, "state")`.
+6. The input.
+   At `seq` 0: `anchor` when no transaction in the BEEF is the anchor's;
+   `token-input` when not exactly one input spends an output of that
+   transaction, or that output is not
+   `<derive(genesis, "chain")> OP_CHECKSIG <62 64 02> OP_DROP`; `anchor`
+   when that output's index is not the anchor's.
+   Past `seq` 0: `token-input` unless exactly one input spends an output,
+   of a transaction the BEEF carries, that claims a token of the same tag,
+   and that output reads as a state under rules 1, 3 and 5. That state is
+   the **state before**.
+7. Continuity with the state before, past `seq` 0: `continuity` unless
+   `id`, `genesis` and `anchor` are the same and `seq` is one more; for an
+   origin, `serial` unless `serial` is greater, then `recovery` unless
+   `recovery` is the same.
+8. `signature`: the field signature is not strict low-S DER, or does not
+   verify over `SHA-256(tag || record)` under `derive(signer, "state")`.
+   The signer is `owner`; when `owner` differs from the state before's, it
+   is the state before's `owner` (section 7).
+9. `unmined`: a proof the BEEF carries (the token's own when it is mined,
+   and each other transaction's) does not verify against the host's headers.
+10. `lapsed`: the token is unmined and the host's clock is past `lapse`.
+11. `orphan`, past `seq` 0: the host does not keep a state at `seq - 1`, or
+    the one it keeps is not the output this token spends.
+12. `fork`: the host keeps another token at this `seq`, and that one is
+    mined or this one is unmined.
+13. `no-leaves`: the host does not hold every piece of the object of this
+    state's `data` and `size`.
+14. The checks C1 to C6 (section 8) over the state and the pieces joined in
+    order, with their labels. For a state with a critical extension of a
+    kind the host does not know, only the first part of C1 (the object is
+    `size` bytes and hashes to `data`, label `mismatch`).
+
+A token's other inputs pay its fee and are not read, but for an unmined
+token's BEEF carrying what they spend.
+
+**Leaves piece.** The rules, in order:
+
+1. `shape`: not exactly one input and exactly one output.
+2. `beef`: the BEEF is not the carrier and its funding tree with the tree's
+   minimal path, or is over its bound.
+3. The piece's own rules (section 12.1), with their labels.
+4. `zone`: `zone` is not this topic's identifier.
+5. `mineable`: `nLockTime < 4102444800`, or the input's `nSequence` is
+   `0xFFFFFFFF`.
+6. `unlock`: the input's unlocking script is not exactly one minimal push of
+   a strict low-S DER signature followed by the sighash byte `0x41`.
+7. `lock`: the output script is not the canonical one-field signed PushDrop
+   locked to `derive(writer, "leaves")`.
+8. `signature`: the field signature is not strict low-S DER, or does not
+   verify over `SHA-256(piece)` under that key.
+9. `funding`: the output the input spends, read from the funding tree in
+   the BEEF, is not a funding output locked to the same key, or the
+   carrier's output does not carry exactly its value.
+10. `writer`: the writer is not a key that may sign a successor of a state
+    at the chain's tip. With no state kept that is `genesis`. Otherwise it
+    is the `owner` of the latest state kept, or, while that state is
+    unmined, the `owner` of the state before it (`genesis` when there is
+    none).
+11. `held`: the host already holds a piece of this `data`, `size` and
+    `index`. The first piece a host admits for a place is the one it keeps,
+    so no later piece changes an object a state was admitted with. A writer
+    who published a wrong piece changes the object.
+
+Only a key that may sign the chain's next state fills a host with pieces. A
+host MAY bound the pieces it holds that no kept state names.
+
+### 12.3 Honored on sight
+
+A state is admitted before it is mined: rule 9 asks of an unmined token
+only that every transaction its inputs spend is mined, and rule 10 that its
+`lapse` has not passed. So a state rests on at most one unmined token, its
+own: an unmined state's successor is published once the state has mined.
+
+A host answers from the latest state it **believes**: a state whose token
+it knows mined, or an unmined one while its clock is at or before the
+state's `lapse`. An unmined state past its `lapse` is kept and not
+answered; the host answers from the state before it (section 13).
+
+A host knows a token mined when:
+
+- the token was admitted with its own proof (rule 9); or
+- a successor was admitted, whose BEEF proves the token; or
+- the host's own storage holds the token with a proof that verifies against
+  the host's headers. A host asks its storage about an unmined state at
+  most every 30 seconds.
+
+An engine shows a topic's manager a transaction once, so sending a mined
+token again does not tell a host it mined: a host learns it from its own
+proof source or from the next state.
+
+**First seen, mined wins** (rule 12). Of two unmined tokens at one `seq`
+the host keeps the first it admitted, and refuses the other whatever its
+`lapse`, also after the first one's `lapse` has passed. A mined token is
+admitted over an unmined one, which the host then no longer keeps or
+answers. A mined token is never replaced: a host does not follow a
+reorganization of the chain it took a proof from.
+
+### 12.4 An unknown critical extension
+
+A state with a critical extension of a kind the host does not know is
+admitted and kept, so the chain stays whole on every host whatever version
+it runs, and is marked: lookups say it cannot be rendered and give no proof
+against it (section 13). The extension may change what leaves mean, so the
+host holds only the object's bytes to the state (rule 14). A later state
+without such an extension is rendered again.
+
+### 12.5 What a host keeps, and what it does not check
+
+A host keeps a chain from `seq` 0 with no gap (rule 11), and every piece it
+admits. Every input that spends an output the topic holds is retained, so
+no admitted output is deleted when something spends it.
+
+A host does not check, at admission, that an origin's `base` is a record
+set it carries, that the record set lists the origin's commitment, or
+checks C3 to C6 over what an origin answers: a record set and an origin are
+separate topics, and those are the renderer's checks (section 6). It does
+not check `recovery` beyond its staying the same, or `signing`.
+
+A host never synchronizes a bdns topic as unspent outputs: a state is
+admitted only after the state before it and its pieces, which such a sync
+carries in no order. A host joins a chain by taking, from `seq` 0, each
+state's pieces and then its token in its mined shape.
+
+### 12.6 Configuration
+
+| Variable | Meaning |
+| --- | --- |
+| `BDNS_ZONES` | the identifiers of the record sets and origins the host carries, each 64 lower-case hexadecimal digits, comma separated; at most 4,096. Two identifiers that give one topic are refused |
+| `BDNS_HEADERS_URL` | a header source proofs are checked against; else `OVERLAY_CHAIN_TRACKER_URL` when it is an http or https URL |
+| `BDNS_MAX_BEEF` | the host's BEEF bound, at least 262,144 (the default) |
+
+## 13. Lookup
+
+`ls_bdns` answers every chain a host carries. A question is one JSON
+object of at most 4,096 bytes, with no member but these:
+
+```text
+{"kind": ..., "zone": "<hex>", "from": n, "limit": n, "seq": n,
+ "name": ["label", ...], "type": n, "scope": "<hex>"}
+```
+
+`zone` is the chain's identifier in 64 lower-case hexadecimal digits and is
+always there.
+
+| Kind | Answer |
+| --- | --- |
+| `state` | freeform: the latest state the host believes (section 12.3), as the object below |
+| `log` | the chain's states from `seq` `from` (0 when absent) up to the latest state the host believes, in `seq` order, at most `limit` (1 to 1,000; 1,000 when absent or 0): the token outputs. A reader pages by asking again from the last `seq` it got, plus one |
+| `leaves` | the leaves object of the state at `seq` (the latest when absent): its pieces' outputs in index order. Nothing for a `seq` above the latest state the host believes |
+| `proof` | freeform: a proof against the latest state the host believes, for `name` (an array of labels; no labels is the apex) and `type`, with `scope` when the leaf has one; or, with `type` absent or 0, for every leaf at `name` |
+
+`log` and `leaves` are answered as outputs the engine hydrates with their
+BEEF. A chain the host does not carry, or holds nothing it believes of, is
+an empty answer (no outputs; a freeform result of `null`), not an error. A
+question that is not one JSON object of these members, has another `kind`,
+a `zone` that is not an identifier, a `limit` out of range, or for a proof
+no `name`, a `name` section 2 refuses, a `scope` that is not 32 bytes in
+hexadecimal and not all zero, or a `scope` with no `type`, is an error.
+
+**The state answer.**
+
+| Member | Meaning |
+| --- | --- |
+| `zone` | the identifier |
+| `chain` | `record-set` or `origin` |
+| `seq` | the state's `seq` |
+| `token` | the state's token, `<txid>.<vout>`; `log` from `seq` with `limit` 1 gives its bytes |
+| `mined` | whether the host knows the token mined (section 12.3) |
+| `height` | its block, when the host knows it |
+| `lapse` | the state's `lapse` |
+| `renderable` | false when the state has a critical extension of a kind the host does not know |
+| `critical` | that extension's kind, when there is one |
+| `held` | the highest `seq` the host keeps: above `seq` while an unmined state past its `lapse` is not answered |
+
+**The proof answer** is the state answer's members and, when `renderable`
+is true and only then, `count` and `root` (hexadecimal) of that state and
+`proof`, the proof's byte form in base64. A reader holds the proof to the `root` and
+`count` of the state record it has verified itself, not to the answer's.
+
+**The byte form of a proof** is the canonical CBOR array
+
+```text
+[ form, name, type, scope, present, before, after ]
+```
+
+| Item | Type | Rule |
+| --- | --- | --- |
+| form | unsigned | 0: the one leaf of `name`, `type` and `scope`. 1: every leaf at `name`, whatever its type and scope |
+| name | relative name | section 2 |
+| type | unsigned | 1 to 65,535 for form 0; 0 for form 1 |
+| scope | byte string | empty, or 32 bytes that are not all zero; empty for form 1 |
+| present | array | the leaves there, in key order, each a proven leaf: at most 1 for form 0, at most 64 for form 1 |
+| before | proven leaf, or null | the leaf next before |
+| after | proven leaf, or null | the leaf next after |
+
+A **proven leaf** is the array `[leaf, index, path]`: the leaf as section 4's
+array (itself, not a byte string of it), its index (below 1,048,576), and
+its RFC 6962 audit path, an array of at most 20 32-byte strings, leaf to
+root. A proof is at most 2,097,152 bytes. A name of more than 64 leaves is
+refused as a whole (`too-large`): its leaves are asked for one key at a
+time.
+
+The **span** of a proof is, for form 0, the one key of `name`, `type` and
+`scope` (section 4), and for form 1 every key with the name's prefix. A
+proof holds against a state of `count` leaves under `root` when:
+
+- `present` is empty and `before` and `after` are section 4's proof of
+  absence of the span; or
+- form 0, `present` is one proven leaf, under the root at its index
+  (section 4), whose key is the span's, and `before` and `after` are null;
+  or
+- form 1, and every leaf of `present` is under the root at its index with a
+  key in the span; their indices are consecutive; `before` is null when the
+  first index is 0, and otherwise a proven leaf under the root at the first
+  index less one whose key sorts before the span; `after` is null when the
+  last index is `count - 1`, and otherwise a proven leaf under the root at
+  the last index plus one whose key sorts after the span.
+
+So one byte form answers both ways: what is at a name, with the proof that
+there is nothing else there, or that nothing is. `zonerec.Proof` reads,
+writes and verifies it.
+
+A host rebuilds its index from its unspent rows at startup, walking each
+chain's spent tokens back to `seq` 0 through its own storage; where two
+tokens stand at one `seq` (an unmined token a mined one replaced stays in
+the host's storage) it keeps the mined one. It reads a piece's bytes back
+through its storage when it joins an object or builds a proof.

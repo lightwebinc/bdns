@@ -115,6 +115,13 @@ var reasons = []struct {
 	{ErrLocation, "location"}, {ErrProof, "proof"}, {ErrPresent, "present"},
 	{ErrMismatch, "mismatch"}, {ErrRendererType, "renderer-type"}, {ErrCNAME, "cname"}, {ErrCut, "cut"},
 	{ErrNoName, "no-name"},
+	// Admission (spec section 12).
+	{ErrShape, "shape"}, {ErrBEEF, "beef"}, {ErrZone, "zone"}, {ErrLock, "lock"}, {ErrTokenInput, "token-input"},
+	{ErrAnchor, "anchor"}, {ErrContinuity, "continuity"}, {ErrSerial, "serial"}, {ErrRecovery, "recovery"},
+	{ErrFieldSig, "signature"}, {ErrUnmined, "unmined"}, {ErrLapsed, "lapsed"}, {ErrOrphan, "orphan"},
+	{ErrFork, "fork"}, {ErrNoLeaves, "no-leaves"}, {ErrPiece, "piece"}, {ErrMineable, "mineable"},
+	{ErrUnlock, "unlock"}, {ErrFunding, "funding"}, {ErrWriter, "writer"}, {ErrHeld, "held"}, {ErrUnsupported, "unsupported"},
+	{ErrNotBdns, "not-bdns"}, {ErrHostConfig, "host-config"},
 }
 
 // Reasons are every label Reason gives but "other": bcommon's record

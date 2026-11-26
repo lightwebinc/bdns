@@ -1,0 +1,119 @@
+package module
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/overlay"
+	"github.com/bsv-blockchain/go-sdk/transaction"
+
+	bmodule "github.com/lightwebinc/bcommon/module"
+
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+// Refused is raised for every refusal, so the engine stores nothing and
+// marks nothing spent. A refusal returned as empty instructions would be
+// recorded as applied, and a later submission of the same txid never shown
+// to a manager again: a state refused while its leaves were still on their
+// way, or while the host's headers lagged, would stay refused.
+type Refused struct {
+	Reason string
+	Detail string
+}
+
+func (r *Refused) Error() string { return "bdns: refused, " + r.Reason + ": " + r.Detail }
+
+// TopicManager is tm_bdns_<z>, one chain's topic. The rules are
+// zonerec.Admit's, on the submission's own bytes, the host's headers and
+// clock, and the three things section 12 lets a verdict read of the topic:
+// the state before, a rival at the same seq, and the leaves pieces.
+type TopicManager struct {
+	Topic string
+	Zone  [32]byte
+	host  bmodule.Host
+	h     zonerec.Admitter
+}
+
+var (
+	_ bmodule.TopicManager    = (*TopicManager)(nil)
+	_ bmodule.InputIdentifier = (*TopicManager)(nil)
+)
+
+// NewTopicManager makes the manager of one chain's topic. h carries the
+// chain, the headers, the bound, the clock and the view of the topic.
+func NewTopicManager(host bmodule.Host, h zonerec.Admitter) (*TopicManager, error) {
+	if h.MaxBEEF < zonerec.DefaultMaxBEEF {
+		return nil, fmt.Errorf("bdns: a BEEF bound of %d is below %d", h.MaxBEEF, zonerec.DefaultMaxBEEF)
+	}
+	if h.View == nil {
+		return nil, fmt.Errorf("bdns: no view of the topic")
+	}
+	return &TopicManager{Topic: zonerec.Topic(h.Zone), Zone: h.Zone, host: host, h: h}, nil
+}
+
+// Admit applies the rules to the submission's bytes with the held inputs.
+func (t *TopicManager) Admit(ctx context.Context, raw []byte, held []int) (overlay.AdmittanceInstructions, error) {
+	a, err := zonerec.Admit(ctx, raw, held, t.h)
+	if err != nil {
+		reason := zonerec.Reason(err)
+		if reason == "other" {
+			return overlay.AdmittanceInstructions{}, err
+		}
+		t.host.Metrics().Inc("bdns_refused_total", map[string]string{"reason": reason}, 1)
+		detail := strings.TrimPrefix(strings.TrimPrefix(err.Error(), "zonerec: "), "chaintoken: ")
+		t.host.Log("tm_bdns refused", map[string]any{"topic": t.Topic, "reason": reason, "detail": detail})
+		return overlay.AdmittanceInstructions{}, &Refused{Reason: reason, Detail: detail}
+	}
+	t.host.Metrics().Inc("bdns_admitted_total", map[string]string{"kind": string(a.Kind)}, 1)
+	ai := overlay.AdmittanceInstructions{OutputsToAdmit: make([]uint32, 0, len(a.Outputs)), CoinsToRetain: make([]uint32, 0, len(a.Retain))}
+	for _, o := range a.Outputs {
+		ai.OutputsToAdmit = append(ai.OutputsToAdmit, uint32(o)) //nolint:gosec // bounded by the transaction's outputs
+	}
+	for _, r := range a.Retain {
+		ai.CoinsToRetain = append(ai.CoinsToRetain, uint32(r)) //nolint:gosec // bounded by the transaction's inputs
+	}
+	return ai, nil
+}
+
+// IdentifyAdmissibleOutputs implements bcommon's module.TopicManager over
+// the submission's bytes in ctx: the rules read the wire form (which
+// transactions a BEEF carries, with which proofs), which a parsed and
+// merged BEEF no longer shows.
+func (t *TopicManager) IdentifyAdmissibleOutputs(ctx context.Context, _ *transaction.Beef, _ *chainhash.Hash, previousCoins []uint32) (overlay.AdmittanceInstructions, error) {
+	raw, ok := bmodule.Submission(ctx)
+	if !ok {
+		return overlay.AdmittanceInstructions{}, ErrNoSubmission
+	}
+	held := make([]int, 0, len(previousCoins))
+	for _, c := range previousCoins {
+		held = append(held, int(c))
+	}
+	return t.Admit(ctx, raw, held)
+}
+
+// IdentifyNeededInputs implements module.InputIdentifier: nothing, since a
+// token carries what its inputs spend and a leaves piece its funding tree.
+func (*TopicManager) IdentifyNeededInputs(context.Context, *transaction.Beef, *chainhash.Hash) ([]*transaction.Outpoint, error) {
+	return nil, nil
+}
+
+// GetDocumentation implements module.TopicManager.
+func (t *TopicManager) GetDocumentation() string {
+	return strings.Join([]string{
+		"# " + t.Topic,
+		"",
+		"One bdns chain (bdns docs/spec.md section 12): a record set's or an origin's state tokens, each",
+		"following the one before it from seq 0, and the pieces of each state's leaves object on carriers.",
+		"A state is admitted before it is mined while its lapse time has not passed; of two unmined",
+		"successors of one state the first seen is kept, and a mined one replaces an unmined rival.",
+		"Every refusal is raised.",
+	}, "\n")
+}
+
+// GetMetaData implements module.TopicManager.
+func (t *TopicManager) GetMetaData() *overlay.MetaData {
+	return &overlay.MetaData{Name: t.Topic, Description: "Admits one bdns chain's states and their leaves."}
+}

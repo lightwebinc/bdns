@@ -3,152 +3,61 @@ package zonerec
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/binary"
 	"math/rand"
 	"testing"
+
+	"github.com/lightwebinc/bdns/internal/indverify"
 )
 
 // The functions below with the ind prefix are a second implementation of
 // what a verifier does, written from the specification and RFC 9162 alone:
-// they call nothing of this package but the leaf's fields, so the proofs are
-// held to the specification and not to the package's own verifier.
+// package indverify, which imports nothing of this package, so the proofs
+// are held to the specification and not to the package's own verifier.
 
-func indHead(major byte, n uint64) []byte {
-	switch {
-	case n < 24:
-		return []byte{major<<5 | byte(n)}
-	case n < 1<<8:
-		return []byte{major<<5 | 24, byte(n)}
-	case n < 1<<16:
-		return binary.BigEndian.AppendUint16([]byte{major<<5 | 25}, uint16(n))
-	case n < 1<<32:
-		return binary.BigEndian.AppendUint32([]byte{major<<5 | 26}, uint32(n))
+func ind(l *Leaf) *indverify.Leaf {
+	if l == nil {
+		return nil
 	}
-	return binary.BigEndian.AppendUint64([]byte{major<<5 | 27}, n)
-}
-
-func indName(n Name) []byte {
-	out := indHead(4, uint64(len(n)))
-	for _, l := range n {
-		out = append(append(out, indHead(3, uint64(len(l)))...), l...)
+	out := &indverify.Leaf{Name: l.Name, Type: l.Type, TTL: l.TTL, Scope: l.Scope}
+	for _, d := range l.Data {
+		var parts []indverify.Part
+		for _, p := range d {
+			parts = append(parts, indverify.Part{IsName: p.IsName, Absolute: p.Absolute, Name: p.Name, Bytes: p.Bytes})
+		}
+		out.Data = append(out.Data, parts)
 	}
 	return out
 }
 
-func indLeaf(l *Leaf) []byte {
-	out := append(indHead(4, 5), indName(l.Name)...)
-	out = append(out, indHead(0, uint64(l.Type))...)
-	out = append(out, indHead(0, uint64(l.TTL))...)
-	out = append(out, indHead(4, uint64(len(l.Data)))...)
-	for _, d := range l.Data {
-		out = append(out, indHead(4, uint64(len(d)))...)
-		for _, p := range d {
-			if !p.IsName {
-				out = append(append(out, indHead(2, uint64(len(p.Bytes)))...), p.Bytes...)
-				continue
-			}
-			form := uint64(0)
-			if p.Absolute {
-				form = 1
-			}
-			out = append(append(append(out, indHead(4, 2)...), indHead(0, form)...), indName(p.Name)...)
-		}
+func indPresence(p *Presence) *indverify.Presence {
+	if p == nil {
+		return nil
 	}
-	return append(append(out, indHead(2, uint64(len(l.Scope)))...), l.Scope...)
+	return &indverify.Presence{Leaf: ind(p.Leaf), Index: p.Index, Path: p.Path}
 }
 
-func indKey(l *Leaf) []byte {
-	var k []byte
-	for i := len(l.Name) - 1; i >= 0; i-- {
-		k = append(append(k, l.Name[i]...), 0)
-	}
-	k = append(k, 0, byte(l.Type>>8), byte(l.Type))
-	if len(l.Scope) == 0 {
-		return append(k, make([]byte, 32)...)
-	}
-	return append(k, l.Scope...)
-}
+func indLeaf(l *Leaf) []byte { return indverify.Encode(ind(l)) }
 
-func indNode(a, b [32]byte) [32]byte {
-	return sha256.Sum256(append(append([]byte{1}, a[:]...), b[:]...))
-}
+func indKey(l *Leaf) []byte { return indverify.Key(ind(l)) }
 
-// indRoot is RFC 6962's MTH over leaf encodings.
-func indRoot(leaves [][]byte) [32]byte {
-	switch len(leaves) {
-	case 0:
-		return sha256.Sum256(nil)
-	case 1:
-		return sha256.Sum256(append([]byte{0}, leaves[0]...))
-	}
-	k := 1
-	for k*2 < len(leaves) {
-		k *= 2
-	}
-	return indNode(indRoot(leaves[:k]), indRoot(leaves[k:]))
-}
+func indRoot(leaves [][]byte) [32]byte { return indverify.Root(leaves) }
 
-// indInclusion is RFC 9162 section 2.1.3.2.
 func indInclusion(p *Presence, root [32]byte, count uint64) bool {
-	if p == nil || p.Leaf == nil || p.Index >= count {
-		return false
-	}
-	fn, sn := p.Index, count-1
-	r := sha256.Sum256(append([]byte{0}, indLeaf(p.Leaf)...))
-	for _, s := range p.Path {
-		if sn == 0 {
-			return false
-		}
-		if fn&1 == 1 || fn == sn {
-			r = indNode(s, r)
-			for fn&1 == 0 && fn != 0 {
-				fn, sn = fn>>1, sn>>1
-			}
-		} else {
-			r = indNode(r, s)
-		}
-		fn, sn = fn>>1, sn>>1
-	}
-	return sn == 0 && r == root
+	return indverify.Inclusion(indPresence(p), root, count)
 }
 
-// indAbsent is the proof of absence of spec section 4, for one key or, with
-// prefix, for every key that starts with key.
 func indAbsent(a *Absence, root [32]byte, count uint64, key []byte, prefix bool) bool {
-	in := func(k []byte) bool {
-		if prefix {
-			return bytes.HasPrefix(k, key)
-		}
-		return bytes.Equal(k, key)
+	return indverify.Absent(indPresence(a.Before), indPresence(a.After), root, count, key, prefix)
+}
+
+// indProof is the proof as the independent verifier reads it.
+func indProof(p *Proof) *indverify.Proof {
+	out := &indverify.Proof{Whole: p.Whole, Name: p.Name, Type: p.Type, Scope: p.Scope,
+		Before: indPresence(p.Before), After: indPresence(p.After)}
+	for _, x := range p.Present {
+		out.Present = append(out.Present, indPresence(x))
 	}
-	if count == 0 {
-		return a.Before == nil && a.After == nil && root == sha256.Sum256(nil)
-	}
-	if a.Before == nil && a.After == nil {
-		return false
-	}
-	if a.Before != nil {
-		k := indKey(a.Before.Leaf)
-		if !indInclusion(a.Before, root, count) || in(k) || bytes.Compare(k, key) >= 0 {
-			return false
-		}
-		if a.After == nil && a.Before.Index != count-1 {
-			return false
-		}
-	}
-	if a.After != nil {
-		k := indKey(a.After.Leaf)
-		if !indInclusion(a.After, root, count) || in(k) || bytes.Compare(k, key) <= 0 {
-			return false
-		}
-		if a.Before == nil && a.After.Index != 0 {
-			return false
-		}
-	}
-	if a.Before != nil && a.After != nil && a.After.Index != a.Before.Index+1 {
-		return false
-	}
-	return true
+	return out
 }
 
 func tree(t testing.TB, leaves []*Leaf) *Tree {
