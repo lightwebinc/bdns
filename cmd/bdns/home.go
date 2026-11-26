@@ -169,7 +169,24 @@ func writeFile(path string, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// syncDir makes a directory's entries durable: a file renamed into it is
+// there after a power loss only once the directory itself is synced.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 func saveConfig(dir string, c *Config) error {
@@ -233,6 +250,12 @@ type State struct {
 	Identity string            `json:"identity"`
 	Splits   []*Split          `json:"splits,omitempty"`
 	Chains   map[string]*Chain `json:"chains,omitempty"`
+	// Taken are wallet coins a command took and has not yet recorded a
+	// signed transaction for (pool.go, reserve).
+	Taken []*Intent `json:"taken,omitempty"`
+	// Spent are outputs a dropped transaction took that the network shows
+	// spent by another: they are handed out to nothing again.
+	Spent []SpentElsewhere `json:"spent,omitempty"`
 }
 
 // home is an opened home. It holds the directory until close.
@@ -323,6 +346,9 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 		if h.st.Chains == nil {
 			h.st.Chains = map[string]*Chain{}
 		}
+	}
+	if err := h.reconcile(); err != nil {
+		return fail(err)
 	}
 	return h, nil
 }
@@ -444,6 +470,10 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 		return usagef("init takes flags only")
 	}
 	dir := *fs.home
+	// A new home names its overlay hosts; one that has a config.json keeps it.
+	if _, err := os.Stat(configPath(dir)); err != nil && len(splitList(*hosts)) == 0 {
+		return usagef("init needs -hosts: the overlay hosts every state is submitted to")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}

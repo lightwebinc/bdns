@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/chaintoken"
+	"github.com/lightwebinc/bcommon/mint"
+	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/publish"
 
 	"github.com/lightwebinc/bdns/zonerec"
@@ -51,6 +54,11 @@ type Token struct {
 	Coin *bwallet.Output `json:"coin,omitempty"`
 	// Settled says the settlement leg took the token.
 	Settled bool `json:"settled,omitempty"`
+	// Took are the pool outputs the state spends, "<txid>.<vout>": a first
+	// token's chain output, and the leaves output of each carrier. Offered
+	// says a host was sent its pieces.
+	Took    []string `json:"took,omitempty"`
+	Offered bool     `json:"offered,omitempty"`
 	// Seen are the hosts that took the unmined token, Taken those that
 	// hold the mined one.
 	Seen  []string `json:"seen,omitempty"`
@@ -110,9 +118,17 @@ func chainWord(k zonerec.Chain) string {
 func (h *home) objectPath(data string) string { return filepath.Join(h.dir, "objects", data) }
 func (h *home) piecePath(txid string) string  { return filepath.Join(h.dir, "pieces", txid+".beef") }
 
+// writeBlob writes a file a send depends on, durably: the file, its
+// directory, and the directory's own entry in the home.
 func (h *home) writeBlob(path string, raw []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	dir := filepath.Dir(path)
+	if _, err := os.Stat(dir); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := syncDir(filepath.Dir(dir)); err != nil {
+			return err
+		}
 	}
 	return writeFile(path, raw)
 }
@@ -168,10 +184,12 @@ type draft struct {
 	// What the chain's record held before, for a token that is refused.
 	oldTip, oldPrev *Token
 	coin            *bwallet.Output
+	pay             mint.Input
 	tx              *transaction.Transaction
 	beef            []byte
 	carriers        [][]byte
 	carrierIDs      []string
+	took            []string
 	// domain and base are a new chain's, kept in the home.
 	domain, base string
 }
@@ -446,28 +464,93 @@ func (h *home) report(lines []hostLine) error {
 	return nil
 }
 
-// giveBack returns a dropped transaction's coin to the wallet, unless the
-// chain shows another transaction spent it.
-func (h *home) giveBack(ctx context.Context, coin *bwallet.Output, dropped string) {
-	if coin == nil {
-		return
+// spentElsewhere reports whether an output a dropped transaction took is
+// spent by another transaction, and by which. cause is the refusal: one
+// that names the output as spent settles it. Otherwise the chain view is
+// asked. When the refusal was a double spend, an output the chain view
+// cannot answer for is taken as spent: handing out a spent output fails
+// the next build, and an output wrongly held back costs only itself.
+func (h *home) spentElsewhere(ctx context.Context, cause error, txid string, vout uint32, dropped string) (string, bool) {
+	op := fmt.Sprintf("%s.%d", txid, vout)
+	var se *nodeapi.SpentError
+	if errors.As(cause, &se) && se.Outpoint == op {
+		return se.By, true
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if by, err := h.view.Chain.Spender(cctx, coin.TxID, coin.Vout); err == nil && by != "" && by != dropped {
-		h.c.notef("coin %s is spent by %s and is not returned to the wallet", coin.Outpoint(), by)
-		return
+	by, err := h.view.Chain.Spender(cctx, txid, vout)
+	switch {
+	case err != nil:
+		return "", errors.Is(cause, nodeapi.ErrDoubleSpent)
+	case by != "" && by != dropped:
+		return by, true
+	}
+	return "", false
+}
+
+// markSpent records an output the network shows spent by another
+// transaction, and says so.
+func (h *home) markSpent(op, by, dropped string) {
+	h.st.Spent = append(h.st.Spent, SpentElsewhere{Outpoint: op, By: by, Dropped: dropped})
+	if by == "" {
+		by = "another transaction"
+	}
+	h.c.notef("output %s, which the dropped %s took, is spent by %s: it is not handed out again", op, dropped, by)
+}
+
+// giveBack returns a dropped transaction's coin to the wallet, unless the
+// network shows another transaction spent it: that coin is recorded as
+// spent elsewhere. The caller saves.
+func (h *home) giveBack(ctx context.Context, coin *bwallet.Output, dropped string, cause error) error {
+	if coin == nil {
+		return nil
+	}
+	if by, spent := h.spentElsewhere(ctx, cause, coin.TxID, coin.Vout, dropped); spent {
+		h.markSpent(coin.Outpoint(), by, dropped)
+		return nil
 	}
 	if err := h.coin.Return(*coin); err != nil {
-		h.c.notef("returning coin %s to the wallet: %v", coin.Outpoint(), err)
+		return fmt.Errorf("returning coin %s to the wallet: %w", coin.Outpoint(), err)
 	}
+	return nil
 }
 
 // drop forgets a chain's latest token, which will never mine: the chain is
-// back at the state before it, and a chain with none is forgotten.
-func (h *home) drop(ctx context.Context, id string, c *Chain) error {
+// back at the state before it, and a chain with none is forgotten. What
+// the token took goes back where it came from: its fee coin to the wallet,
+// its chain output and its leaves outputs to the pool. An output the
+// network shows spent by another transaction does not, and neither do the
+// leaves outputs of pieces a host was sent: a host that holds a carrier
+// reads another spend of its funding output as a conflict.
+func (h *home) drop(ctx context.Context, id string, c *Chain, cause error) error {
 	t := c.Tip
-	h.giveBack(ctx, t.Coin, t.Txid)
+	if err := h.giveBack(ctx, t.Coin, t.Txid, cause); err != nil {
+		return err
+	}
+	kept := 0
+	for _, op := range t.Took {
+		i := strings.LastIndexByte(op, '.')
+		vout, err := strconv.ParseUint(op[i+1:], 10, 32)
+		if i < 0 || err != nil {
+			continue
+		}
+		l := h.lotOf(op[:i], uint32(vout))
+		if l == nil {
+			continue
+		}
+		if t.Offered && strings.HasPrefix(l.Kind, "leaves/") {
+			kept++
+			continue
+		}
+		if by, spent := h.spentElsewhere(ctx, cause, op[:i], uint32(vout), t.Txid); spent {
+			h.markSpent(op, by, t.Txid)
+			continue
+		}
+		free(l, uint32(vout))
+	}
+	if kept > 0 {
+		h.c.notef("%d leaves output(s) of the dropped %s stay spent: a host was sent its pieces", kept, t.Txid)
+	}
 	for _, p := range t.Pieces {
 		_ = os.Remove(h.piecePath(p))
 	}

@@ -186,13 +186,16 @@ func follows(ctx context.Context, zone [32]byte, prev, s *seen, headers chaintra
 	if !spends(s.tx, spent) {
 		return verifyf("%s does not spend %s", what, spent.String())
 	}
-	// The anchor is a chain output of the genesis key, where the BEEF
-	// carries the transaction that holds it.
+	// The anchor is a chain output of the genesis key: read from the
+	// transaction that holds it, which the first token's BEEF must carry.
 	if prev == nil {
 		for _, in := range s.tx.Inputs {
-			src := in.SourceTransaction
-			if src == nil || in.SourceTXID == nil || *in.SourceTXID != spent.Txid || in.SourceTxOutIndex != spent.Index {
+			if in.SourceTXID == nil || *in.SourceTXID != spent.Txid || in.SourceTxOutIndex != spent.Index {
 				continue
+			}
+			src := in.SourceTransaction
+			if src == nil {
+				return verifyf("%s: the host's BEEF does not carry the transaction of its anchor, so its chain output cannot be checked", what)
 			}
 			key, err := zonerec.LockingKey(st.Chain.Derivation(zonerec.KeyIDChain), st.Genesis())
 			if err != nil || int(spent.Index) >= len(src.Outputs) || src.Outputs[spent.Index].LockingScript == nil ||
@@ -688,7 +691,12 @@ func (c *cli) cmdLog(ctx context.Context, args []string) error {
 		return err
 	}
 	enc := json.NewEncoder(c.out)
-	for i := int(*from); i < len(r.chain); i++ { //nolint:gosec // a seq a host answered
+	// A from past the chain's end prints nothing.
+	start := len(r.chain)
+	if *from < uint64(start) {
+		start = int(*from) //nolint:gosec // below the chain's length
+	}
+	for i := start; i < len(r.chain); i++ {
 		s := r.chain[i]
 		ev, err := r.eventAt(ctx, i)
 		if err != nil {

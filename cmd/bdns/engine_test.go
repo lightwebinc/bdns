@@ -39,6 +39,8 @@ type engine struct {
 	shown    map[string]bool
 	admitted int
 	down     bool
+	// strip, when set, rewrites the BEEF a lookup answers an output with.
+	strip func(beef []byte) []byte
 
 	rmu   sync.Mutex
 	rows  map[transaction.Outpoint]*bmodule.Output
@@ -216,7 +218,11 @@ func (e *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "an outpoint the store does not hold", http.StatusInternalServerError)
 				return
 			}
-			outs = append(outs, item{Beef: row.Beef, OutputIndex: f.Outpoint.Index})
+			beef := row.Beef
+			if e.strip != nil {
+				beef = e.strip(beef)
+			}
+			outs = append(outs, item{Beef: beef, OutputIndex: f.Outpoint.Index})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"type": "output-list", "outputs": outs})
 	default:

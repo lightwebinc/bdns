@@ -55,15 +55,55 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	var coins []bwallet.Output
 	var used []ref
 	back := func(err error) error {
+		for i := len(used) - 1; i >= 0; i-- {
+			free(used[i].lot, used[i].vout)
+		}
+		if len(coins) == 0 {
+			return err
+		}
+		// The coins first, then their intents: a stop between the two
+		// leaves an intent for a coin the wallet holds, which costs nothing.
 		_ = h.coin.ReturnAll(coins)
-		for _, r := range used {
-			r.lot.Used--
+		for _, c := range coins {
+			h.unintend(c)
+		}
+		if serr := h.save(); serr != nil {
+			err = errors.Join(err, serr)
 		}
 		return err
 	}
-	spend := func(r ref) {
-		use([]ref{r})
+	spend := func(d *draft, r ref) {
+		use(r)
 		used = append(used, r)
+		d.took = append(d.took, fmt.Sprintf("%s.%d", r.split.Txid, r.vout))
+	}
+	// The fee coins first, each recorded as taken before it leaves the
+	// wallet: no pool output is marked spent until the last of those saves,
+	// so a command stopped here leaves nothing but coins to return.
+	for _, d := range drafts {
+		if d.anchor != nil {
+			continue
+		}
+		// The smallest mined coin that pays the fee, the oldest of those.
+		tip, need := h.height(ctx), h.feeNeed(ctx, len(d.state.Record))
+		var want *bwallet.Output
+		for _, o := range h.coin.Outputs() {
+			if !o.Unproven && o.Spendable(tip) && o.Satoshis >= need && (want == nil || o.Satoshis < want.Satoshis) {
+				want = &o
+			}
+		}
+		if want == nil {
+			return back(h.shallow(ctx, lotFees, fees))
+		}
+		coin, err := h.reserve("token", *want, func() (bwallet.Output, error) { return h.coin.TakeFitting(tip, need, nil) })
+		if err != nil {
+			return back(err)
+		}
+		coins = append(coins, coin)
+		d.coin = &coin
+		if d.pay, err = h.feeInput(ctx, coin); err != nil {
+			return back(err)
+		}
 	}
 	for _, d := range drafts {
 		// The leaves pieces, each on a carrier that spends one leaves output.
@@ -91,7 +131,7 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 				return back(fmt.Errorf("%s: a leaves piece's BEEF is %d bytes, over the %d a host admits", d.what(), len(beef), zonerec.MaxPieceBEEF))
 			}
 			d.carriers, d.carrierIDs = append(d.carriers, beef), append(d.carrierIDs, tx.TxID().String())
-			spend(r)
+			spend(d, r)
 		}
 		// The token.
 		if d.anchor != nil {
@@ -108,22 +148,13 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 			if d.tx, err = mint.Transition(lock, 1, nil, pay, change, policy); err != nil {
 				return back(fmt.Errorf("%s: its chain output cannot pay for it (pool.chain_sats): %w", d.what(), err))
 			}
-			spend(*d.anchor)
+			spend(d, *d.anchor)
 		} else {
 			lock, err := zonerec.TokenLock(ctx, h.w, Originator, d.state, transaction.Outpoint{Txid: *d.prevTx.TxID(), Index: 0})
 			if err != nil {
 				return back(err)
 			}
-			coin, err := h.coin.TakeFitting(h.height(ctx), h.feeNeed(ctx, len(d.state.Record)), nil)
-			if err != nil {
-				return back(h.shallow(ctx, lotFees, fees))
-			}
-			coins = append(coins, coin)
-			d.coin = &coin
-			pay, err := h.feeInput(ctx, coin)
-			if err != nil {
-				return back(err)
-			}
+			pay := d.pay
 			prev := mint.Input{Tx: d.prevTx, Vout: 0, Unlocker: d.kind.Derivation(zonerec.KeyIDState).Unlocker(ctx, h.w, Originator)}
 			if d.tx, err = mint.Transition(lock, 1, &prev, pay, change, policy); err != nil {
 				return back(fmt.Errorf("%s: %w", d.what(), err))
@@ -165,7 +196,11 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 		}
 		d.oldTip, d.oldPrev = c.Tip, c.Prev
 		c.Prev, c.Tip = c.Tip, &Token{Tx: Tx{Txid: d.tx.TxID().String(), RawHex: hex.EncodeToString(d.tx.Bytes())}, Seq: d.seq(), Data: d.data,
-			BEEF: base64.StdEncoding.EncodeToString(d.beef), Pieces: d.carrierIDs, Coin: d.coin}
+			BEEF: base64.StdEncoding.EncodeToString(d.beef), Pieces: d.carrierIDs, Coin: d.coin, Took: d.took}
+		// Recorded with its coin in the save that drops the intent.
+		if d.coin != nil {
+			h.unintend(*d.coin)
+		}
 		if !contains(c.Objects, d.data) {
 			c.Objects = append(c.Objects, d.data)
 		}
@@ -190,7 +225,7 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	for _, d := range drafts {
 		if err := h.settle(ctx, d.tx); err != nil {
 			if refused(err) {
-				if derr := h.drop(ctx, d.id, d.chain); derr != nil {
+				if derr := h.drop(ctx, d.id, d.chain, err); derr != nil {
 					errs = append(errs, derr)
 				}
 				errs = append(errs, fmt.Errorf("%s: token %s was refused and is dropped: %w", d.what(), d.tx.TxID(), err))
@@ -199,8 +234,14 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 			errs = append(errs, fmt.Errorf("%s: token %s is recorded and the settlement leg did not take it (bdns confirm sends it again): %w", d.what(), d.tx.TxID(), err))
 			continue
 		}
-		d.chain.Tip.Settled = true
+		// That a host is about to be sent the pieces is saved first: a
+		// token dropped later does not give their leaves outputs back.
+		d.chain.Tip.Settled, d.chain.Tip.Offered = true, len(h.cfg.Hosts) > 0
 		h.c.printf("%s: token %s sent for mining", d.what(), d.tx.TxID())
+		if err := h.save(); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		lines = append(lines, h.sendAll(ctx, d.id, d.chain)...)
 	}
 	if err := h.save(); err != nil {
@@ -238,7 +279,7 @@ func (h *home) confirm(ctx context.Context, id string, c *Chain) (bool, []hostLi
 			if !h.resent[t.Txid] {
 				if err := h.settle(ctx, tx); err != nil {
 					if refused(err) {
-						if derr := h.drop(ctx, id, c); derr != nil {
+						if derr := h.drop(ctx, id, c, err); derr != nil {
 							return false, nil, derr
 						}
 						return false, nil, fmt.Errorf("%s %s: token %s (seq %d) was refused and is dropped: %w", chainWord(c.kind()), short(id), t.Txid, t.Seq, err)
@@ -250,6 +291,12 @@ func (h *home) confirm(ctx context.Context, id string, c *Chain) (bool, []hostLi
 				}
 				h.resent[t.Txid], t.Settled = true, true
 			}
+			if !t.Offered && len(h.cfg.Hosts) > 0 {
+				t.Offered = true
+				if err := h.save(); err != nil {
+					return false, nil, err
+				}
+			}
 			lines := h.sendAll(ctx, id, c)
 			return false, lines, h.save()
 		}
@@ -257,8 +304,9 @@ func (h *home) confirm(ctx context.Context, id string, c *Chain) (bool, []hostLi
 		if err != nil {
 			return false, nil, fmt.Errorf("token %s in the state: %w", t.Txid, err)
 		}
-		t.BumpHex, t.Height, t.BEEF, t.Coin, t.Settled = funding.BumpHex(mp), height, "", nil, true
-		// Its change is the wallet's, and proven.
+		// Its change is the wallet's, and proven. The token is recorded
+		// mined only once the change is in the wallet.
+		bump := funding.BumpHex(mp)
 		fund, err := h.signer.FundScript()
 		if err != nil {
 			return false, nil, err
@@ -269,9 +317,10 @@ func (h *home) confirm(ctx context.Context, id string, c *Chain) (bool, []hostLi
 				change = append(change, uint32(i)) //nolint:gosec // an output index
 			}
 		}
-		if err := h.toWallet(&t.Tx, tx, change); err != nil {
-			return false, nil, err
+		if err := h.toWallet(&t.Tx, bump, height, tx, change); err != nil {
+			return false, nil, fmt.Errorf("token %s mined, and its change did not enter the wallet (asked again on the next run): %w", t.Txid, err)
 		}
+		t.BumpHex, t.Height, t.BEEF, t.Coin, t.Settled = bump, height, "", nil, true
 		if err := h.save(); err != nil {
 			return false, nil, err
 		}

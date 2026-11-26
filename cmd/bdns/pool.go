@@ -115,13 +115,35 @@ func (d Depths) of(kind string) int {
 }
 
 // Lot is a run of a split's outputs of one kind: Count outputs from First,
-// of which the first Used are spent.
+// of which the first Used were handed out. Free are those of them given
+// back by a transaction that was dropped: they are handed out again first.
 type Lot struct {
-	Kind  string `json:"kind"`
-	First uint32 `json:"first"`
-	Count uint32 `json:"count"`
-	Used  uint32 `json:"used"`
-	Sats  uint64 `json:"sats"`
+	Kind  string   `json:"kind"`
+	First uint32   `json:"first"`
+	Count uint32   `json:"count"`
+	Used  uint32   `json:"used"`
+	Free  []uint32 `json:"free,omitempty"`
+	Sats  uint64   `json:"sats"`
+}
+
+// left is how many of the lot's outputs nothing has taken.
+func (l *Lot) left() int { return int(l.Count-l.Used) + len(l.Free) }
+
+// Intent is a wallet coin a command is about to take, and what for. It is
+// saved before the coin leaves the wallet and dropped in the save that
+// records the transaction the coin pays for, so a command stopped between
+// the two leaves a record of the coin, and the next one returns it.
+type Intent struct {
+	Coin bwallet.Output `json:"coin"`
+	For  string         `json:"for"`
+}
+
+// SpentElsewhere is an output a dropped transaction took that the network
+// shows spent by another transaction.
+type SpentElsewhere struct {
+	Outpoint string `json:"outpoint"`
+	By       string `json:"by,omitempty"`
+	Dropped  string `json:"dropped"`
 }
 
 // Split is one transaction of bdns fund.
@@ -131,8 +153,10 @@ type Split struct {
 	Coin *bwallet.Output `json:"coin,omitempty"`
 	Lots []*Lot          `json:"lots"`
 	// Wallet are the outputs that pay the wallet's key, fee coins and
-	// change: they enter the wallet when the split has its proof.
+	// change: they enter the wallet when the split has its proof. The
+	// first Fees of them are fee coins.
 	Wallet []uint32 `json:"wallet,omitempty"`
+	Fees   int      `json:"fees,omitempty"`
 }
 
 // ref is one pool output.
@@ -168,15 +192,16 @@ func (h *home) depths(ctx context.Context) map[string]depth {
 		for _, l := range s.Lots {
 			d := out[l.Kind]
 			if s.BumpHex != "" {
-				d.Ready += int(l.Count - l.Used)
+				d.Ready += l.left()
 			} else {
-				d.Pending += int(l.Count - l.Used)
+				d.Pending += l.left()
 			}
 			out[l.Kind] = d
 		}
+		// The change is no fee coin until it is the wallet's.
 		if s.BumpHex == "" {
 			d := out[lotFees]
-			d.Pending += len(s.Wallet)
+			d.Pending += s.Fees
 			out[lotFees] = d
 		}
 	}
@@ -222,6 +247,11 @@ func (h *home) peek(ctx context.Context, kind string, n int) ([]ref, error) {
 			if l.Kind != kind {
 				continue
 			}
+			for _, v := range l.Free {
+				if len(out) < n {
+					out = append(out, ref{split: s, lot: l, vout: v})
+				}
+			}
 			for i := l.Used; i < l.Count && len(out) < n; i++ {
 				out = append(out, ref{split: s, lot: l, vout: l.First + i})
 			}
@@ -233,12 +263,123 @@ func (h *home) peek(ctx context.Context, kind string, n int) ([]ref, error) {
 	return out, nil
 }
 
-// use marks outputs spent. peek hands a lot's outputs out in order, so the
-// count is enough.
-func use(refs []ref) {
-	for _, r := range refs {
-		r.lot.Used++
+// use marks an output taken: one that was given back, or the lot's next.
+// peek hands a lot's outputs out in that order.
+func use(r ref) {
+	for i, v := range r.lot.Free {
+		if v == r.vout {
+			r.lot.Free = append(r.lot.Free[:i], r.lot.Free[i+1:]...)
+			return
+		}
 	}
+	r.lot.Used++
+}
+
+// free gives an output back to its lot.
+func free(l *Lot, vout uint32) {
+	for _, v := range l.Free {
+		if v == vout {
+			return
+		}
+	}
+	if l.Used > 0 && vout == l.First+l.Used-1 {
+		l.Used--
+		return
+	}
+	l.Free = append(l.Free, vout)
+}
+
+// lotOf is the lot that holds an output of the pool.
+func (h *home) lotOf(txid string, vout uint32) *Lot {
+	for _, s := range h.st.Splits {
+		if s.Txid != txid {
+			continue
+		}
+		for _, l := range s.Lots {
+			if vout >= l.First && vout < l.First+l.Count {
+				return l
+			}
+		}
+	}
+	return nil
+}
+
+// testKill, in a test, stops a command where a kill would: after a coin
+// left the wallet and before anything it pays for is recorded.
+var testKill func(h *home, why string)
+
+// walletAdd adds outputs to the wallet's coin; a test makes it fail.
+var walletAdd = func(p *bwallet.Pool, outs ...bwallet.Output) (int, error) { return p.Add(outs...) }
+
+// reserve takes the wallet coin want with take, which must choose it. The
+// intent is saved in state.json before the coin leaves wallet.json, so the
+// two files never both lack it: until the transaction it pays for is
+// recorded, a stopped command leaves the intent, and the next open returns
+// the coin (reconcile).
+func (h *home) reserve(why string, want bwallet.Output, take func() (bwallet.Output, error)) (bwallet.Output, error) {
+	h.st.Taken = append(h.st.Taken, &Intent{Coin: want, For: why})
+	if err := h.save(); err != nil {
+		h.unintend(want)
+		return bwallet.Output{}, err
+	}
+	got, err := take()
+	if err == nil && got.Outpoint() != want.Outpoint() {
+		_ = h.coin.ReturnAll([]bwallet.Output{got})
+		err = fmt.Errorf("the wallet gave coin %s, not %s", got.Outpoint(), want.Outpoint())
+	}
+	if err != nil {
+		h.unintend(want)
+		if serr := h.save(); serr != nil {
+			return bwallet.Output{}, errors.Join(err, serr)
+		}
+		return bwallet.Output{}, err
+	}
+	if testKill != nil {
+		testKill(h, why)
+	}
+	return got, nil
+}
+
+// unintend forgets the intent for a coin; the caller's save records it.
+func (h *home) unintend(coin bwallet.Output) {
+	for i, in := range h.st.Taken {
+		if in.Coin.Outpoint() == coin.Outpoint() {
+			h.st.Taken = append(h.st.Taken[:i], h.st.Taken[i+1:]...)
+			return
+		}
+	}
+}
+
+// reconcile returns to the wallet each coin an earlier command took and
+// recorded no signed transaction for. A coin the wallet still holds, or
+// that a recorded transaction spends, is left as it is.
+func (h *home) reconcile() error {
+	if len(h.st.Taken) == 0 {
+		return nil
+	}
+	recorded := map[string]bool{}
+	for _, s := range h.st.Splits {
+		if s.Coin != nil {
+			recorded[s.Coin.Outpoint()] = true
+		}
+	}
+	for _, c := range h.st.Chains {
+		if c.Tip != nil && c.Tip.Coin != nil {
+			recorded[c.Tip.Coin.Outpoint()] = true
+		}
+	}
+	var back []bwallet.Output
+	for _, in := range h.st.Taken {
+		if !recorded[in.Coin.Outpoint()] {
+			back = append(back, in.Coin)
+			h.c.notef("coin %s, taken for a %s that was never recorded, is returned to the wallet", in.Coin.Outpoint(), in.For)
+		}
+	}
+	if err := h.coin.ReturnAll(back); err != nil {
+		return fmt.Errorf("returning coin to the wallet: %w", err)
+	}
+	h.st.Taken = nil
+	return h.save()
 }
 
 // payer rebuilds a wallet coin's parent, with its proof.
@@ -331,24 +472,28 @@ func (h *home) proof(ctx context.Context, txid string) (*transaction.MerklePath,
 }
 
 // toWallet adds outputs of a mined transaction of this home to the wallet.
-func (h *home) toWallet(t *Tx, tx *transaction.Transaction, vouts []uint32) error {
+// bump and height are its proof, which the caller records only once the
+// outputs are in the wallet. An output the wallet holds is not added twice.
+func (h *home) toWallet(t *Tx, bump string, height uint32, tx *transaction.Transaction, vouts []uint32) error {
 	var outs []bwallet.Output
 	for _, v := range vouts {
 		o := tx.Outputs[v]
 		outs = append(outs, bwallet.Output{TxID: t.Txid, Vout: v, Satoshis: o.Satoshis, LockingScript: o.LockingScript.String(),
-			Height: t.Height, Raw: t.RawHex, Bump: t.BumpHex})
+			Height: height, Raw: t.RawHex, Bump: bump})
 	}
 	if len(outs) == 0 {
 		return nil
 	}
-	_, err := h.coin.Add(outs...)
+	_, err := walletAdd(h.coin, outs...)
 	return err
 }
 
 // collect asks for the proof of each split that has none. A split with a
-// proof is ready: its fee coins and change enter the wallet. With resend, a
-// split with no block is handed to the settlement leg again, and one that
-// will never mine is dropped and its coin returned.
+// proof is ready once its fee coins and change are in the wallet: one whose
+// outputs could not be added stays pending and is asked about again. With
+// resend, a split with no block is handed to the settlement leg again, and
+// one that will never mine is dropped and its coin returned, unless the
+// network shows the coin spent.
 func (h *home) collect(ctx context.Context, resend bool) error {
 	var kept []*Split
 	var errs []error
@@ -372,14 +517,12 @@ func (h *home) collect(ctx context.Context, resend bool) error {
 				err = h.settle(ctx, tx)
 			}
 			if err != nil && refused(err) {
-				if s.Coin != nil {
-					if rerr := h.coin.Return(*s.Coin); rerr != nil {
-						errs = append(errs, rerr)
-						continue
-					}
+				if rerr := h.giveBack(ctx, s.Coin, s.Txid, err); rerr != nil {
+					errs = append(errs, rerr)
+					continue
 				}
 				kept, changed = kept[:len(kept)-1], true
-				errs = append(errs, fmt.Errorf("split %s was refused and is dropped, its coin returned: %w", s.Txid, err))
+				errs = append(errs, fmt.Errorf("split %s was refused and is dropped: %w", s.Txid, err))
 			} else if err != nil {
 				errs = append(errs, fmt.Errorf("split %s: %w", s.Txid, err))
 			}
@@ -390,10 +533,12 @@ func (h *home) collect(ctx context.Context, resend bool) error {
 			errs = append(errs, err)
 			continue
 		}
-		s.BumpHex, s.Height, s.Coin, changed = funding.BumpHex(mp), height, nil, true
-		if err := h.toWallet(&s.Tx, tx, s.Wallet); err != nil {
-			errs = append(errs, err)
+		bump := funding.BumpHex(mp)
+		if err := h.toWallet(&s.Tx, bump, height, tx, s.Wallet); err != nil {
+			errs = append(errs, fmt.Errorf("split %s mined, and its outputs did not enter the wallet (asked again on the next run): %w", s.Txid, err))
+			continue
 		}
+		s.BumpHex, s.Height, s.Coin, changed = bump, height, nil, true
 		h.c.notef("split %s mined at height %d: its outputs are ready", s.Txid, height)
 	}
 	h.st.Splits = kept
@@ -461,12 +606,17 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 		return nil, failf(exitPool, "the wallet has no mined coin of %d satoshis to build the pool from: pay %s, then bdns fund -txid or -beef\n  %s",
 			total+room, addr, strings.Join(h.depthLines(ctx), "\n  "))
 	}
-	coin, err := h.coin.TakeAtLeast(tip, best.Satoshis, nil)
+	// The largest coin: the oldest of at least its value.
+	coin, err := h.reserve("split", *best, func() (bwallet.Output, error) { return h.coin.TakeAtLeast(tip, best.Satoshis, nil) })
 	if err != nil {
 		return nil, err
 	}
 	back := func(err error) (*Split, error) {
 		_ = h.coin.Return(coin)
+		h.unintend(coin)
+		if serr := h.save(); serr != nil {
+			err = errors.Join(err, serr)
+		}
 		return nil, err
 	}
 	in, err := h.feeInput(ctx, coin)
@@ -497,6 +647,7 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 		for i := 0; i < n; i++ {
 			if k == lotFees {
 				s.Wallet = append(s.Wallet, uint32(len(tx.Outputs))) //nolint:gosec // at most 1,000 outputs
+				s.Fees++
 			}
 			tx.AddOutput(&transaction.TransactionOutput{Satoshis: sats, LockingScript: lock})
 		}
@@ -535,7 +686,9 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 	if err := tx.Sign(); err != nil {
 		return back(err)
 	}
+	// The split is recorded with its coin in the save that drops the intent.
 	s.Txid, s.RawHex = tx.TxID().String(), hex.EncodeToString(tx.Bytes())
+	h.unintend(coin)
 	h.st.Splits = append(h.st.Splits, s)
 	if err := h.save(); err != nil {
 		h.st.Splits = h.st.Splits[:len(h.st.Splits)-1]
@@ -543,11 +696,14 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 	}
 	if err := h.settle(ctx, tx); err != nil {
 		if refused(err) {
+			if rerr := h.giveBack(ctx, &coin, s.Txid, err); rerr != nil {
+				return s, errors.Join(fmt.Errorf("the split was refused: %w", err), rerr)
+			}
 			h.st.Splits = h.st.Splits[:len(h.st.Splits)-1]
 			if serr := h.save(); serr != nil {
 				return nil, serr
 			}
-			return back(fmt.Errorf("the split was refused: %w", err))
+			return nil, fmt.Errorf("the split was refused: %w", err)
 		}
 		return s, fmt.Errorf("split %s is recorded and was not sent (bdns fund sends it again): %w", s.Txid, err)
 	}

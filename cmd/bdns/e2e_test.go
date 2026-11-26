@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http/httptest"
@@ -568,5 +569,249 @@ func TestRefusedToken(t *testing.T) {
 	r.ok("set", "www", "300", "A", "192.0.2.3")
 	if out := r.ok("show"); !strings.Contains(out, "seq      2") || !strings.Contains(out, "www 300 A 192.0.2.3\n") {
 		t.Fatalf("the next state:\n%s", out)
+	}
+}
+
+func (r *rig) state() *State {
+	r.t.Helper()
+	raw, err := os.ReadFile(statePath(r.home))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var st State
+	if err := json.Unmarshal(raw, &st); err != nil {
+		r.t.Fatal(err)
+	}
+	return &st
+}
+
+// A split is ready only once its fee coins and change are in the wallet:
+// when they cannot be added it stays pending, and the next run adds them.
+// While it waits for its block its change is not counted as a fee coin.
+func TestSplitCollectedOnce(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	add := walletAdd
+	t.Cleanup(func() { walletAdd = add })
+	failing := false
+	walletAdd = func(p *bwallet.Pool, outs ...bwallet.Output) (int, error) {
+		if failing {
+			return 0, errors.New("disk full")
+		}
+		return add(p, outs...)
+	}
+	m := regexp.MustCompile(`fund address (\S+)`).FindStringSubmatch(r.ok("fund", "-no-split"))
+	if _, err := r.chain.Generate(1, m[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.chain.Generate(testchain.Maturity, "mfWxJ45yp2SFn7UciZyNpvDKrzbhyfKrY8"); err != nil {
+		t.Fatal(err)
+	}
+	r.chain.SetHold(true)
+	r.ok("fund", "-from", "700")
+	st := r.state()
+	if len(st.Splits) != 1 || st.Splits[0].Fees != 8 || len(st.Splits[0].Wallet) != 9 {
+		t.Fatalf("the split: %+v", st.Splits)
+	}
+	if p := r.pool(); p.Fees.Pending != 8 || p.Fees.Ready != 0 || p.RecordSets.Pending != 1 {
+		t.Fatalf("pool before the block: %+v", p)
+	}
+	// Nothing more is built while the split waits.
+	sent := r.chain.Sent
+	if out := r.ok("fund"); strings.Contains(out, "split ") || r.chain.Sent != sent {
+		t.Fatalf("a second split was built: %s", out)
+	}
+	r.chain.Mine()
+	r.chain.SetHold(false)
+	failing = true
+	out := r.exits(0, "pool")
+	if !strings.Contains(out, "did not enter the wallet") || !strings.Contains(out, "record set chain outputs   0 ready, 1 waiting") {
+		t.Fatalf("a split whose outputs could not be added: %s", out)
+	}
+	if st := r.state(); st.Splits[0].BumpHex != "" {
+		t.Fatal("the split was marked mined without its outputs in the wallet")
+	}
+	failing = false
+	if p := r.pool(); p.Fees.Ready != 9 || p.Fees.Pending != 0 || p.RecordSets.Ready != 1 {
+		t.Fatalf("pool after the retry: %+v", p)
+	}
+}
+
+type killed struct{}
+
+// A command killed after a coin left the wallet and before the token it
+// pays for is recorded leaves a record of the coin, and the next command
+// returns it.
+func TestKilledBetweenTakeAndSave(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("confirm")
+	before := r.pool()
+	walletCoins := func() int {
+		p, err := bwallet.OpenPool(walletDir(r.home), Profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Count()
+	}
+	coins := walletCoins()
+	testKill = func(h *home, why string) {
+		if why != "token" {
+			return
+		}
+		h.close()
+		panic(killed{})
+	}
+	t.Cleanup(func() { testKill = nil })
+	func() {
+		defer func() {
+			if _, ok := recover().(killed); !ok {
+				t.Fatal("the command was not killed")
+			}
+		}()
+		r.run("set", "www", "300", "A", "192.0.2.1")
+	}()
+	testKill = nil
+	st := r.state()
+	if len(st.Taken) != 1 || st.Taken[0].For != "token" || walletCoins() != coins-1 {
+		t.Fatalf("after the kill: taken %+v, wallet %d (was %d)", st.Taken, walletCoins(), coins)
+	}
+	if st.Chains[r.onlyChain(st, "record-set")].Tip.Seq != 0 {
+		t.Fatal("a token was recorded")
+	}
+	// The next open returns the coin, and nothing of the pool is lost.
+	_, errw, code := r.run("pool")
+	if code != 0 || !strings.Contains(errw, "is returned to the wallet") {
+		t.Fatalf("reopen: %d %s", code, errw)
+	}
+	if after := r.pool(); after != before || walletCoins() != coins || len(r.state().Taken) != 0 {
+		t.Fatalf("after the reopen: %+v, was %+v; wallet %d, was %d", after, before, walletCoins(), coins)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+}
+
+func (r *rig) onlyChain(st *State, kind string) string {
+	r.t.Helper()
+	for id, c := range st.Chains {
+		if c.Kind == kind {
+			return id
+		}
+	}
+	r.t.Fatalf("no %s", kind)
+	return ""
+}
+
+// A dropped token gives back everything it took: a first token its chain
+// output and leaves output, a later one its fee coin and leaves output.
+// An output the network shows spent by another transaction is not given
+// back: it is recorded and reported.
+func TestDroppedTokenGivesBack(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	before := r.pool()
+	r.chain.Refuse = func(*transaction.Transaction) string { return "bad-txns" }
+	if out := r.exits(exitFailed, "create", "-domain", "example.com"); strings.Count(out, "was refused and is dropped") != 2 {
+		t.Fatalf("a refused create: %s", out)
+	}
+	r.chain.Refuse = nil
+	if after := r.pool(); after != before {
+		t.Fatalf("pool after a refused create: %+v, was %+v", after, before)
+	}
+	if st := r.state(); len(st.Chains) != 0 || len(st.Spent) != 0 {
+		t.Fatalf("state after a refused create: %+v", st)
+	}
+	r.ok("create", "-domain", "example.com")
+	r.ok("confirm")
+
+	before = r.pool()
+	r.chain.Refuse = func(*transaction.Transaction) string { return "bad-txns" }
+	r.exits(exitFailed, "set", "www", "300", "A", "192.0.2.1")
+	if after := r.pool(); after != before {
+		t.Fatalf("pool after a refused set: %+v, was %+v", after, before)
+	}
+
+	// The same, with the fee coin spent by another transaction meanwhile.
+	other := strings.Repeat("ee", 32)
+	r.chain.Refuse = func(tx *transaction.Transaction) string {
+		in := tx.Inputs[len(tx.Inputs)-1]
+		r.chain.SpendElsewhere(in.SourceTXID.String(), in.SourceTxOutIndex, other)
+		return "bad-txns-inputs-spent"
+	}
+	out := r.exits(exitFailed, "set", "www", "300", "A", "192.0.2.1")
+	r.chain.Refuse = nil
+	if !strings.Contains(out, "is spent by "+other) || !strings.Contains(out, "not handed out again") {
+		t.Fatalf("a token whose coin is spent elsewhere: %s", out)
+	}
+	after := r.pool()
+	if after.Fees.Ready != before.Fees.Ready-1 || after.LeavesRecordSet != before.LeavesRecordSet {
+		t.Fatalf("pool after a double spend: %+v, was %+v", after, before)
+	}
+	if st := r.state(); len(st.Spent) != 1 || st.Spent[0].By != other {
+		t.Fatalf("spent elsewhere: %+v", st.Spent)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+}
+
+// A host whose answer leaves out the transaction of a chain's anchor
+// cannot show that the first token spends a chain output of the genesis
+// key: the read fails.
+func TestAnchorParentRequired(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("show")
+	r.eng.mu.Lock()
+	r.eng.strip = func(beef []byte) []byte {
+		tx, err := transaction.NewTransactionFromBEEF(beef)
+		if err != nil {
+			t.Error(err)
+			return beef
+		}
+		mp, _, ok := r.chain.Proof(tx.TxID().String())
+		if !ok {
+			return beef
+		}
+		// The token alone, with its own proof.
+		tx.MerklePath = mp
+		for _, in := range tx.Inputs {
+			in.SourceTransaction = nil
+		}
+		alone, err := tx.BEEF()
+		if err != nil {
+			t.Error(err)
+			return beef
+		}
+		return alone
+	}
+	r.eng.mu.Unlock()
+	if out := r.exits(exitVerify, "show"); !strings.Contains(out, "does not carry the transaction of its anchor") {
+		t.Fatalf("a stripped anchor: %s", out)
+	}
+}
+
+func TestEdges(t *testing.T) {
+	r := newRig(t)
+	// A new home names its hosts.
+	if _, errw, code := r.runIn(r.home, "init", "-network", "regtest", "-chain", "asset:"+r.url, "-settle", "arcade:"+r.url+"/arcade", "-headers", r.url); code != exitUsage || !strings.Contains(errw, "-hosts") {
+		t.Fatalf("init with no hosts: %d %s", code, errw)
+	}
+	if _, err := os.Stat(r.home); err == nil {
+		t.Fatal("a refused init made the home")
+	}
+	r.init(r.home)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	// A from past the chain's end prints nothing.
+	for _, from := range []string{"1", "18446744073709551615"} {
+		if out := r.ok("log", "-from", from); out != "" {
+			t.Fatalf("log -from %s: %s", from, out)
+		}
+		if out := r.ok("follow", "-once", "-from", from); out != "" {
+			t.Fatalf("follow -from %s: %s", from, out)
+		}
 	}
 }

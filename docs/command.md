@@ -119,6 +119,19 @@ publishing command, takes the token's proof, and is a fee coin again
 while it can pay a fee. So one fee coin pays for several states, one
 state a block.
 
+A wallet coin is recorded in `state.json` as taken before it leaves
+`wallet.json`, and every file is synced with its directory before
+anything is sent. A command stopped part way loses nothing: the next one
+returns a coin that no recorded transaction spends.
+
+A token or a split that the network refuses is dropped, and what it took
+goes back: its coin to the wallet, its chain output and leaves outputs to
+the pool. Two things do not go back. An output the network shows spent by
+another transaction is recorded as spent (`spent` in `state.json`) and
+reported. The leaves outputs of a state whose pieces a host was already
+sent stay spent, since a host reads another carrier on the same output as
+a conflict.
+
 A state is published before it mines (spec section 12.3), and the state
 after it is built only on a mined one. So one chain takes one new state a
 block. A command that finds the latest state unmined says so and exits
@@ -324,7 +337,10 @@ Nothing a host says is believed. Each read:
 
 1. takes the chain's tokens from seq 0 (`log`) and holds each to its
    identifier, its place, continuity with the state before it, the
-   outpoint it spends, its lock and its field signature;
+   outpoint it spends, its lock and its field signature. The first
+   token's anchor must be a chain output of the genesis key, read from
+   the transaction that holds it: a host whose BEEF for that token leaves
+   the transaction out fails the read (exit 6);
 2. reads a token as mined when its own BEEF proves it, when the next
    state's BEEF proves it, or when this home's chain view has its proof,
    every proof checked against this home's header source;
