@@ -35,6 +35,9 @@ type rig struct {
 	engURL string
 	home   string
 	now    time.Time
+	// handSerial, when set, is the serial of an origin state built by hand
+	// (render_test.go).
+	handSerial uint32
 }
 
 func newRig(t *testing.T) *rig {

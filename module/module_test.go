@@ -1051,13 +1051,19 @@ func TestUnknownCritical(t *testing.T) {
 	if !bytes.Equal(n.object(nil), o1) {
 		t.Fatal("the leaves object is not kept")
 	}
-	// The chain goes on, and a state without the extension renders again.
+	// The chain goes on, whole on every host, and stays stopped: a later
+	// state without the extension is admitted and is not renderable, and
+	// no proof is given against it.
 	st2, o2 := r.State(2, r.Owner, zonetest.Leaves(3), lapse, ext(false))
 	tx2 := n.publish(st2, o2, tx1, 0, r.Owner, true)
-	if s := n.wantState(2, tx2, true); !s.Renderable || s.Critical != nil {
+	if s := n.wantState(2, tx2, true); s.Renderable || s.Critical == nil || *s.Critical != 9 {
 		t.Fatalf("%+v", s)
 	}
-	n.proof(Query{Name: &[]string{"www"}, Type: zonerec.TypeA}, st2)
+	p = n.ask(Query{Kind: KindProof, Name: &[]string{"www"}, Type: zonerec.TypeA}).Result.(ProofAnswer)
+	if p.Renderable || p.Proof != "" || p.Root != "" || p.Count != nil || p.Seq != 2 {
+		t.Fatalf("%+v", p)
+	}
+	n.wantLog(0, 0, tx0, tx1, tx2)
 	// The same leaves without the extension are refused by check C3. Their
 	// object is the one seq 1 came with, so no piece is sent again.
 	st3, _ := r.State(3, r.Owner, leaves, lapse)

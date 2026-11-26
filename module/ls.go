@@ -770,8 +770,9 @@ type StateAnswer struct {
 	Mined  bool   `json:"mined"`
 	Height uint32 `json:"height,omitempty"`
 	Lapse  uint64 `json:"lapse"`
-	// Renderable is false when the state has a critical extension this host
-	// does not know; Critical is its kind.
+	// Renderable is false when the state, or a state before it in the
+	// chain, has a critical extension this host does not know; Critical is
+	// the kind of the first such.
 	Renderable bool    `json:"renderable"`
 	Critical   *uint64 `json:"critical,omitempty"`
 	// Held is the highest seq the host keeps: above Seq while an unmined
@@ -871,9 +872,26 @@ func members(raw []byte) error {
 	return nil
 }
 
+// stopped is the kind of the first unknown critical extension among the
+// chain's states up to r, or nil: such an extension stops the chain, not
+// the state, so no state at or after it is renderable (spec section 12.4).
+// The caller holds s.mu.
+func (c *chain) stopped(r *stateRow) *uint64 {
+	for _, x := range c.states {
+		if x.critical != nil {
+			return x.critical
+		}
+		if x == r {
+			break
+		}
+	}
+	return nil
+}
+
 func (s *Service) stateAnswer(c *chain, r *stateRow) StateAnswer {
+	critical := c.stopped(r)
 	return StateAnswer{Zone: hex.EncodeToString(c.zone[:]), Chain: string(r.st.Chain), Seq: r.st.Seq(), Token: r.op.String(),
-		Mined: r.mined, Height: r.height, Lapse: r.st.Lapse(), Renderable: r.critical == nil, Critical: r.critical,
+		Mined: r.mined, Height: r.height, Lapse: r.st.Lapse(), Renderable: critical == nil, Critical: critical,
 		Held: uint64(len(c.states) - 1)}
 }
 
@@ -953,7 +971,7 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 	// for everyone who asks meanwhile; a failure stands, too, until the
 	// chain's states change.
 	ans := ProofAnswer{StateAnswer: s.stateAnswer(c, latest)}
-	if latest.critical != nil {
+	if !ans.Renderable {
 		s.mu.Unlock()
 		return &lookup.LookupAnswer{Type: lookup.AnswerTypeFreeform, Result: ans}, nil
 	}

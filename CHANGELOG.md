@@ -24,3 +24,21 @@ until 1.0, a minor release may change the configuration.
   `confirm`, and the reads `show`, `log`, `follow` (`docs/follow.md`) and
   `prove`, each verified locally. Zone file presentation form is read with
   `github.com/miekg/dns`, in the command only.
+- `bdns render`, the renderer (`docs/render.md`): a daemon that follows the
+  zones its configuration names on an overlay host, verifies both chains of
+  each from `seq` 0 as `bdns show` does, applies the checks to what the origin
+  answers, and writes RFC 1035 master files with a catalog zone (RFC 9432) for
+  Knot DNS and hosts files for dnsmasq. A state that does not pass is not
+  rendered and the zone stays as it was; a refusal list withdraws a zone. It
+  asks its engine for each zone's topics, serves Prometheus metrics and a
+  health path, and `-once` renders every zone once.
+
+### Changed
+
+- The reads' verification moved from `cmd/bdns` to `internal/chainread`, which
+  the renderer shares. The commands behave as before.
+- `module`: an unknown critical extension stops the chain, not the state:
+  `ls_bdns` answers every state at or after it as not renderable, with no
+  proof (`docs/spec.md` section 12.4). Admission is unchanged.
+- `docs/spec.md` section 6: the rendered SOA serial is the origin state's
+  `serial` plus the record set state's `seq`.

@@ -421,19 +421,44 @@ func shape(d zonerec.Data, names ...bool) bool {
 
 // Record is one record's data in presentation form, as Leaf reads it.
 func Record(typ uint16, d zonerec.Data) string {
+	if s, ok := layout(typ, d); ok {
+		return s
+	}
+	return generic(d)
+}
+
+// Master is one record's data as an RFC 1035 master file holds it under
+// origin, the origin's labels leftmost first: Record's form when the type
+// has a layout here (a relative name stays relative, for a file that sets
+// $ORIGIN), else RFC 3597's form over the data's wire bytes with each name
+// written out in full. False when a name would pass 255 bytes under origin.
+func Master(typ uint16, d zonerec.Data, origin []string) (string, bool) {
+	wire := d.Wire(origin)
+	if wire == nil {
+		return "", false
+	}
+	if s, ok := layout(typ, d); ok {
+		return s, true
+	}
+	return fmt.Sprintf(`\# %d %s`, len(wire), hex.EncodeToString(wire)), true
+}
+
+// layout is the data in the presentation form of its type, when its parts
+// are the type's.
+func layout(typ uint16, d zonerec.Data) (string, bool) {
 	switch typ {
 	case dns.TypeNS, dns.TypeCNAME, dns.TypePTR, dns.TypeDNAME:
 		if shape(d, true) {
-			return nameText(d[0])
+			return nameText(d[0]), true
 		}
 	case dns.TypeMX:
 		if shape(d, false, true) && len(d[0].Bytes) == 2 {
-			return fmt.Sprintf("%d %s", binary.BigEndian.Uint16(d[0].Bytes), nameText(d[1]))
+			return fmt.Sprintf("%d %s", binary.BigEndian.Uint16(d[0].Bytes), nameText(d[1])), true
 		}
 	case dns.TypeSRV:
 		if shape(d, false, true) && len(d[0].Bytes) == 6 {
 			b := d[0].Bytes
-			return fmt.Sprintf("%d %d %d %s", binary.BigEndian.Uint16(b), binary.BigEndian.Uint16(b[2:]), binary.BigEndian.Uint16(b[4:]), nameText(d[1]))
+			return fmt.Sprintf("%d %d %d %s", binary.BigEndian.Uint16(b), binary.BigEndian.Uint16(b[2:]), binary.BigEndian.Uint16(b[4:]), nameText(d[1])), true
 		}
 	case dns.TypeSVCB, dns.TypeHTTPS:
 		if (shape(d, false, true) || shape(d, false, true, false)) && len(d[0].Bytes) == 2 {
@@ -446,18 +471,16 @@ func Record(typ uint16, d zonerec.Data) string {
 				f := strings.SplitN(s, " ", 3)
 				if len(f) >= 2 {
 					f[1] = nameText(d[1])
-					return strings.Join(f, " ")
+					return strings.Join(f, " "), true
 				}
 			}
 		}
 	default:
 		if shape(d, false) {
-			if s, ok := unpack(typ, d[0].Bytes); ok {
-				return s
-			}
+			return unpack(typ, d[0].Bytes)
 		}
 	}
-	return generic(d)
+	return "", false
 }
 
 // Records are a leaf's records in presentation form, in the leaf's order.

@@ -22,6 +22,7 @@ import (
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/publish"
 
+	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/zonerec"
 )
 
@@ -206,21 +207,7 @@ func (d *draft) what() string {
 }
 
 // checkNumber is the check of spec section 8 a label is refused by.
-func checkNumber(label string) string {
-	switch label {
-	case "scope":
-		return "C2"
-	case "renderer-type":
-		return "C3"
-	case "cname":
-		return "C4"
-	case "cut":
-		return "C5"
-	case "no-name":
-		return "C6"
-	}
-	return "C1"
-}
+func checkNumber(label string) string { return chainread.CheckNumber(label) }
 
 func checkRefusal(err error, under string) error {
 	label := zonerec.Reason(err)
@@ -365,11 +352,12 @@ func (h *home) send(ctx context.Context, host, id string, t *Token, beef []byte)
 	if !held {
 		return text + " admitted", nil
 	}
-	seen, err := readLog(ctx, host, zone, t.Seq, 1)
+	seen, err := chainread.ReadLog(ctx, host, zone, t.Seq, 1)
 	if err != nil {
+		err = readErr(err)
 		return "", fmt.Errorf("token %s: it admitted nothing, and asking for the state: %w", t.Txid, err)
 	}
-	if len(seen) != 1 || seen[0].tx.TxID().String() != t.Txid {
+	if len(seen) != 1 || seen[0].Tx.TxID().String() != t.Txid {
 		return "", fmt.Errorf("token %s: it admitted nothing and does not answer the token (does it carry the topic %s?)", t.Txid, topic)
 	}
 	return text + " held already", nil

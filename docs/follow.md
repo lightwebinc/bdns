@@ -1,8 +1,9 @@
 # bdns follow: the stream of changes
 
 `bdns follow` prints one JSON object a line for each state of one chain,
-as an overlay host answers them and as this machine verifies them. A
-renderer, or anything else that keeps a copy of a zone, reads it.
+as an overlay host answers them and as this machine verifies them.
+Anything that keeps a copy of a zone reads it. `bdns render`
+([render.md](render.md)) does not: it reads the lookup service itself.
 
 ```text
 bdns follow [-zone ID | -origin ID] [-host URL] [-from SEQ] [-interval D] [-once]

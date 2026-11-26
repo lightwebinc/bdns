@@ -1,0 +1,27 @@
+; bdns-render 1 example.com 1111111111111111111111111111111111111111111111111111111111111111
+; Written by bdns render from the zone's chains. Edits are overwritten.
+$ORIGIN example.com.
+@ 3600 IN SOA ns1.example.com. hostmaster.example.com. 7 3600 600 604800 300
+@ 3600 IN NS ns1
+@ 3600 IN NS ns2.example.net.
+@ 3600 IN MX 10 mail
+@ 3600 IN MX 20 backup.example.net.
+@ 300 IN TXT "v=spf1 -all"
+@ 300 IN TXT "semi;colon" "quote\"d" "back\\slash" "bytes\200\001"
+@ 300 IN HTTPS 1 . alpn="h2,h3"
+@ 300 IN CAA 0 issue "ca.example.net"
+* 60 IN A 192.0.2.99
+_sip._tcp 300 IN SRV 10 5 5060 sip
+_sip._tcp 300 IN SRV 20 5 5060 sip.example.net.
+api 30 IN A 192.0.2.9
+ftp 300 IN CNAME www
+mail 300 IN A 192.0.2.25
+mail 300 IN AAAA 2001:db8::25
+ns1 300 IN A 192.0.2.53
+odd 30 IN TYPE65280 \# 22 000706746172676574076578616d706c6503636f6d00
+odd 30 IN TYPE65280 \# 22 000906746172676574076578616d706c65036e657400
+raw 60 IN TYPE65281 \# 3 010203
+shop 60 IN A 192.0.2.80
+*.wild 60 IN TXT "any"
+www 300 IN A 192.0.2.1
+www 300 IN A 192.0.2.2

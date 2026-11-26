@@ -58,10 +58,12 @@ const usage = `bdns <command> [flags]
   log       the chain's states and what each changed
   follow    stream changes as JSON lines
   prove     a proof that a name is there, or is not, verified
+  render    follow zones and write a DNS server's configuration (a daemon)
   version   print the version
 
-Every command takes -home DIR (default $BDNS_HOME, else ~/.bdns) and
--h for its own flags. docs/command.md has the whole of it.`
+Every command but render takes -home DIR (default $BDNS_HOME, else
+~/.bdns) and -h for its own flags. docs/command.md has the whole of it;
+docs/render.md has render.`
 
 // cli is one run of the command: where it reads and writes, its clock and
 // how often a wait asks again.
@@ -139,6 +141,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.cmdFollow(ctx, args[1:])
 	case "prove":
 		return c.cmdProve(ctx, args[1:])
+	case "render":
+		return c.cmdRender(ctx, args[1:])
 	}
 	return usagef("unknown command %q\n%s", args[0], usage)
 }

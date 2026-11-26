@@ -10,7 +10,9 @@ bdns <command> [flags] [arguments]
 ```
 
 Every command takes `-home DIR` (default `$BDNS_HOME`, else `~/.bdns`) and
-`-h` for its own flags. Flags come before arguments.
+`-h` for its own flags. Flags come before arguments. The one exception is
+`bdns render`, the renderer, which takes a configuration file and no home:
+[render.md](render.md).
 
 ## 1. The home
 

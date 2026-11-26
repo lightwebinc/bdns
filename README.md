@@ -14,10 +14,10 @@ server, and answers on port 53.
 | record codec | the records, their leaves, the root and its proofs, admission | `zonerec/`, [docs/spec.md](docs/spec.md) |
 | overlay module | admits a zone's records on a host and answers lookups (`tm_bdns_<z>`, `ls_bdns`) | `module/` |
 | `bdns` | a publisher's command: create a zone, change its records, read them back verified | `cmd/bdns/`, [docs/command.md](docs/command.md) |
+| `bdns render` | the renderer: follows zones on an overlay host, verifies each state, and writes Knot DNS zone files with a catalog zone, and dnsmasq hosts files | `internal/render/`, [docs/render.md](docs/render.md) |
 
-The renderer, which turns a zone's verified records into configuration for
-a DNS server (dnsmasq first), is not built yet. It reads the stream that
-`bdns follow` prints: [docs/follow.md](docs/follow.md).
+A follower of another kind reads the stream `bdns follow` prints:
+[docs/follow.md](docs/follow.md).
 
 ## Build
 

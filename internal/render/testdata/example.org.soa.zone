@@ -1,0 +1,5 @@
+; bdns-render 1 example.org 3333333333333333333333333333333333333333333333333333333333333333
+; Written by bdns render from the zone's chains. Edits are overwritten.
+$ORIGIN example.org.
+@ 60 IN SOA ns.example.net. dns.example.net. 4294967295 7200 900 1209600 60
+www 300 IN A 192.0.2.1

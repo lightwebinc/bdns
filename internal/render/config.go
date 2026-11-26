@@ -1,0 +1,298 @@
+// Package render is the bdns renderer: a daemon beside an overlay host
+// that follows the zones its operator names, verifies every state itself,
+// and writes configuration for an ordinary DNS server (docs/render.md).
+package render
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/lightwebinc/bcommon/headers"
+	"github.com/lightwebinc/bcommon/nodeapi"
+
+	"github.com/lightwebinc/bdns/module"
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+// Config is the renderer's configuration file.
+type Config struct {
+	// Hosts are the overlay hosts whose lookup service is asked, in order:
+	// the first that answers a chain is read.
+	Hosts []string `json:"hosts"`
+	// Headers is the header source proofs are checked against (bcommon
+	// headers: woc:main, chaintracks:URL, bhs:URL, arcade:URL, or the URL
+	// of an overlay bridge). Network is main, test or regtest when the
+	// source does not imply it.
+	Headers string `json:"headers"`
+	Network string `json:"network,omitempty"`
+	// Chain is a chain view (bcommon nodeapi: woc:main, woc:test,
+	// asset:URL) asked for the proof of a state the host answers without
+	// one, each proof checked against Headers. Optional: without it a
+	// state is known mined only by the proof a host's answer carries.
+	Chain string `json:"chain,omitempty"`
+	// Engine names the overlay engine on the same host. With a URL the
+	// renderer asks it to carry each zone's topics. Optional.
+	Engine EngineConfig `json:"engine,omitzero"`
+	// Zones are the zones rendered, each by its operator's word: a domain,
+	// the origin's identifier and the origin's genesis key.
+	Zones []ZoneConfig `json:"zones"`
+	// Backends are the DNS servers written for; every zone goes to each.
+	Backends []BackendConfig `json:"backends"`
+	// RefuseFile is the refusal list (see Refusals). Optional.
+	RefuseFile string `json:"refuse_file,omitempty"`
+	// Listen is an address the metrics (/metrics) and the health path
+	// (/health) are served on. Optional.
+	Listen string `json:"listen,omitempty"`
+	// PollMS is how often each zone's chains are read again (default 2000).
+	PollMS int `json:"poll_ms,omitempty"`
+}
+
+// EngineConfig names the overlay engine asked for topics.
+type EngineConfig struct {
+	// URL is the engine's base URL, such as http://127.0.0.1:8280.
+	URL string `json:"url,omitempty"`
+	// AskTTLSeconds is an ask's lifetime (default 600); it is asked again
+	// at half of it. An engine refuses one above its own bound.
+	AskTTLSeconds int `json:"ask_ttl_seconds,omitempty"`
+}
+
+// ZoneConfig is one zone.
+type ZoneConfig struct {
+	Domain string `json:"domain"`
+	// Origin is the origin's identifier, 64 lower-case hex digits.
+	Origin string `json:"origin"`
+	// Key is the origin's genesis key, 66 hex digits. It is pinned: an
+	// origin chain of another genesis key is never rendered.
+	Key string `json:"key"`
+	// SOA overrides the SOA record the renderer writes. Optional.
+	SOA SOAConfig `json:"soa,omitzero"`
+
+	id  [32]byte
+	key []byte
+}
+
+// SOAConfig is the SOA record's fields other than the serial, which is the
+// origin state's. A zero or empty field takes its default.
+type SOAConfig struct {
+	// MName defaults to the first apex NS record's target, or ns.<domain>
+	// when the zone has none; RName to hostmaster.<domain>. Both are full
+	// names, with or without the trailing dot.
+	MName string `json:"mname,omitempty"`
+	RName string `json:"rname,omitempty"`
+	// TTL is the SOA record's own (default 3600).
+	TTL     uint32 `json:"ttl,omitempty"`
+	Refresh uint32 `json:"refresh,omitempty"` // default 3600
+	Retry   uint32 `json:"retry,omitempty"`   // default 600
+	Expire  uint32 `json:"expire,omitempty"`  // default 604800
+	Minimum uint32 `json:"minimum,omitempty"` // default 300
+}
+
+// BackendConfig is one back end.
+type BackendConfig struct {
+	// Kind is "knot" (RFC 1035 master files, and a catalog zone) or
+	// "dnsmasq" (hosts files).
+	Kind string `json:"kind"`
+	// Dir is where a knot back end writes <domain>.zone.
+	Dir string `json:"dir,omitempty"`
+	// Catalog has a knot back end keep a catalog zone (RFC 9432) of the
+	// zones it wrote; CatalogZone is its name (default
+	// bdns.catalog.invalid).
+	Catalog     bool   `json:"catalog,omitempty"`
+	CatalogZone string `json:"catalog_zone,omitempty"`
+	// Reload is the command a knot back end runs after a file changed
+	// (default ["knotc", "zone-reload"]); an empty list runs nothing.
+	Reload *[]string `json:"reload,omitempty"`
+	// HostsDir is where a dnsmasq back end writes <domain>.hosts.
+	HostsDir string `json:"hostsdir,omitempty"`
+}
+
+// maxDomain bounds a configured domain, so that hostmaster.<domain> is a
+// name.
+const maxDomain = 240
+
+// DefaultCatalogZone is a catalog zone's name when none is set. The
+// invalid top-level domain is never delegated (RFC 6761).
+const DefaultCatalogZone = "bdns.catalog.invalid"
+
+// LoadConfig reads and checks a configuration file. A member the file
+// names that this version does not know is an error.
+func LoadConfig(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := c.check(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &c, nil
+}
+
+func httpURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// domainName is a configured domain in lower case with no trailing dot.
+func domainName(s string) (string, bool) {
+	d := strings.TrimSuffix(strings.ToLower(s), ".")
+	return d, zonerec.ValidDomain(d)
+}
+
+func (c *Config) check() error {
+	if len(c.Hosts) == 0 {
+		return errors.New("hosts names at least one overlay host")
+	}
+	for i, h := range c.Hosts {
+		if !httpURL(h) {
+			return fmt.Errorf("host %q is not an http or https URL", h)
+		}
+		c.Hosts[i] = strings.TrimRight(h, "/")
+	}
+	if _, _, _, err := headers.Parse(c.Headers); err != nil {
+		return fmt.Errorf("headers: %w", err)
+	}
+	if c.Chain != "" {
+		if _, err := nodeapi.ParseChain(c.Chain, nodeapi.ChainOptions{Headers: headers.New(c.Headers)}); err != nil {
+			return fmt.Errorf("chain: %w", err)
+		}
+	}
+	switch c.Network {
+	case "", headers.Mainnet, headers.Testnet, headers.Regtest:
+	default:
+		return errors.New("network is main, test or regtest")
+	}
+	if c.Engine.URL != "" {
+		if !httpURL(c.Engine.URL) {
+			return fmt.Errorf("engine.url %q is not an http or https URL", c.Engine.URL)
+		}
+		if c.Engine.AskTTLSeconds == 0 {
+			c.Engine.AskTTLSeconds = 600
+		}
+		if c.Engine.AskTTLSeconds < 10 || c.Engine.AskTTLSeconds > 7*24*3600 {
+			return errors.New("engine: ask_ttl_seconds is from 10 to 604800 (a week)")
+		}
+	} else if c.Engine.AskTTLSeconds != 0 {
+		return errors.New("engine: url is required with ask_ttl_seconds")
+	}
+	if c.Listen != "" {
+		if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+			return fmt.Errorf("listen: %q is not an address and a port", c.Listen)
+		}
+	}
+	if c.PollMS == 0 {
+		c.PollMS = 2000
+	}
+	if c.PollMS < 100 {
+		return errors.New("poll_ms is at least 100")
+	}
+	if len(c.Zones) == 0 {
+		return errors.New("zones names at least one zone")
+	}
+	if len(c.Zones) > module.MaxZones/2 {
+		return fmt.Errorf("zones: at most %d, each with its record set, are what one host carries", module.MaxZones/2)
+	}
+	domains, origins := map[string]bool{}, map[string]bool{}
+	for i := range c.Zones {
+		z := &c.Zones[i]
+		d, ok := domainName(z.Domain)
+		if !ok {
+			return fmt.Errorf("zone %d: %q is not a domain", i, z.Domain)
+		}
+		// Room for the names the renderer writes under it (hostmaster.).
+		if len(d) > maxDomain {
+			return fmt.Errorf("zone %s: a domain is at most %d bytes here", d, maxDomain)
+		}
+		z.Domain = d
+		if z.id, ok = module.ParseZone(z.Origin); !ok {
+			return fmt.Errorf("zone %s: origin is the origin's identifier, 64 lower-case hex digits", d)
+		}
+		key, err := hex.DecodeString(z.Key)
+		if err != nil || zonerec.CheckKey(key) != nil {
+			return fmt.Errorf("zone %s: key is the origin's genesis key, 66 hex digits", d)
+		}
+		z.key, z.Key = key, hex.EncodeToString(key)
+		if domains[d] {
+			return fmt.Errorf("zone %s is named twice", d)
+		}
+		if origins[z.Origin] {
+			return fmt.Errorf("origin %s is named by two zones", z.Origin)
+		}
+		domains[d], origins[z.Origin] = true, true
+		for what, n := range map[string]*string{"mname": &z.SOA.MName, "rname": &z.SOA.RName} {
+			if *n == "" {
+				continue
+			}
+			full, ok := domainName(*n)
+			if !ok {
+				return fmt.Errorf("zone %s: soa.%s %q is not a full domain name", d, what, *n)
+			}
+			*n = full
+		}
+		if z.SOA.TTL > zonerec.MaxTTL || z.SOA.Refresh > zonerec.MaxTTL || z.SOA.Retry > zonerec.MaxTTL || z.SOA.Expire > zonerec.MaxTTL || z.SOA.Minimum > zonerec.MaxTTL {
+			return fmt.Errorf("zone %s: an soa time is at most %d", d, zonerec.MaxTTL)
+		}
+	}
+	if len(c.Backends) == 0 {
+		return errors.New("backends names at least one back end")
+	}
+	dirs := map[string]bool{}
+	for i := range c.Backends {
+		b := &c.Backends[i]
+		var dir *string
+		switch b.Kind {
+		case "knot":
+			if b.HostsDir != "" {
+				return fmt.Errorf("backend %d: hostsdir is a dnsmasq back end's", i)
+			}
+			dir = &b.Dir
+			if b.Catalog {
+				if b.CatalogZone == "" {
+					b.CatalogZone = DefaultCatalogZone
+				}
+				name, ok := domainName(b.CatalogZone)
+				if !ok {
+					return fmt.Errorf("backend %d: catalog_zone %q is not a domain", i, b.CatalogZone)
+				}
+				if domains[name] {
+					return fmt.Errorf("backend %d: catalog_zone %s is also a zone", i, name)
+				}
+				b.CatalogZone = name
+			} else if b.CatalogZone != "" {
+				return fmt.Errorf("backend %d: catalog_zone needs catalog", i)
+			}
+			if b.Reload == nil {
+				b.Reload = &[]string{"knotc", "zone-reload"}
+			}
+		case "dnsmasq":
+			if b.Dir != "" || b.Catalog || b.CatalogZone != "" || b.Reload != nil {
+				return fmt.Errorf("backend %d: dir, catalog, catalog_zone and reload are a knot back end's", i)
+			}
+			dir = &b.HostsDir
+		default:
+			return fmt.Errorf("backend %d: kind is \"knot\" or \"dnsmasq\"", i)
+		}
+		if *dir == "" || !filepath.IsAbs(*dir) {
+			return fmt.Errorf("backend %d: a %s back end names its directory by an absolute path", i, b.Kind)
+		}
+		*dir = filepath.Clean(*dir)
+		if dirs[*dir] {
+			return fmt.Errorf("backend %d: directory %s is another back end's", i, *dir)
+		}
+		dirs[*dir] = true
+	}
+	return nil
+}

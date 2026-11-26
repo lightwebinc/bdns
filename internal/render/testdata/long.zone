@@ -1,0 +1,6 @@
+; bdns-render 1 dddddddddddddddddddddddddddddddddddddddddddddddddd.example.com 4444444444444444444444444444444444444444444444444444444444444444
+; Written by bdns render from the zone's chains. Edits are overwritten.
+$ORIGIN dddddddddddddddddddddddddddddddddddddddddddddddddd.example.com.
+@ 3600 IN SOA ns.dddddddddddddddddddddddddddddddddddddddddddddddddd.example.com. hostmaster.dddddddddddddddddddddddddddddddddddddddddddddddddd.example.com. 2 3600 600 604800 300
+abs 300 IN MX 10 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.example.net.
+www 300 IN A 192.0.2.2
