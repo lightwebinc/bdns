@@ -1,0 +1,259 @@
+package zonerec
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+)
+
+// The record types the checks name.
+const (
+	TypeA          = 1
+	TypeNS         = 2
+	TypeCNAME      = 5
+	TypeSOA        = 6
+	TypePTR        = 12
+	TypeMX         = 15
+	TypeAAAA       = 28
+	TypeSRV        = 33
+	TypeDNAME      = 39
+	TypeOPT        = 41
+	TypeDS         = 43
+	TypeRRSIG      = 46
+	TypeNSEC       = 47
+	TypeDNSKEY     = 48
+	TypeNSEC3      = 50
+	TypeNSEC3PARAM = 51
+	TypeCDS        = 59
+	TypeCDNSKEY    = 60
+	TypeSVCB       = 64
+	TypeHTTPS      = 65
+	TypeTKEY       = 249
+	TypeTSIG       = 250
+)
+
+// notData reports a type no leaf carries: one the renderer writes (SOA and
+// the DNSSEC types), or one that is not zone data.
+func notData(t uint16) bool {
+	switch t {
+	case TypeSOA, TypeRRSIG, TypeNSEC, TypeDNSKEY, TypeNSEC3, TypeNSEC3PARAM,
+		TypeOPT, TypeCDS, TypeCDNSKEY, TypeTKEY, TypeTSIG:
+		return true
+	}
+	return t >= 251 && t <= 255
+}
+
+func namesHost(t uint16) bool {
+	switch t {
+	case TypeNS, TypeCNAME, TypeMX, TypePTR, TypeSRV, TypeDNAME, TypeSVCB, TypeHTTPS:
+		return true
+	}
+	return false
+}
+
+// scopesMeet reports whether two leaves can stand in one origin's answer:
+// the same scope, or either one empty.
+func scopesMeet(a, b []byte) bool { return len(a) == 0 || len(b) == 0 || bytes.Equal(a, b) }
+
+// names reports whether an NS leaf names name as a nameserver: one of its
+// records is a single name part relative to the origin, equal to name.
+func (l *Leaf) names(name Name) bool {
+	for _, d := range l.Data {
+		if len(d) == 1 && d[0].IsName && !d[0].Absolute && d[0].Name.Equal(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckLeaves applies checks C3 to C6 of spec section 8 to one state's
+// leaves, in that order, each over all the leaves in the order given, and
+// returns the first refusal:
+//
+//	C3 ErrRendererType  a leaf of a type the renderer writes or that is not data
+//	C4 ErrCNAME         a CNAME at the apex, of more than one record, or at a
+//	                    name with another type under the same scope
+//	C5 ErrCut           a leaf at or below a name with an NS leaf, off the apex
+//	C6 ErrNoName        a record of a type that names a host with no name part
+//
+// C5 reads a delegation as cutting every leaf an origin could answer beside
+// it: of the same scope, or with either scope empty. It lets through the NS
+// leaves at the cut, DS at the cut, and A and AAAA leaves whose name an NS
+// record of the cut gives as a single name part relative to the origin.
+func CheckLeaves(leaves []*Leaf) error { return checkLeaves(leaves, false) }
+
+// CheckAnswer applies C3 to C6 to what an origin answers: the leaves are
+// one zone, so C4 and C5 hold whatever scope a leaf was written with.
+func CheckAnswer(leaves []*Leaf) error { return checkLeaves(leaves, true) }
+
+func checkLeaves(leaves []*Leaf, merged bool) error {
+	scope := func(l *Leaf) []byte {
+		if merged {
+			return nil
+		}
+		return l.Scope
+	}
+	for i, l := range leaves {
+		if notData(l.Type) {
+			return fmt.Errorf("%w: leaf %d, %s type %d", ErrRendererType, i, l.Name, l.Type)
+		}
+	}
+	// C4: per name and scope, whether a type other than CNAME is there.
+	other := map[string]bool{}
+	for _, l := range leaves {
+		if l.Type != TypeCNAME {
+			other[string(LeafKey(l.Name, 0, scope(l)))] = true
+		}
+	}
+	for i, l := range leaves {
+		if l.Type != TypeCNAME {
+			continue
+		}
+		switch {
+		case len(l.Name) == 0:
+			return fmt.Errorf("%w: leaf %d is at the apex", ErrCNAME, i)
+		case len(l.Data) != 1:
+			return fmt.Errorf("%w: leaf %d, %s, holds %d records", ErrCNAME, i, l.Name, len(l.Data))
+		case other[string(LeafKey(l.Name, 0, scope(l)))]:
+			return fmt.Errorf("%w: leaf %d, %s, beside another type", ErrCNAME, i, l.Name)
+		}
+	}
+	// C5: the NS leaves off the apex, by name.
+	cuts := map[string][]*Leaf{}
+	for _, l := range leaves {
+		if l.Type == TypeNS && len(l.Name) > 0 {
+			k := string(l.Name.appendKey(nil))
+			cuts[k] = append(cuts[k], l)
+		}
+	}
+	if len(cuts) > 0 {
+		for i, l := range leaves {
+			for j := range l.Name {
+				if !l.underCut(cuts[string(l.Name[j:].appendKey(nil))], j == 0, merged) {
+					continue
+				}
+				return fmt.Errorf("%w: leaf %d, %s type %d under %s", ErrCut, i, l.Name, l.Type, l.Name[j:])
+			}
+		}
+	}
+	for i, l := range leaves {
+		if !namesHost(l.Type) {
+			continue
+		}
+		for _, d := range l.Data {
+			if !d.HasName() {
+				return fmt.Errorf("%w: leaf %d, %s type %d", ErrNoName, i, l.Name, l.Type)
+			}
+		}
+	}
+	return nil
+}
+
+// underCut reports whether the NS leaves of one name, at or above l's,
+// refuse l. atCut is whether that name is l's own; merged is whether every
+// leaf is of one zone.
+func (l *Leaf) underCut(ns []*Leaf, atCut, merged bool) bool {
+	cut, glue := false, false
+	for _, c := range ns {
+		if !merged && !scopesMeet(c.Scope, l.Scope) {
+			continue
+		}
+		cut = true
+		glue = glue || c.names(l.Name)
+	}
+	switch {
+	case !cut:
+		return false
+	case atCut && (l.Type == TypeNS || l.Type == TypeDS):
+		return false
+	case (l.Type == TypeA || l.Type == TypeAAAA) && glue:
+		return false
+	}
+	return true
+}
+
+// check is the checks of spec section 8 over a state's leaves object:
+//
+//	C1  the object is size bytes with the hash data (ErrMismatch), decodes
+//	    (the decoder's own refusal), and holds count leaves under root
+//	    (ErrMismatch)
+//	C2  for an origin, no leaf has a scope (ErrScope)
+//	C3 to C6  CheckLeaves
+func check(object []byte, own bool, maxCount, maxSize int, data, root [32]byte, size, count uint64) ([]*Leaf, error) {
+	if uint64(len(object)) != size {
+		return nil, fmt.Errorf("%w: %d bytes, the state says %d", ErrMismatch, len(object), size)
+	}
+	if sha256.Sum256(object) != data {
+		return nil, fmt.Errorf("%w: data", ErrMismatch)
+	}
+	leaves, err := DecodeLeaves(object, maxCount, maxSize)
+	if err != nil {
+		return nil, err
+	}
+	if uint64(len(leaves)) != count {
+		return nil, fmt.Errorf("%w: %d leaves, the state says %d", ErrMismatch, len(leaves), count)
+	}
+	r, err := Root(leaves)
+	if err != nil {
+		return nil, err
+	}
+	if r != root {
+		return nil, fmt.Errorf("%w: root", ErrMismatch)
+	}
+	if own {
+		for i, l := range leaves {
+			if len(l.Scope) != 0 {
+				return nil, fmt.Errorf("%w: own leaf %d", ErrScope, i)
+			}
+		}
+	}
+	if err := CheckLeaves(leaves); err != nil {
+		return nil, err
+	}
+	return leaves, nil
+}
+
+// Check applies checks C1 and C3 to C6 of spec section 8 to the state and
+// its leaves object, and returns the leaves or the first refusal.
+func (s *RecordSet) Check(object []byte) ([]*Leaf, error) {
+	return check(object, false, MaxSetCount, MaxSetSize, s.Data, s.Root, s.Size, s.Count)
+}
+
+// Check applies checks C1 to C6 to an origin state and its own leaves
+// object.
+func (o *Origin) Check(object []byte) ([]*Leaf, error) {
+	return check(object, true, MaxOriginCount, MaxOriginSize, o.Data, o.Root, o.Size, o.Count)
+}
+
+// Commit sets the state's root, count, data and size from leaves and
+// returns the leaves object it then commits to.
+func (s *RecordSet) Commit(leaves []*Leaf) ([]byte, error) {
+	object, err := EncodeLeaves(leaves, MaxSetCount, MaxSetSize)
+	if err != nil {
+		return nil, err
+	}
+	if s.Root, err = Root(leaves); err != nil {
+		return nil, err
+	}
+	s.Count, s.Data, s.Size = uint64(len(leaves)), sha256.Sum256(object), uint64(len(object))
+	return object, nil
+}
+
+// Commit is RecordSet.Commit for an origin state and its own leaves, none
+// of which has a scope.
+func (o *Origin) Commit(leaves []*Leaf) ([]byte, error) {
+	for i, l := range leaves {
+		if len(l.Scope) != 0 {
+			return nil, fmt.Errorf("%w: own leaf %d", ErrScope, i)
+		}
+	}
+	object, err := EncodeLeaves(leaves, MaxOriginCount, MaxOriginSize)
+	if err != nil {
+		return nil, err
+	}
+	if o.Root, err = Root(leaves); err != nil {
+		return nil, err
+	}
+	o.Count, o.Data, o.Size = uint64(len(leaves)), sha256.Sum256(object), uint64(len(object))
+	return object, nil
+}
