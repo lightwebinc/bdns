@@ -1002,9 +1002,19 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 			return nil, err
 		}
 		s.mu.Lock()
-		// The chain may have moved while the lock was let go: answer
-		// the latest state as it is now.
-		latest = s.latest(c)
+		// The chain may have moved while the lock was let go: answer the
+		// latest state as it is now, once it is checked too. Should it
+		// move again meanwhile, the state checked first is answered.
+		if now := s.latest(c); now != nil && now != latest {
+			s.mu.Unlock()
+			if err := s.checkRow(ctx, c, now); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			if s.latest(c) == now {
+				latest = now
+			}
+		}
 	}
 	if latest == nil {
 		s.mu.Unlock()
