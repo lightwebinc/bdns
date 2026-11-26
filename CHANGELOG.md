@@ -21,6 +21,26 @@ until 1.0, a minor release may change the configuration.
   fuzz targets for each. Version 1 states have none of the new keys and
   decode as before: the `record_set` and `origin` vectors are unchanged.
 - Hosts and tools apply C7 wherever they applied C2 to C6.
+- `module` admits members, findings, challenges and host records on the
+  zone's topic (spec section 12.7): carrier, signature, expiry bound per
+  kind, a live member behind each finding, challenge and host record
+  (`unnamed`), one live record per writer, kind and name replaced only by
+  a later expiry (`held`), at most 16 live findings per writer (`full`).
+  New refusal labels `expiry` and `unnamed`. Records are dropped at their
+  expiry and rebuilt at a restore.
+- Rule 17, the guard check, at state admission: a state that changes a
+  protected name without its guard's signature is kept and marked
+  `guard`. It runs whether or not C2 to C7 mark the state, and a state
+  either marks is never the reference, so a protected change hidden in an
+  unrenderable state does not carry over to the next. A restored host
+  learns the verdicts again from the leaves it holds.
+- `ls_bdns` answers `members`, `findings`, `challenges` and `hosts`: the
+  live records' carriers as outputs, narrowed by `name` and the new `host`
+  member (spec section 13).
+- Metrics: `bdns_admitted_total` gains the record kinds,
+  `bdns_expired_total{kind}`, gauges `bdns_members`, `bdns_findings`,
+  `bdns_challenges`, `bdns_hosts`; `bdns_unrenderable_total` presets
+  `member-rule` and `guard`.
 
 ### Changed
 
@@ -28,9 +48,12 @@ until 1.0, a minor release may change the configuration.
   leaf, which the zone's owner writes. The host record's key 9 is new.
   No host admitted either record, so no record kept anywhere changes.
 - Outputs under the retired tags `62 64 04` and `62 64 05` are now
-  `zonerec.ClaimRetired`, still refused `unsupported`. Admission of
-  attached and host records on carriers is not built yet: hosts still
-  refuse them as `unsupported`.
+  `zonerec.ClaimRetired`, still refused `unsupported`, as is an attached
+  record of a kind version 2 does not admit.
+- Spec 12.7 rule 10: a finding that replaces one of its writer's own is
+  not counted against the bound, so a writer at 16 can still renew.
+- `zonerec.View` gains `GuardedBefore`, `Record`, `MembersOf` and
+  `Findings`.
 
 - A home writes its chains under a **publisher key** made from an HMAC its
   wallet computes, not under the identity: the identity appears in no

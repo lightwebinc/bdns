@@ -267,24 +267,66 @@ func (r *Rig) Pieces(st *zonerec.State, object []byte, writer Party) []Submissio
 // Carriers mints one carrier for each piece, signed by writer.
 func (r *Rig) Carriers(pieces []*zonerec.Piece, writer Party) []Submission {
 	r.T.Helper()
+	recs := make([][]byte, len(pieces))
+	for i, p := range pieces {
+		rec, err := p.Encode()
+		if err != nil {
+			r.T.Fatal(err)
+		}
+		recs[i] = rec
+	}
+	return r.Mint(PieceParams(r.Kind), recs, writer)
+}
+
+// RecordParams are the carrier parameters of attached records (keyID
+// zonerec.KeyIDAttach) or host records (zonerec.KeyIDHost).
+func RecordParams(keyID string) carrier.Params {
+	validate := func(p []byte) error { _, err := zonerec.DecodeAttached(p); return err }
+	if keyID == zonerec.KeyIDHost {
+		validate = func(p []byte) error { _, err := zonerec.DecodeHost(p); return err }
+	}
+	return carrier.Params{Derivation: zonerec.MemberDerivation(keyID), FundingTag: zonerec.TagFunding, ValidatePayload: validate}
+}
+
+// Record mints one carrier of an attached record, or of a host record,
+// signed by writer and funded by a mined tree of its own.
+func (r *Rig) Record(rec any, writer Party) Submission {
+	r.T.Helper()
+	var raw []byte
+	var err error
+	keyID := zonerec.KeyIDAttach
+	switch x := rec.(type) {
+	case *zonerec.Attached:
+		raw, err = x.Encode()
+	case *zonerec.Host:
+		raw, err = x.Encode()
+		keyID = zonerec.KeyIDHost
+	default:
+		r.T.Fatalf("not a record: %T", rec)
+	}
+	if err != nil {
+		r.T.Fatal(err)
+	}
+	return r.Mint(RecordParams(keyID), [][]byte{raw}, writer)[0]
+}
+
+// Mint mints one carrier of params for each record, signed by writer and
+// funded by one mined tree of its own.
+func (r *Rig) Mint(params carrier.Params, recs [][]byte, writer Party) []Submission {
+	r.T.Helper()
 	ctx := context.Background()
-	params := PieceParams(r.Kind)
 	fl, err := carrier.FundingLock(ctx, writer.W, "bdns.test", params)
 	if err != nil {
 		r.T.Fatal(err)
 	}
 	tree := transaction.NewTransaction()
 	tree.AddInput(r.Coin())
-	for range pieces {
+	for range recs {
 		tree.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: fl})
 	}
 	r.C.Mine(tree)
 	var out []Submission
-	for i, p := range pieces {
-		rec, err := p.Encode()
-		if err != nil {
-			r.T.Fatal(err)
-		}
+	for i, rec := range recs {
 		tx, err := carrier.Mint(ctx, writer.W, "bdns.test", params, rec, tree, uint32(i)) //nolint:gosec // a small count
 		if err != nil {
 			r.T.Fatal(err)

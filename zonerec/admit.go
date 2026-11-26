@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/spv"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
@@ -43,9 +44,11 @@ var (
 	ErrUnlock      = errors.New("zonerec: unlocking script is not one canonical signature push")
 	ErrFunding     = errors.New("zonerec: carrier does not spend a funding output of its key, or does not carry its value")
 	ErrWriter      = errors.New("zonerec: a leaves piece's writer may not sign the chain's next state")
-	ErrHeld        = errors.New("zonerec: the host already holds a piece of this object at this index")
-	ErrFull        = errors.New("zonerec: the host holds its bound of pieces that no kept state names")
-	ErrUnsupported = errors.New("zonerec: attached and host records are not admitted yet")
+	ErrHeld        = errors.New("zonerec: the host already holds a piece of this place, or a record of the same writer, kind and name as late")
+	ErrFull        = errors.New("zonerec: the host holds its bound of pieces that no kept state names, or of the writer's live findings")
+	ErrUnsupported = errors.New("zonerec: a retired tag, or an attached record of a kind this version does not admit")
+	ErrExpiry      = errors.New("zonerec: a record's expiry is further ahead of the host's clock than its kind's bound")
+	ErrUnnamed     = errors.New("zonerec: no live member names what the record is about")
 	ErrNotBdns     = errors.New("zonerec: transaction is not for this topic")
 	ErrHostConfig  = errors.New("zonerec: host configuration or previous coins out of range")
 )
@@ -55,6 +58,8 @@ const (
 	MaxTokenBEEF   = 196608 // a token with its parent, or with what its inputs spend
 	MaxPieceBEEF   = 196608 // a leaves piece's carrier and its funding tree
 	MaxLoosePieces = 256    // pieces a chain holds that no kept state names
+	MaxRecordBEEF  = 196608 // an attached or host record's carrier and its funding tree
+	MaxFindings    = 16     // live findings one writer may have on a topic
 	DefaultMaxBEEF = 262144
 )
 
@@ -66,10 +71,18 @@ const (
 	KindRecordSet Kind = "record-set"
 	KindOrigin    Kind = "origin"
 	KindLeaves    Kind = "leaves"
+	// The records of spec section 12.7, each on a carrier.
+	KindMemberRecord    Kind = "member"
+	KindFindingRecord   Kind = "finding"
+	KindChallengeRecord Kind = "challenge"
+	KindHostRecord      Kind = "host"
 )
 
 // Kinds lists them, for a host's metrics.
-var Kinds = []Kind{KindRecordSet, KindOrigin, KindLeaves}
+var Kinds = []Kind{KindRecordSet, KindOrigin, KindLeaves, KindMemberRecord, KindFindingRecord, KindChallengeRecord, KindHostRecord}
+
+// RecordKinds are the kinds of record a carrier brings (spec section 12.7).
+var RecordKinds = []Kind{KindMemberRecord, KindFindingRecord, KindChallengeRecord, KindHostRecord}
 
 // Held is a state the host keeps: its token's outpoint, the state, and
 // whether the host knows the token mined.
@@ -94,6 +107,22 @@ type View interface {
 	// Object is the leaves object of data and size joined from the pieces
 	// held, or nil while a piece is missing. The bytes are not checked.
 	Object(ctx context.Context, data [32]byte, size uint64) ([]byte, error)
+	// GuardedBefore is the guarded state before a state at seq (spec section
+	// 5.1): the latest kept state below seq that neither checks C2 to C7 nor
+	// the guard check marked and that has no unknown critical extension, or
+	// nil. A view may answer any kept state below seq when none of them names
+	// a guard: the guard check then decides alike whichever it reads.
+	GuardedBefore(ctx context.Context, seq uint64) (*Held, error)
+	// Record is the record the topic keeps of kind, writer and name (for a
+	// host record, of the host key writer; name is not read), or nil. It may
+	// be one past its expiry that the view has not dropped yet.
+	Record(kind Kind, writer []byte, name Name) *Kept
+	// MembersOf are the members the topic keeps that name host, expired ones
+	// perhaps among them.
+	MembersOf(host []byte) []*Kept
+	// Findings are the findings the topic keeps of writer, expired ones
+	// perhaps among them.
+	Findings(writer []byte) []*Kept
 }
 
 // Admitter is what admission needs beyond the submission: the topic's chain, a
@@ -121,12 +150,16 @@ type Admission struct {
 	Spends   transaction.Outpoint
 	Replaces *transaction.Outpoint
 	Critical *uint64
-	// Check is the label of the check of C2 to C7 the state fails, or "":
-	// such a state is admitted and is not rendered (spec section 12.2).
+	// Check is the label of the check of C2 to C7 the state fails, else
+	// "guard" when it fails the guard check, or "": such a state is admitted
+	// and is not rendered (spec section 12.2, rules 16 and 17).
 	Check string
-	// For a leaves piece: the piece and its funding outpoint.
+	// For a leaves piece or a record: the piece and the funding outpoint.
 	Piece   *Piece
 	Funding transaction.Outpoint
+	// For an attached or host record: the record. Replaces, above, is then
+	// the kept record of the same writer, kind and name it replaces.
+	Record *Kept
 }
 
 // Admit applies the rules to one submission: the BEEF as it arrived, and
@@ -191,8 +224,8 @@ func retained(tx *transaction.Transaction, held []int) ([]int, error) {
 // they claim: a state token or a leaves piece.
 func decide(ctx context.Context, w *chaintoken.Wire, tx *transaction.Transaction, size int, h Admitter) (*Admission, error) {
 	a := &Admission{Txid: [32]byte(*tx.TxID())}
-	var tokens, pieces []int
-	later := false
+	var tokens, pieces, records []int
+	retired := false
 	for i, o := range tx.Outputs {
 		if o == nil || o.LockingScript == nil {
 			continue
@@ -202,16 +235,19 @@ func decide(ctx context.Context, w *chaintoken.Wire, tx *transaction.Transaction
 			tokens = append(tokens, i)
 		case ClaimPiece:
 			pieces = append(pieces, i)
-		case ClaimAttached, ClaimHost, ClaimRetired:
-			// Version 2 admits attached and host records on carriers
-			// (spec section 12.7); this host does not yet, and never
-			// admits the retired tags.
-			later = true
+		case ClaimAttached, ClaimHost:
+			records = append(records, i)
+		case ClaimRetired:
+			retired = true
 		}
 	}
 	switch {
-	case later:
-		return nil, ErrUnsupported
+	case retired:
+		return nil, fmt.Errorf("%w: an output claims a retired tag", ErrUnsupported)
+	case len(records) > 0 && (len(records) > 1 || len(tokens) > 0 || len(pieces) > 0):
+		return nil, fmt.Errorf("%w: an attached or host record beside another claim", ErrShape)
+	case len(records) == 1:
+		return a, a.checkRecord(w, tx, Classify(*tx.Outputs[records[0]].LockingScript), size, h)
 	case len(tokens) > 0 && len(pieces) > 0:
 		return nil, fmt.Errorf("%w: outputs claim more than one kind", ErrShape)
 	case len(tokens) > 1:
@@ -393,14 +429,72 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 	// C1 refuses: the host does not hold the object the state commits to. C2
 	// to C7 admit and mark: the chain stays whole, and this state alone is
 	// not rendered.
-	if _, err = s.Check(object); err != nil {
+	leaves, err := s.Check(object)
+	if err != nil {
 		f, ok := Failed(err)
 		if !ok {
 			return err
 		}
 		a.Check = f.Label()
 	}
+	// The guard check runs whether or not C2 to C7 marked the state; the
+	// state carries their label when both apply (rule 17).
+	guarded, err := guardCheck(ctx, h.View, s, leaves, a.Spends)
+	if err != nil {
+		return err
+	}
+	if a.Check == "" {
+		a.Check = guarded
+	}
 	return nil
+}
+
+// guardCheck is rule 17: CheckGuard against the guarded state before that
+// the view keeps, "guard" when it marks the state and "" when it passes. The
+// reference's leaves are read only when the check needs them: it names a
+// guard and the state carries no guard signature. An error is the host's:
+// it cannot read what it keeps.
+func guardCheck(ctx context.Context, v View, s *State, leaves []*Leaf, spent transaction.Outpoint) (string, error) {
+	ref, err := v.GuardedBefore(ctx, s.Seq())
+	if err != nil {
+		return "", fmt.Errorf("zonerec: the guarded state before: %w", err)
+	}
+	var before *State
+	var beforeLeaves []*Leaf
+	if ref != nil {
+		before = ref.State
+		if before.Guard() != nil && s.GuardSig() == nil {
+			if beforeLeaves, err = LeavesOf(ctx, v, before); err != nil {
+				return "", fmt.Errorf("zonerec: the guarded state before: %w", err)
+			}
+		}
+	}
+	if err := CheckGuard(before, s, beforeLeaves, leaves, spent); err != nil {
+		if !errors.Is(err, ErrGuard) {
+			return "", err
+		}
+		return Reason(err), nil
+	}
+	return "", nil
+}
+
+// LeavesOf reads a kept state's leaves back through the view: its object,
+// held to the state by check C1. A failure of C2 to C7 is not an error here.
+func LeavesOf(ctx context.Context, v View, s *State) ([]*Leaf, error) {
+	object, err := v.Object(ctx, s.Data(), s.Size())
+	if err != nil {
+		return nil, err
+	}
+	if object == nil {
+		return nil, errors.New("zonerec: the host cannot read a kept state's leaves object")
+	}
+	leaves, err := s.Check(object)
+	if err != nil {
+		if _, ok := Failed(err); !ok {
+			return nil, err
+		}
+	}
+	return leaves, nil
 }
 
 // spendsAnchor is the seq 0 input rule: the anchor's transaction is in the
@@ -461,18 +555,10 @@ func spendsToken(tx *transaction.Transaction, c Chain, from []*chaintoken.Entry)
 // rule, that the piece's place is free, and the bound on pieces no kept
 // state names.
 func (a *Admission) checkPiece(w *chaintoken.Wire, tx *transaction.Transaction, size int, h Admitter) error {
-	if len(tx.Inputs) != 1 || len(tx.Outputs) != 1 {
-		return fmt.Errorf("%w: %d inputs, %d outputs", ErrShape, len(tx.Inputs), len(tx.Outputs))
-	}
-	in, out := tx.Inputs[0], tx.Outputs[0]
-	tree, err := w.Carrier(tx)
+	tree, rec, err := carried(w, tx, size, MaxPieceBEEF)
 	if err != nil {
 		return err
 	}
-	if size > MaxPieceBEEF {
-		return fmt.Errorf("%w: a leaves piece's BEEF of %d bytes", ErrBEEF, size)
-	}
-	rec, _ := pushdrop.FirstPush(*out.LockingScript)
 	p, err := DecodePiece(rec)
 	if err != nil {
 		return err
@@ -480,29 +566,9 @@ func (a *Admission) checkPiece(w *chaintoken.Wire, tx *transaction.Transaction, 
 	if p.Zone != h.Zone {
 		return ErrZone
 	}
-	if tx.LockTime < carrier.LockTime || in.SequenceNumber == transaction.MaxTxInSequenceNum {
-		return ErrMineable
-	}
-	if err := carrier.CheckUnlocking(tx); err != nil {
-		return fmt.Errorf("%w: %v", ErrUnlock, err)
-	}
-	key := mustLockingKey(p.Chain.Derivation(KeyIDLeaves), p.Writer)
-	fields, _ := pushdrop.Fields(*out.LockingScript)
-	if len(fields) != 2 || !bytes.Equal(*out.LockingScript, pushdrop.Script(key, [][]byte{rec}, fields[1])) {
-		return ErrLock
-	}
-	if !chaintoken.VerifyField(key, rec, fields[1]) {
-		return ErrFieldSig
-	}
-	if int(in.SourceTxOutIndex) >= len(tree.Tx.Outputs) {
-		return fmt.Errorf("%w: the funding tree has no such output", ErrFunding)
-	}
-	src := tree.Tx.Outputs[in.SourceTxOutIndex]
-	if src == nil || src.LockingScript == nil || !bytes.Equal(*src.LockingScript, FundingScript(key)) {
-		return ErrFunding
-	}
-	if src.Satoshis != out.Satoshis {
-		return fmt.Errorf("%w: output %d of input %d", ErrFunding, out.Satoshis, src.Satoshis)
+	funding, err := carrierSigned(tx, tree, mustLockingKey(p.Chain.Derivation(KeyIDLeaves), p.Writer), rec)
+	if err != nil {
+		return err
 	}
 	if !mayWrite(h.View, p, h.Now) {
 		return ErrWriter
@@ -513,9 +579,62 @@ func (a *Admission) checkPiece(w *chaintoken.Wire, tx *transaction.Transaction, 
 	if h.View.Loose() >= MaxLoosePieces {
 		return fmt.Errorf("%w: %d", ErrFull, MaxLoosePieces)
 	}
-	a.Kind, a.Piece, a.Outputs = KindLeaves, p, []int{0}
-	a.Funding = transaction.Outpoint{Txid: tree.Txid, Index: in.SourceTxOutIndex}
+	a.Kind, a.Piece, a.Outputs, a.Funding = KindLeaves, p, []int{0}, funding
 	return nil
+}
+
+// carried is a carrier's first rules: exactly one input and one output
+// (ErrShape), then the carrier and its funding tree with the tree's minimal
+// path, within bound (ErrBEEF). It returns the tree and the record, the
+// output's one field.
+func carried(w *chaintoken.Wire, tx *transaction.Transaction, size, bound int) (*chaintoken.Entry, []byte, error) {
+	if len(tx.Inputs) != 1 || len(tx.Outputs) != 1 {
+		return nil, nil, fmt.Errorf("%w: %d inputs, %d outputs", ErrShape, len(tx.Inputs), len(tx.Outputs))
+	}
+	tree, err := w.Carrier(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if size > bound {
+		return nil, nil, fmt.Errorf("%w: a carrier's BEEF of %d bytes", ErrBEEF, size)
+	}
+	rec, _ := pushdrop.FirstPush(*tx.Outputs[0].LockingScript)
+	return tree, rec, nil
+}
+
+// carrierSigned is a carrier's rules past its record, under the record's
+// key: it may not be mined (ErrMineable), one canonical signature unlocks it
+// (ErrUnlock), its output is the key's one-field signed PushDrop of rec
+// (ErrLock) whose field signature verifies (ErrFieldSig), and it spends a
+// funding output of the key and carries its value (ErrFunding). It returns
+// the funding outpoint.
+func carrierSigned(tx *transaction.Transaction, tree *chaintoken.Entry, key *ec.PublicKey, rec []byte) (transaction.Outpoint, error) {
+	in, out := tx.Inputs[0], tx.Outputs[0]
+	var none transaction.Outpoint
+	if tx.LockTime < carrier.LockTime || in.SequenceNumber == transaction.MaxTxInSequenceNum {
+		return none, ErrMineable
+	}
+	if err := carrier.CheckUnlocking(tx); err != nil {
+		return none, fmt.Errorf("%w: %v", ErrUnlock, err)
+	}
+	fields, _ := pushdrop.Fields(*out.LockingScript)
+	if len(fields) != 2 || !bytes.Equal(*out.LockingScript, pushdrop.Script(key, [][]byte{rec}, fields[1])) {
+		return none, ErrLock
+	}
+	if !chaintoken.VerifyField(key, rec, fields[1]) {
+		return none, ErrFieldSig
+	}
+	if int(in.SourceTxOutIndex) >= len(tree.Tx.Outputs) {
+		return none, fmt.Errorf("%w: the funding tree has no such output", ErrFunding)
+	}
+	src := tree.Tx.Outputs[in.SourceTxOutIndex]
+	if src == nil || src.LockingScript == nil || !bytes.Equal(*src.LockingScript, FundingScript(key)) {
+		return none, ErrFunding
+	}
+	if src.Satoshis != out.Satoshis {
+		return none, fmt.Errorf("%w: output %d of input %d", ErrFunding, out.Satoshis, src.Satoshis)
+	}
+	return transaction.Outpoint{Txid: tree.Txid, Index: in.SourceTxOutIndex}, nil
 }
 
 // past reports whether the host's clock is after a lapse time.

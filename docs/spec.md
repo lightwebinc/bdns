@@ -252,7 +252,9 @@ marked. Its `guard` is the one that
 counts, never the guard of the last state a node rendered, so every node
 decides alike. A marked state is never the reference: a thief who writes a
 state without the signature, then another that changes nothing beside it,
-is marked twice.
+is marked twice. Nor is a state with a critical extension of a kind the
+host does not know: neither check reads its leaves (section 12.4), so its
+protected leaves cannot be read either.
 
 **The signature.** Key 14 is the strict low-S DER signature, under
 `derive(guard, "guard")` of the chain's own protocol (section 7), the
@@ -530,12 +532,14 @@ leaves object. Version 2 also admits attached and host records, each on a
 carrier (section 12.7); version 1 refuses them (`unsupported`).
 
 A verdict depends on the submission's own bytes, the host's block headers,
-the host's clock (for `lapse` alone), and three things the topic holds, and
-on nothing else:
+the host's clock (for `lapse` and a record's `expiry` alone), and what the
+topic holds, and on nothing else:
 
 - the state the host keeps at the `seq` before the submitted one;
 - the state the host keeps at the submitted `seq`, if any (a rival);
-- the leaves pieces the host holds.
+- the guarded state before the submitted one (section 5.1);
+- the leaves pieces the host holds;
+- the attached and host records the host keeps (section 12.7).
 
 Every refusal is raised, never returned as an empty admission, so a refused
 transaction can be submitted again: a state refused while its leaves were
@@ -846,7 +850,8 @@ The rules, in order:
    `name` (of the same `host`, for a host record) whose `expiry` is not
    less than this one's. Otherwise this one replaces it.
 10. `full`: a finding, when the host keeps 16 live findings of its writer on
-    the topic.
+    the topic, not counting the one this finding replaces: a writer at the
+    bound still renews the findings it has.
 
 A host keeps a record until its `expiry` or until a later one replaces it,
 and nothing else removes it. A writer that leaves stops renewing; the
@@ -862,7 +867,7 @@ exactly as here (`Kind` is not `kind`) and none twice:
 
 ```text
 {"kind": ..., "zone": "<hex>", "from": n, "limit": n, "seq": n,
- "name": ["label", ...], "type": n, "scope": "<hex>"}
+ "name": ["label", ...], "type": n, "scope": "<hex>", "host": "<hex>"}
 ```
 
 `zone` is the chain's identifier in 64 lower-case hexadecimal digits and is
@@ -874,14 +879,31 @@ always there.
 | `log` | the chain's states from `seq` `from` (0 when absent) up to the latest state the host believes, in `seq` order, at most `limit` (1 to 1,000; 1,000 when absent or 0): the token outputs. A reader pages by asking again from the last `seq` it got, plus one |
 | `leaves` | the leaves object of the state at `seq` (the latest when absent): its pieces' outputs in index order. Nothing for a `seq` above the latest state the host believes |
 | `proof` | freeform: a proof against the latest state the host believes, for `name` (an array of labels; no labels is the apex) and `type`, with `scope` when the leaf has one; or, with `type` absent or 0, for every leaf at `name` |
+| `members` | the live members (section 12.7): at `name` when it is there, naming `host` when it is there |
+| `findings` | the live findings, narrowed as `members` |
+| `challenges` | the live challenges, at `name` when it is there |
+| `hosts` | the live host records: of `host` when it is there; with `name`, only those of hosts a live member at `name` names |
 
-`log` and `leaves` are answered as outputs the engine hydrates with their
-BEEF. A chain the host does not carry, or holds nothing it believes of, is
+`log`, `leaves` and the four records questions are answered as outputs the
+engine hydrates with their BEEF: a records answer is the carriers'
+outputs, each carrying its record, which a reader holds to its writer's
+field signature itself. **Live** is the host's clock at or before the
+record's `expiry`. A records answer is in the order of the records' names
+(as section 4 orders leaf keys), then of their writers' keys, bytewise; a
+host record has no name and orders by its host key. It is at most `limit`
+records (1 to 1,000; 1,000 when absent or 0) from the entry `from` of that
+order (0 when absent), counting from 0. A records question reads no state:
+it is answered whether or not the host believes a state of the chain.
+
+A chain the host does not carry, or holds nothing it believes of, is
 an empty answer (no outputs; a freeform result of `null`), not an error. A
 question that is not one JSON object of these members, has another `kind`,
 a member twice, a `zone` that is not an identifier, a `limit` out of range, or for a proof
 no `name`, a `name` section 2 refuses, a `scope` that is not 32 bytes in
-hexadecimal and not all zero, or a `scope` with no `type`, is an error.
+hexadecimal and not all zero, or a `scope` with no `type`, is an error. So
+is a `host` that is not a key (section 1) in 66 lower-case hexadecimal
+digits, a `host` in a question other than `members`, `findings` or
+`hosts`, and a records question whose `name` section 2 refuses.
 
 **The state answer.**
 
@@ -956,7 +978,16 @@ chain's spent tokens back to `seq` 0 through its own storage; where two
 tokens stand at one `seq` (an unmined token a mined one replaced stays in
 the host's storage) it keeps the mined one, and of two stored pieces of one
 `data`, `size` and `index` (which admission refuses, so only an engine that
-does not conform stores them) the one of the lowest txid. It reads a
+does not conform stores them) the one of the lowest txid. It does not keep
+a state's verdict (rules 16 and 17) across a restart: it learns it again
+from the leaves when it is first needed, in `seq` order from `seq` 0 when
+the chain names a guard, since the guarded state before depends on every
+verdict before it, and from the state's own leaves alone when no state
+names a guard or carries a guard signature, since the guard check then
+passes every such state whatever its reference. Of
+the attached and host records stored it leaves out those past their
+`expiry` and keeps, for each writer, kind and name, the latest `expiry`,
+else the lowest txid. It reads a
 piece's bytes back through its storage when it joins an object or builds a
 proof. It builds a state's leaves into a tree once, whoever asks meanwhile
 waiting for that one build, and a build that failed is not tried again

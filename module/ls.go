@@ -98,10 +98,27 @@ type chain struct {
 	// named counts the kept states that commit to each object.
 	named map[objKey]int
 	build *treeBuild
-	// checked are the verdicts of checks C2 to C7 the topic's manager
-	// reached on tokens it admitted, until each is indexed.
+	// checked are the verdicts of checks C2 to C7 and of the guard check the
+	// topic's manager reached on tokens it admitted, until each is indexed.
 	checked map[transaction.Outpoint]string
+	// records are the attached and host records kept, one for each writer,
+	// kind and name (spec section 12.7), until each one's expiry.
+	records map[recKey]*zonerec.Kept
 }
+
+// recKey is the place of a record: its kind, its writer and its name (none
+// for a host record).
+type recKey struct {
+	kind   zonerec.Kind
+	writer string
+	name   string
+}
+
+func keyOf(kind zonerec.Kind, writer []byte, name zonerec.Name) recKey {
+	return recKey{kind: kind, writer: string(writer), name: string(name.KeyPrefix())}
+}
+
+func keyOfKept(k *zonerec.Kept) recKey { return keyOf(k.Kind(), k.Writer(), k.Name()) }
 
 // maxChecked bounds the verdicts kept for tokens not yet indexed: an engine
 // indexes what its manager admitted at once, so few are ever waiting.
@@ -140,7 +157,8 @@ func NewService(host bmodule.Host, headers chaintracker.ChainTracker, now func()
 
 func newChain(s *Service, zone [32]byte) *chain {
 	return &chain{s: s, zone: zone, topic: zonerec.Topic(zone), displaced: map[chainhash.Hash]bool{},
-		pieces: map[objKey]map[uint64]*pieceRow{}, named: map[objKey]int{}, checked: map[transaction.Outpoint]string{}}
+		pieces: map[objKey]map[uint64]*pieceRow{}, named: map[objKey]int{}, checked: map[transaction.Outpoint]string{},
+		records: map[recKey]*zonerec.Kept{}}
 }
 
 // admitted notes the check verdict the topic's manager reached on a token
@@ -188,6 +206,45 @@ func (s *Service) Pieces() int {
 		}
 	}
 	return n
+}
+
+// Records is how many live records of kind the index keeps.
+func (s *Service) Records(kind zonerec.Kind) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now().Unix()
+	n := 0
+	for _, c := range s.chains {
+		for k, r := range c.records {
+			if k.kind == kind && r.Live(now) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// Prune drops every record past its expiry, counting each (spec section
+// 12.7: a host keeps a record until its expiry).
+func (s *Service) Prune() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.chains {
+		s.prune(c)
+	}
+}
+
+// prune drops c's records past their expiry. The caller holds s.mu.
+func (s *Service) prune(c *chain) {
+	now := s.now().Unix()
+	for k, r := range c.records {
+		if !r.Live(now) {
+			delete(c.records, k)
+			if s.host != nil {
+				s.host.Metrics().Inc("bdns_expired_total", map[string]string{"kind": string(k.kind)}, 1)
+			}
+		}
+	}
 }
 
 // Buffered is how many piece bytes the service keeps itself.
@@ -267,6 +324,185 @@ func (c *chain) Object(ctx context.Context, data [32]byte, size uint64) ([]byte,
 		out = append(out, b...)
 	}
 	return out, nil
+}
+
+// Record implements zonerec.View.
+func (c *chain) Record(kind zonerec.Kind, writer []byte, name zonerec.Name) *zonerec.Kept {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	if kind == zonerec.KindHostRecord {
+		name = nil
+	}
+	return c.records[keyOf(kind, writer, name)]
+}
+
+// MembersOf implements zonerec.View.
+func (c *chain) MembersOf(host []byte) []*zonerec.Kept {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	var out []*zonerec.Kept
+	for k, r := range c.records {
+		if k.kind == zonerec.KindMemberRecord && bytes.Equal(r.Names, host) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Findings implements zonerec.View.
+func (c *chain) Findings(writer []byte) []*zonerec.Kept {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	var out []*zonerec.Kept
+	for k, r := range c.records {
+		if k.kind == zonerec.KindFindingRecord && k.writer == string(writer) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// GuardedBefore implements zonerec.View: the latest kept state below seq
+// that neither checks C2 to C7 nor the guard check marked, and that has no
+// unknown critical extension. When no kept state below seq names a guard,
+// the guard check decides alike whichever state it reads, so the state
+// before is answered without reading any leaves. Otherwise the verdicts of
+// those states are learned first, in seq order, as a restored host does not
+// know them (verdicts).
+func (c *chain) GuardedBefore(ctx context.Context, seq uint64) (*zonerec.Held, error) {
+	c.s.mu.Lock()
+	n := min(seq, uint64(len(c.states)))
+	guarded := false
+	for _, r := range c.states[:n] {
+		guarded = guarded || r.st.Guard() != nil
+	}
+	if !guarded {
+		defer c.s.mu.Unlock()
+		if n == 0 {
+			return nil, nil
+		}
+		return c.states[n-1].held(), nil
+	}
+	c.s.mu.Unlock()
+	if err := c.s.verdicts(ctx, c, n); err != nil {
+		return nil, err
+	}
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	for i := min(n, uint64(len(c.states))); i > 0; i-- {
+		if r := c.states[i-1]; reference(r) {
+			return r.held(), nil
+		}
+	}
+	return nil, nil
+}
+
+// reference reports whether a kept state may be the guarded state before
+// the states after it: its verdict is known and clean, and it has no
+// unknown critical extension, whose leaves this host cannot read. The
+// caller holds s.mu.
+func reference(r *stateRow) bool { return r.critical == nil && r.check != nil && *r.check == "" }
+
+// verdicts learns the verdict, of checks C2 to C7 and of the guard check
+// (spec section 12.2, rules 16 and 17), of each of the chain's first n
+// states that a restore left unknown, reading their leaves outside the lock.
+// While none of them names a guard or carries a guard signature the guard
+// check passes each, so only the last one's own leaves are read, as before
+// version 2. Otherwise every unknown one is checked in seq order, each
+// against the latest clean state before it. A state with an unknown critical
+// extension is neither checked nor a reference (spec section 12.4). The
+// caller does not hold s.mu.
+func (s *Service) verdicts(ctx context.Context, c *chain, n uint64) error {
+	s.mu.Lock()
+	rows := append([]*stateRow(nil), c.states[:min(n, uint64(len(c.states)))]...)
+	known := make([]*string, len(rows))
+	guarded := false
+	for i, r := range rows {
+		known[i] = r.check
+		guarded = guarded || r.st.Guard() != nil || r.st.GuardSig() != nil
+	}
+	s.mu.Unlock()
+	if len(rows) == 0 {
+		return nil
+	}
+	if !guarded {
+		last := rows[len(rows)-1]
+		if known[len(rows)-1] != nil || last.critical != nil {
+			return nil
+		}
+		_, label, err := c.ownCheck(ctx, last.st)
+		if err != nil {
+			return err
+		}
+		s.setCheck(last, label)
+		return nil
+	}
+	var ref *stateRow
+	var refLeaves []*zonerec.Leaf
+	refRead := false
+	for i, r := range rows {
+		if r.critical != nil {
+			continue
+		}
+		if known[i] == nil {
+			leaves, label, err := c.ownCheck(ctx, r.st)
+			if err != nil {
+				return err
+			}
+			var before *zonerec.State
+			if ref != nil {
+				before = ref.st
+				if !refRead && before.Guard() != nil && r.st.GuardSig() == nil {
+					if refLeaves, _, err = c.ownCheck(ctx, before); err != nil {
+						return err
+					}
+					refRead = true
+				}
+			}
+			spent := r.st.Anchor()
+			if i > 0 {
+				spent = rows[i-1].op
+			}
+			// Run whether or not C2 to C7 marked it; their label stands.
+			if err := zonerec.CheckGuard(before, r.st, refLeaves, leaves, spent); err != nil && label == "" {
+				label = zonerec.Reason(err)
+			}
+			s.setCheck(r, label)
+			known[i] = &label
+		}
+		if *known[i] == "" {
+			ref, refLeaves, refRead = r, nil, false
+		}
+	}
+	return nil
+}
+
+// ownCheck reads a kept state's leaves back and applies checks C1 to C7:
+// the leaves, and the label of the check of C2 to C7 they fail, or "". The
+// caller does not hold s.mu.
+func (c *chain) ownCheck(ctx context.Context, st *zonerec.State) ([]*zonerec.Leaf, string, error) {
+	object, err := c.Object(ctx, st.Data(), st.Size())
+	if err != nil {
+		return nil, "", fmt.Errorf("ls_bdns: the leaves object: %w", err)
+	}
+	if object == nil {
+		return nil, "", errors.New("ls_bdns: the host cannot read the state's leaves object")
+	}
+	leaves, err := st.Check(object)
+	if err != nil {
+		f, ok := zonerec.Failed(err)
+		if !ok {
+			return nil, "", fmt.Errorf("ls_bdns: the leaves object: %w", err)
+		}
+		return leaves, f.Label(), nil
+	}
+	return leaves, "", nil
+}
+
+func (s *Service) setCheck(r *stateRow, label string) {
+	s.mu.Lock()
+	r.check = &label
+	s.mu.Unlock()
 }
 
 // pieceRows are an object's pieces in order, or nil while one is missing.
@@ -354,6 +590,12 @@ func (s *Service) OutputEvicted(_ context.Context, op *transaction.Outpoint) err
 				return nil
 			}
 		}
+		for k, r := range c.records {
+			if r.Outpoint == *op {
+				delete(c.records, k)
+				return nil
+			}
+		}
 		for _, m := range c.pieces {
 			for i, r := range m {
 				if r.op == *op {
@@ -422,8 +664,50 @@ func (s *Service) index(op transaction.Outpoint, topic string, beef []byte) erro
 			return err
 		}
 		return c.place(row, w, tx)
+	case zonerec.ClaimAttached, zonerec.ClaimHost:
+		s.prune(c)
+		return c.addRecord(tx, op, false, s.now().Unix())
 	}
 	return fmt.Errorf("an output that claims %q", claim)
+}
+
+// addRecord files an attached or host record in its place, its writer's,
+// kind's and name's, replacing a record there that expires earlier, as its
+// manager admitted it (spec section 12.7). At a restore, where the order of
+// admission is not known, a record past its expiry is left out, and of two
+// in one place the later expiry is kept, else the lowest txid. The caller
+// holds s.mu.
+func (c *chain) addRecord(tx *transaction.Transaction, op transaction.Outpoint, restoring bool, now int64) error {
+	if *tx.TxID() != op.Txid || int(op.Index) >= len(tx.Outputs) {
+		return errors.New("the BEEF's subject is not the outpoint's transaction")
+	}
+	k, err := zonerec.ReadKept(tx.Outputs[op.Index], op)
+	if err != nil {
+		return err
+	}
+	if k.Attached != nil && k.Attached.Zone != c.zone {
+		return errors.New("a record of another chain")
+	}
+	if k.Kind() == "" {
+		return fmt.Errorf("an attached record of kind %d", k.Attached.Kind)
+	}
+	if !k.Live(now) {
+		if restoring {
+			return nil
+		}
+		return errors.New("a record past its expiry")
+	}
+	key := keyOfKept(k)
+	if have := c.records[key]; have != nil && have.Outpoint != op && have.Live(now) {
+		switch {
+		case !restoring && have.Expiry() >= k.Expiry():
+			return fmt.Errorf("a record as late as %s in its place", have.Outpoint.String())
+		case restoring && (have.Expiry() > k.Expiry() || have.Expiry() == k.Expiry() && bytes.Compare(have.Outpoint.Txid[:], op.Txid[:]) <= 0):
+			return nil
+		}
+	}
+	c.records[key] = k
+	return nil
 }
 
 // addPiece files a leaves piece. The first piece of an object and an index
@@ -569,7 +853,7 @@ func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage
 		if c == nil || o.Beef == nil {
 			continue
 		}
-		if err := restore(ctx, c, found[c], o, storage); err != nil {
+		if err := restore(ctx, c, found[c], o, storage, s.now().Unix()); err != nil {
 			s.host.Log("ls_bdns could not restore a row", map[string]any{"outpoint": o.Outpoint.String(), "topic": o.Topic, "err": err.Error()})
 			continue
 		}
@@ -583,7 +867,7 @@ func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage
 	s.storage, s.buffered = storage, 0
 	for topic, f := range fresh {
 		if c := s.byTopic[topic]; c != nil {
-			c.displaced, c.pieces = f.displaced, f.pieces
+			c.displaced, c.pieces, c.records = f.displaced, f.pieces, f.records
 			c.keep(f.states)
 		}
 	}
@@ -592,14 +876,17 @@ func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage
 
 // restore files a piece, or walks a token back to seq 0, collecting every
 // state on the way. c is a chain no one else reads yet.
-func restore(ctx context.Context, c *chain, set map[transaction.Outpoint]*candidate, o bmodule.Output, storage bmodule.RestoreStorage) error {
+func restore(ctx context.Context, c *chain, set map[transaction.Outpoint]*candidate, o bmodule.Output, storage bmodule.RestoreStorage, now int64) error {
 	for o.Beef != nil {
 		w, tx, claim, err := subject(o.Beef, o.Outpoint)
 		if err != nil {
 			return err
 		}
-		if claim == zonerec.ClaimPiece {
+		switch claim {
+		case zonerec.ClaimPiece:
 			return c.addPiece(tx, o.Outpoint, true)
+		case zonerec.ClaimAttached, zonerec.ClaimHost:
+			return c.addRecord(tx, o.Outpoint, true, now)
 		}
 		if claim != zonerec.ClaimRecordSet && claim != zonerec.ClaimOrigin {
 			return fmt.Errorf("an output that claims %q", claim)
@@ -771,6 +1058,10 @@ type Query struct {
 	Name  *[]string `json:"name,omitempty"`
 	Type  uint16    `json:"type,omitempty"`
 	Scope string    `json:"scope,omitempty"`
+	// Host narrows a records question to the records about one host key,
+	// in 66 lower-case hex digits: members and findings that name it, its
+	// host record.
+	Host string `json:"host,omitempty"`
 }
 
 // The kinds of question.
@@ -779,10 +1070,21 @@ const (
 	KindLog    = "log"    // the chain's states from a seq onward, as outputs
 	KindLeaves = "leaves" // a state's leaves object: its pieces in order, as outputs
 	KindProof  = "proof"  // freeform: a proof for a name and type, or a whole name, against the latest state
+	// The live records of spec section 12.7, as outputs.
+	KindMembers    = "members"
+	KindHosts      = "hosts"
+	KindFindings   = "findings"
+	KindChallenges = "challenges"
 )
 
 // Kinds lists every kind, for documentation and metrics.
-var Kinds = []string{KindState, KindLog, KindLeaves, KindProof}
+var Kinds = []string{KindState, KindLog, KindLeaves, KindProof, KindMembers, KindHosts, KindFindings, KindChallenges}
+
+// recordKinds are the records each records question answers.
+var recordKinds = map[string]zonerec.Kind{
+	KindMembers: zonerec.KindMemberRecord, KindHosts: zonerec.KindHostRecord,
+	KindFindings: zonerec.KindFindingRecord, KindChallenges: zonerec.KindChallengeRecord,
+}
 
 // StateAnswer is the state answer, and the head of the proof answer: which
 // state the host answers from, and what a token's bytes do not show.
@@ -799,7 +1101,8 @@ type StateAnswer struct {
 	// Renderable is false when the state, or a state before it in the
 	// chain, has a critical extension this host does not know (Critical is
 	// the kind of the first such), or when the state itself fails one of
-	// checks C2 to C7 (Check is its label).
+	// checks C2 to C7 or the guard check (Check is its label, C2 to C7's
+	// when both apply).
 	Renderable bool    `json:"renderable"`
 	Critical   *uint64 `json:"critical,omitempty"`
 	Check      string  `json:"check,omitempty"`
@@ -829,7 +1132,7 @@ func ParseQuery(raw []byte) (*Query, error) {
 	}
 	var q Query
 	if err := json.Unmarshal(raw, &q); err != nil {
-		return nil, fmt.Errorf("ls_bdns: the query is not {kind, zone, from, limit, seq, name, type, scope}: %w", err)
+		return nil, fmt.Errorf("ls_bdns: the query is not {kind, zone, from, limit, seq, name, type, scope, host}: %w", err)
 	}
 	if _, ok := ParseZone(q.Zone); !ok {
 		return nil, errors.New("ls_bdns: a zone is 64 lower-case hex digits")
@@ -837,8 +1140,23 @@ func ParseQuery(raw []byte) (*Query, error) {
 	if q.Limit < 0 || q.Limit > MaxAnswer {
 		return nil, fmt.Errorf("ls_bdns: limit is 0 to %d", MaxAnswer)
 	}
+	if q.Host != "" {
+		b, err := hex.DecodeString(q.Host)
+		if err != nil || strings.ToLower(q.Host) != q.Host || zonerec.CheckKey(b) != nil {
+			return nil, errors.New("ls_bdns: a host is a key in 66 lower-case hex digits")
+		}
+		if q.Kind != KindMembers && q.Kind != KindFindings && q.Kind != KindHosts {
+			return nil, fmt.Errorf("ls_bdns: %s takes no host", q.Kind)
+		}
+	}
 	switch q.Kind {
 	case KindState, KindLog, KindLeaves:
+	case KindMembers, KindHosts, KindFindings, KindChallenges:
+		if q.Name != nil {
+			if err := zonerec.Name(*q.Name).Check(); err != nil {
+				return nil, fmt.Errorf("ls_bdns: name: %w", err)
+			}
+		}
 	case KindProof:
 		if q.Name == nil {
 			return nil, errors.New("ls_bdns: a proof needs a name, an array of labels")
@@ -861,14 +1179,14 @@ func ParseQuery(raw []byte) (*Query, error) {
 }
 
 // queryMembers are a question's members, spelled exactly so.
-var queryMembers = map[string]bool{"kind": true, "zone": true, "from": true, "limit": true, "seq": true, "name": true, "type": true, "scope": true}
+var queryMembers = map[string]bool{"kind": true, "zone": true, "from": true, "limit": true, "seq": true, "name": true, "type": true, "scope": true, "host": true}
 
 // members holds a question to one JSON object whose members are each one
 // of queryMembers, spelled exactly (encoding/json alone would take "KIND"
 // for "kind"), none twice (it would take the last), with nothing after it.
 func members(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	not := errors.New("ls_bdns: the query is not one JSON object {kind, zone, from, limit, seq, name, type, scope}")
+	not := errors.New("ls_bdns: the query is not one JSON object {kind, zone, from, limit, seq, name, type, scope, host}")
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return not
 	}
@@ -929,10 +1247,10 @@ func (s *Service) stateAnswer(c *chain, r *stateRow) StateAnswer {
 		Check: check, Held: uint64(len(c.states) - 1)}
 }
 
-// checkRow learns whether r fails one of checks C2 to C7, when that is not
-// yet known: its leaves object is read back and checked, outside the lock.
-// A state with an unknown critical extension is not checked (spec section
-// 12.4). The caller does not hold s.mu.
+// checkRow learns whether r fails one of checks C2 to C7 or the guard
+// check, when that is not yet known (verdicts), its leaves read back outside
+// the lock. A state with an unknown critical extension is not checked (spec
+// section 12.4). The caller does not hold s.mu.
 func (s *Service) checkRow(ctx context.Context, c *chain, r *stateRow) error {
 	s.mu.Lock()
 	known := r.check != nil || r.critical != nil
@@ -940,24 +1258,21 @@ func (s *Service) checkRow(ctx context.Context, c *chain, r *stateRow) error {
 	if known {
 		return nil
 	}
-	object, err := c.Object(ctx, r.st.Data(), r.st.Size())
-	if err != nil {
-		return fmt.Errorf("ls_bdns: the leaves object: %w", err)
-	}
-	if object == nil {
-		return errors.New("ls_bdns: the host cannot read the state's leaves object")
-	}
-	label := ""
-	if _, err := r.st.Check(object); err != nil {
-		f, ok := zonerec.Failed(err)
-		if !ok {
-			return fmt.Errorf("ls_bdns: the leaves object: %w", err)
-		}
-		label = f.Label()
+	if err := s.verdicts(ctx, c, r.st.Seq()+1); err != nil {
+		return err
 	}
 	s.mu.Lock()
-	r.check = &label
+	known = r.check != nil
 	s.mu.Unlock()
+	if known {
+		return nil
+	}
+	// r left the chain meanwhile: its own checks alone.
+	_, label, err := c.ownCheck(ctx, r.st)
+	if err != nil {
+		return err
+	}
+	s.setCheck(r, label)
 	return nil
 }
 
@@ -969,10 +1284,64 @@ func formulas(ops []transaction.Outpoint) *lookup.LookupAnswer {
 	return ans
 }
 
-// Lookup implements module.LookupService. log and leaves are formula
-// answers, outpoints the engine hydrates with their BEEF; state and proof
-// are freeform. A chain the host does not carry, or holds nothing of, is
-// an empty answer, never an error.
+// records answers a records question: the live records of its kind on the
+// chain, narrowed to a name and a host when the question names them, in
+// order (records names it), from the entry from, at most limit. The caller
+// holds s.mu.
+func (s *Service) records(c *chain, q *Query) *lookup.LookupAnswer {
+	s.prune(c)
+	kind := recordKinds[q.Kind]
+	var host []byte
+	if q.Host != "" {
+		host, _ = hex.DecodeString(q.Host)
+	}
+	var name zonerec.Name
+	if q.Name != nil {
+		name = zonerec.Name(*q.Name)
+	}
+	now := s.now().Unix()
+	// The hosts that live members at the name name, for a hosts question.
+	var at map[string]bool
+	if kind == zonerec.KindHostRecord && q.Name != nil {
+		at = map[string]bool{}
+		for k, r := range c.records {
+			if k.kind == zonerec.KindMemberRecord && r.Live(now) && r.Name().Equal(name) {
+				at[string(r.Names)] = true
+			}
+		}
+	}
+	var out []*zonerec.Kept
+	for k, r := range c.records {
+		switch {
+		case k.kind != kind, !r.Live(now):
+		case kind == zonerec.KindHostRecord && (host != nil && !bytes.Equal(r.Writer(), host) || at != nil && !at[k.writer]):
+		case kind != zonerec.KindHostRecord && (q.Name != nil && !r.Name().Equal(name) || host != nil && !bytes.Equal(r.Names, host)):
+		default:
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i].Name().KeyPrefix(), out[j].Name().KeyPrefix()
+		if d := bytes.Compare(a, b); d != 0 {
+			return d < 0
+		}
+		return bytes.Compare(out[i].Writer(), out[j].Writer()) < 0
+	})
+	limit := q.Limit
+	if limit == 0 {
+		limit = MaxAnswer
+	}
+	var ops []transaction.Outpoint
+	for i := q.From; i < uint64(len(out)) && len(ops) < limit; i++ {
+		ops = append(ops, out[i].Outpoint)
+	}
+	return formulas(ops)
+}
+
+// Lookup implements module.LookupService. log, leaves and the records
+// questions are formula answers, outpoints the engine hydrates with their
+// BEEF; state and proof are freeform. A chain the host does not carry, or
+// holds nothing of, is an empty answer, never an error.
 func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup.LookupAnswer, error) {
 	if q == nil || q.Service != zonerec.LookupService {
 		return nil, fmt.Errorf("ls_bdns: not a question for %s", zonerec.LookupService)
@@ -987,6 +1356,13 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 	}
 	s.mu.Lock()
 	c := s.chains[zone]
+	if _, ok := recordKinds[query.Kind]; ok {
+		defer s.mu.Unlock()
+		if c == nil {
+			return formulas(nil), nil
+		}
+		return s.records(c, query), nil
+	}
 	s.mu.Unlock()
 	if c != nil {
 		s.refresh(ctx, c)
@@ -1129,15 +1505,17 @@ func (*Service) GetDocumentation() string {
 		"# " + zonerec.LookupService,
 		"",
 		"Answers every bdns chain this host carries (bdns docs/spec.md section 13). A query is JSON",
-		"`{kind, zone, from, limit, seq, name, type, scope}`: `state` (freeform: the latest state the host",
-		"answers from, whether its token is mined and whether it can be rendered), `log` (the chain's",
+		"`{kind, zone, from, limit, seq, name, type, scope, host}`: `state` (freeform: the latest state the",
+		"host answers from, whether its token is mined and whether it can be rendered), `log` (the chain's",
 		"states from `from`, as outputs), `leaves` (the pieces of a state's leaves object in order, as",
-		"outputs) and `proof` (freeform: a proof of presence or absence for a name and type, or for a",
-		"whole name, against the latest state).",
+		"outputs), `proof` (freeform: a proof of presence or absence for a name and type, or for a",
+		"whole name, against the latest state), and `members`, `findings`, `challenges` and `hosts` (the",
+		"live records on carriers, as outputs, at `name` and about `host` when the question names them;",
+		"`hosts` with a `name` is the host records of the hosts the live members at that name name).",
 	}, "\n")
 }
 
 // GetMetaData implements module.LookupService.
 func (*Service) GetMetaData() *overlay.MetaData {
-	return &overlay.MetaData{Name: zonerec.LookupService, Description: "bdns chains: states, leaves and proofs."}
+	return &overlay.MetaData{Name: zonerec.LookupService, Description: "bdns chains: states, leaves, proofs, members and host records."}
 }
