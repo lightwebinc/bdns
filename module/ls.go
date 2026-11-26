@@ -1002,6 +1002,9 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 			return nil, err
 		}
 		s.mu.Lock()
+		// The chain may have moved while the lock was let go: answer
+		// the latest state as it is now.
+		latest = s.latest(c)
 	}
 	if latest == nil {
 		s.mu.Unlock()

@@ -407,6 +407,12 @@ func (r *Reader) Leaves(ctx context.Context, s *Seen) ([]*zonerec.Leaf, error) {
 func (r *Reader) Opened(ctx context.Context, s *Seen) ([]*zonerec.Leaf, *CheckError, error) {
 	key := s.St.Data()
 	if o, ok := r.objects[key]; ok {
+		if o.check != nil && o.check.Seq != s.St.Seq() {
+			// Another state of the same object: the same verdict, its own seq.
+			c := *o.check
+			c.Seq = s.St.Seq()
+			return o.leaves, &c, nil
+		}
 		return o.leaves, o.check, nil
 	}
 	seq := s.St.Seq()
