@@ -5,6 +5,8 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.2.0 - 2026-11-26
+
 ### Added
 
 - `bdns create` and `bdns origin add` print the renderer's zone entry,
