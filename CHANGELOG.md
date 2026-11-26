@@ -5,6 +5,8 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.1.1 - 2026-11-26
+
 ### Fixed
 
 - A chain whose first token a host took already mined did not verify: the
