@@ -93,7 +93,7 @@ func origin(t testing.TB) (*Origin, []byte) {
 	return o, object
 }
 
-func member() *Member { return &Member{Host: key33(5), Rule: RuleAdvert} }
+func member() *Member { return &Member{Host: key33(5)} }
 
 func attached() *Attached {
 	body, _ := member().Encode()
@@ -106,6 +106,7 @@ func host() *Host {
 		Addresses: [][]byte{append([]byte{0x20, 0x01, 0x0d, 0xb8}, make([]byte, 12)...), {192, 0, 2, 10}},
 		Port:      853, Protocols: []string{"doq", "dot", "h3"},
 		CA: "ca.example.org", Account: "https://ca.example.org/acct/1", Location: "LAX", Expiry: 1795549580,
+		Methods: []string{"dns-01", "http-01"},
 	}
 }
 
@@ -303,9 +304,11 @@ func TestOriginRefusals(t *testing.T) {
 }
 
 func TestAttachedRefusals(t *testing.T) {
-	bad, _ := cbor.Encode(cbor.Map{{Key: uint64(1), Val: key33(5)}, {Key: uint64(2), Val: uint64(1)}, {Key: uint64(3), Val: uint64(1)}})
-	rule3, _ := cbor.Encode(cbor.Map{{Key: uint64(1), Val: key33(5)}, {Key: uint64(2), Val: uint64(3)}})
-	anyone, _ := cbor.Encode(cbor.Map{{Key: uint64(1), Val: AnyoneKey}, {Key: uint64(2), Val: uint64(1)}})
+	// The member body of the first draft, with a rule: version 2 moved the
+	// rule to the zone's member rule leaf.
+	withRule, _ := cbor.Encode(cbor.Map{{Key: uint64(1), Val: key33(5)}, {Key: uint64(2), Val: uint64(1)}})
+	key2, _ := cbor.Encode(cbor.Map{{Key: uint64(2), Val: key33(5)}})
+	anyone, _ := cbor.Encode(cbor.Map{{Key: uint64(1), Val: AnyoneKey}})
 	for _, tc := range []struct {
 		name   string
 		edit   func(*Attached)
@@ -320,8 +323,8 @@ func TestAttachedRefusals(t *testing.T) {
 		{"expiry over 2^53 - 1", func(a *Attached) { a.Expiry = MaxSafe + 1 }, "range"},
 		{"body over the bound", func(a *Attached) { a.Kind, a.Body = KindReport, make([]byte, MaxBody+1) }, "range"},
 		{"member with no body", func(a *Attached) { a.Body = nil }, "member"},
-		{"member with a third key", func(a *Attached) { a.Body = bad }, "member"},
-		{"member with rule 3", func(a *Attached) { a.Body = rule3 }, "member"},
+		{"member with a rule", func(a *Attached) { a.Body = withRule }, "member"},
+		{"member under key 2", func(a *Attached) { a.Body = key2 }, "member"},
 		{"member naming the anyone key", func(a *Attached) { a.Body = anyone }, "key"},
 	} {
 		a := attached()
@@ -334,7 +337,7 @@ func TestAttachedRefusals(t *testing.T) {
 	if _, err := DecodeAttached(reencode(t, a.fields(), AKName, "www", false)); Reason(err) != "type" {
 		t.Errorf("name as text: %v", err)
 	}
-	for _, kind := range []uint64{KindNameserver, KindOutcome, 8, 65535} {
+	for _, kind := range []uint64{KindNameserver, KindOutcome, 9, 65535} {
 		a.Kind, a.Name, a.Body = kind, nil, []byte{0xff}
 		if _, err := a.Encode(); err != nil {
 			t.Errorf("kind %d: another kind's body is opaque: %v", kind, err)
@@ -372,6 +375,13 @@ func TestHostRefusals(t *testing.T) {
 		{"location in lower case", func(h *Host) { h.Location = "lax" }, "location"},
 		{"location of four letters", func(h *Host) { h.Location = "LAXX" }, "location"},
 		{"expiry over 2^53 - 1", func(h *Host) { h.Expiry = MaxSafe + 1 }, "range"},
+		{"methods with no authority", func(h *Host) { h.CA, h.Account = "", "" }, "methods"},
+		{"methods not ascending", func(h *Host) { h.Methods = []string{"http-01", "dns-01"} }, "methods"},
+		{"a method twice", func(h *Host) { h.Methods = []string{"dns-01", "dns-01"} }, "methods"},
+		{"a method in upper case", func(h *Host) { h.Methods = []string{"DNS-01"} }, "methods"},
+		{"a method ending in a hyphen", func(h *Host) { h.Methods = []string{"dns-"} }, "methods"},
+		{"a method of 33 bytes", func(h *Host) { h.Methods = []string{strings.Repeat("a", 33)} }, "methods"},
+		{"methods over the bound", func(h *Host) { h.Methods = []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} }, "list"},
 	} {
 		h := host()
 		tc.edit(h)
@@ -390,12 +400,13 @@ func TestHostRefusals(t *testing.T) {
 		{"an address as text", HKAddresses, []cbor.Value{"192.0.2.1"}, "type"},
 		{"a protocol as bytes", HKProtocols, []cbor.Value{[]byte("h3")}, "type"},
 		{"ca as bytes", HKCA, []byte{}, "type"},
+		{"a method as bytes", HKMethods, []cbor.Value{[]byte("dns-01")}, "type"},
 	} {
 		if _, err := DecodeHost(reencode(t, h.fields(), tc.k, tc.v, false)); Reason(err) != tc.reason {
 			t.Errorf("%s: %v (%s), want %s", tc.name, err, Reason(err), tc.reason)
 		}
 	}
-	h.Protocols, h.CA, h.Account, h.Location = nil, "", "", ""
+	h.Protocols, h.CA, h.Account, h.Location, h.Methods = nil, "", "", "", nil
 	if _, err := h.Encode(); err != nil {
 		t.Errorf("the optional fields empty: %v", err)
 	}

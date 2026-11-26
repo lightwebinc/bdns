@@ -24,11 +24,14 @@ const (
 
 	KeyIDState  = "state"  // token lock and field signature
 	KeyIDChain  = "chain"  // the outputs of the tree that pays for a chain's first token
-	KeyIDAttach = "attach" // attached record lock and field signature
-	KeyIDHost   = "host"   // host record lock and field signature
+	KeyIDAttach = "attach" // an attached record's carrier lock and field signature, and its funding tree
+	KeyIDHost   = "host"   // a host record's carrier lock and field signature, and its funding tree
+	KeyIDGuard  = "guard"  // a guard's field signature, under the chain's own protocol
 )
 
-// The tags a script carries before its record.
+// The tags a script carries before its record. TagAttached and TagHost are
+// retired: version 2 carries those records on carriers, claimed by their
+// magic, and an output that claims either tag is refused (unsupported).
 var (
 	TagRecordSet = []byte{0x62, 0x64, 0x01}
 	TagFunding   = []byte{0x62, 0x64, 0x02}

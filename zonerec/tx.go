@@ -108,12 +108,16 @@ const (
 	ClaimHost      Claim = "host"
 	ClaimPiece     Claim = "leaves"
 	ClaimFunding   Claim = "funding"
+	// ClaimRetired is an output that claims the retired attached or host
+	// record tag, 62 64 04 or 62 64 05: a form no writer makes.
+	ClaimRetired Claim = "retired"
 )
 
 // Classify says what a locking script claims, reading only its first push
-// after <33-byte key> OP_CHECKSIG: a token's, an attached record's or a
-// host record's tag; the start of a leaves piece; or, for the whole 40-byte
-// script <key> OP_CHECKSIG <tag> OP_DROP, the funding tag.
+// after <33-byte key> OP_CHECKSIG: a token's tag; the start of a leaves
+// piece, an attached record or a host record, each a carrier's one field;
+// a retired tag; or, for the whole 40-byte script <key> OP_CHECKSIG <tag>
+// OP_DROP, the funding tag.
 func Classify(s []byte) Claim {
 	p, ok := pushdrop.FirstPush(s)
 	if !ok {
@@ -126,14 +130,26 @@ func Classify(s []byte) Claim {
 		return ClaimRecordSet
 	case bytes.Equal(p, TagOrigin):
 		return ClaimOrigin
-	case bytes.Equal(p, TagAttached):
-		return ClaimAttached
-	case bytes.Equal(p, TagHost):
-		return ClaimHost
+	case bytes.Equal(p, TagAttached), bytes.Equal(p, TagHost):
+		return ClaimRetired
 	case record.Claims(p, MagicPiece):
 		return ClaimPiece
+	case record.Claims(p, MagicAttached):
+		return ClaimAttached
+	case record.Claims(p, MagicHost):
+		return ClaimHost
 	}
 	return ClaimNone
+}
+
+// MemberDerivation is the derivation of keyID under the attached and host
+// records' protocol, [1, "bdns member"], with counterparty anyone: KeyIDAttach
+// for an attached record's carrier and funding tree, KeyIDHost for a host
+// record's.
+func MemberDerivation(keyID string) pushdrop.Derivation {
+	return pushdrop.Derivation{
+		Protocol: wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryApp, Protocol: ProtocolMember}, KeyID: keyID,
+	}
 }
 
 // State is one state of either chain, read through what the two share.
@@ -266,8 +282,8 @@ func (s *State) UnknownCritical(known func(kind uint64) bool) (uint64, bool) {
 	return s.Set.UnknownCritical(known)
 }
 
-// Check applies checks C1 to C6 to the state and its leaves object. A
-// refusal by C2 to C6 is a CheckFailure, returned with the leaves.
+// Check applies checks C1 to C7 to the state and its leaves object. A
+// refusal by C2 to C7 is a CheckFailure, returned with the leaves.
 func (s *State) Check(object []byte) ([]*Leaf, error) {
 	if s.Origin != nil {
 		return s.Origin.Check(object)

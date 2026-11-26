@@ -54,7 +54,7 @@ type stateRow struct {
 	mined    bool
 	height   uint32  // 0 while not known mined
 	critical *uint64 // an unknown critical extension's kind
-	// check is the label of the check of C2 to C6 the state fails, "" when
+	// check is the label of the check of C2 to C7 the state fails, "" when
 	// it fails none, nil while not yet known (after a restore, until a
 	// question reads its leaves).
 	check *string
@@ -98,7 +98,7 @@ type chain struct {
 	// named counts the kept states that commit to each object.
 	named map[objKey]int
 	build *treeBuild
-	// checked are the verdicts of checks C2 to C6 the topic's manager
+	// checked are the verdicts of checks C2 to C7 the topic's manager
 	// reached on tokens it admitted, until each is indexed.
 	checked map[transaction.Outpoint]string
 }
@@ -799,7 +799,7 @@ type StateAnswer struct {
 	// Renderable is false when the state, or a state before it in the
 	// chain, has a critical extension this host does not know (Critical is
 	// the kind of the first such), or when the state itself fails one of
-	// checks C2 to C6 (Check is its label).
+	// checks C2 to C7 (Check is its label).
 	Renderable bool    `json:"renderable"`
 	Critical   *uint64 `json:"critical,omitempty"`
 	Check      string  `json:"check,omitempty"`
@@ -929,7 +929,7 @@ func (s *Service) stateAnswer(c *chain, r *stateRow) StateAnswer {
 		Check: check, Held: uint64(len(c.states) - 1)}
 }
 
-// checkRow learns whether r fails one of checks C2 to C6, when that is not
+// checkRow learns whether r fails one of checks C2 to C7, when that is not
 // yet known: its leaves object is read back and checked, outside the lock.
 // A state with an unknown critical extension is not checked (spec section
 // 12.4). The caller does not hold s.mu.

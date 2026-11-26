@@ -24,7 +24,9 @@ const (
 	RKAccepts    = 10 // commitments to origins: distinct, ascending
 	RKExtensions = 11 // extensions: distinct and ascending by kind
 	RKLapse      = 12 // Unix seconds after which an unmined state is not believed
-	RKLast       = RKLapse
+	RKGuard      = 13 // optional: the second key from this state on (section 5.1)
+	RKGuardSig   = 14 // optional: the previous state's guard's field signature
+	RKLast       = RKGuardSig
 )
 
 // Extension is one extension of a state: a kind, whether a reader that does
@@ -54,6 +56,10 @@ type RecordSet struct {
 	Accepts    [][32]byte
 	Extensions []Extension
 	Lapse      uint64
+	// Guard and GuardSig are keys 13 and 14, nil when absent: a version 1
+	// state has neither.
+	Guard    []byte
+	GuardSig []byte
 	// Extra holds keys above RKLast, verbatim.
 	Extra cbor.Map
 }
@@ -67,7 +73,7 @@ func extensionValues(x []Extension) []cbor.Value {
 }
 
 func (s *RecordSet) fields() cbor.Map {
-	return cbor.Map{
+	m := cbor.Map{
 		{Key: uint64(RKMagic), Val: MagicRecordSet},
 		{Key: uint64(RKID), Val: b32(s.ID)},
 		{Key: uint64(RKSeq), Val: s.Seq},
@@ -82,6 +88,34 @@ func (s *RecordSet) fields() cbor.Map {
 		{Key: uint64(RKExtensions), Val: extensionValues(s.Extensions)},
 		{Key: uint64(RKLapse), Val: s.Lapse},
 	}
+	return appendGuard(m, RKGuard, RKGuardSig, s.Guard, s.GuardSig)
+}
+
+// appendGuard writes the two optional guard keys, each only when present.
+func appendGuard(m cbor.Map, kg, ks uint64, guard, sig []byte) cbor.Map {
+	if guard != nil {
+		m = append(m, cbor.Pair{Key: kg, Val: append([]byte{}, guard...)})
+	}
+	if sig != nil {
+		m = append(m, cbor.Pair{Key: ks, Val: append([]byte{}, sig...)})
+	}
+	return m
+}
+
+// readGuard reads the two optional guard keys: a key, and a byte string of
+// 1 to MaxGuardSig bytes. Strict DER is the guard check's.
+func readGuard(f *record.Fields, kg, ks uint64) (guard, sig []byte, err error) {
+	if f.Has(kg) {
+		if guard, err = readKey33(f, kg); err != nil {
+			return nil, nil, err
+		}
+	}
+	if f.Has(ks) {
+		if sig, err = f.BytesRange(ks, 1, MaxGuardSig); err != nil {
+			return nil, nil, err
+		}
+	}
+	return guard, sig, nil
 }
 
 // Encode writes the record canonically. It refuses what DecodeRecordSet
@@ -145,6 +179,9 @@ func DecodeRecordSet(raw []byte) (*RecordSet, error) {
 		return nil, err
 	}
 	if s.Lapse, err = f.Uint(RKLapse, 1, MaxSafe); err != nil {
+		return nil, err
+	}
+	if s.Guard, s.GuardSig, err = readGuard(f, RKGuard, RKGuardSig); err != nil {
 		return nil, err
 	}
 	if s.Seq == 0 && !bytes.Equal(s.Owner, s.Genesis) {

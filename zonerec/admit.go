@@ -121,7 +121,7 @@ type Admission struct {
 	Spends   transaction.Outpoint
 	Replaces *transaction.Outpoint
 	Critical *uint64
-	// Check is the label of the check of C2 to C6 the state fails, or "":
+	// Check is the label of the check of C2 to C7 the state fails, or "":
 	// such a state is admitted and is not rendered (spec section 12.2).
 	Check string
 	// For a leaves piece: the piece and its funding outpoint.
@@ -202,7 +202,10 @@ func decide(ctx context.Context, w *chaintoken.Wire, tx *transaction.Transaction
 			tokens = append(tokens, i)
 		case ClaimPiece:
 			pieces = append(pieces, i)
-		case ClaimAttached, ClaimHost:
+		case ClaimAttached, ClaimHost, ClaimRetired:
+			// Version 2 admits attached and host records on carriers
+			// (spec section 12.7); this host does not yet, and never
+			// admits the retired tags.
 			later = true
 		}
 	}
@@ -388,7 +391,7 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 		return nil
 	}
 	// C1 refuses: the host does not hold the object the state commits to. C2
-	// to C6 admit and mark: the chain stays whole, and this state alone is
+	// to C7 admit and mark: the chain stays whole, and this state alone is
 	// not rendered.
 	if _, err = s.Check(object); err != nil {
 		f, ok := Failed(err)

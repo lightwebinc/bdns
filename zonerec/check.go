@@ -15,6 +15,7 @@ const (
 	TypeSOA        = 6
 	TypePTR        = 12
 	TypeMX         = 15
+	TypeTXT        = 16
 	TypeAAAA       = 28
 	TypeSRV        = 33
 	TypeDNAME      = 39
@@ -67,7 +68,7 @@ func (l *Leaf) names(name Name) bool {
 	return false
 }
 
-// CheckLeaves applies checks C3 to C6 of spec section 8 to one state's
+// CheckLeaves applies checks C3 to C7 of spec section 8 to one state's
 // leaves, in that order, each over all the leaves in the order given, and
 // returns the first refusal:
 //
@@ -76,6 +77,9 @@ func (l *Leaf) names(name Name) bool {
 //	                    name with another type under the same scope
 //	C5 ErrCut           a leaf at or below a name with an NS leaf, off the apex
 //	C6 ErrNoName        a record of a type that names a host with no name part
+//	C7 ErrMemberRule    a member rule leaf that is malformed, at a wildcard,
+//	                    or at a name with an A, AAAA or CNAME leaf under the
+//	                    same scope
 //
 // C5 reads a delegation as cutting every leaf an origin could answer beside
 // it: of the same scope, or with either scope empty. It lets through the NS
@@ -83,7 +87,7 @@ func (l *Leaf) names(name Name) bool {
 // record of the cut gives as a single name part relative to the origin.
 func CheckLeaves(leaves []*Leaf) error { return checkLeaves(leaves, false) }
 
-// CheckAnswer applies C3 to C6 to what an origin answers: the leaves are
+// CheckAnswer applies C3 to C7 to what an origin answers: the leaves are
 // one zone, so C4 and C5 hold whatever scope a leaf was written with.
 func CheckAnswer(leaves []*Leaf) error { return checkLeaves(leaves, true) }
 
@@ -147,7 +151,7 @@ func checkLeaves(leaves []*Leaf, merged bool) error {
 			}
 		}
 	}
-	return nil
+	return checkMemberRules(leaves, scope)
 }
 
 // underCut reports whether the NS leaves of one name, at or above l's,
@@ -179,7 +183,7 @@ func (l *Leaf) underCut(ns []*Leaf, atCut, merged bool) bool {
 //	    (the decoder's own refusal), and holds count leaves under root
 //	    (ErrMismatch)
 //	C2  for an origin, no leaf has a scope (ErrScope)
-//	C3 to C6  CheckLeaves
+//	C3 to C7  CheckLeaves
 func check(object []byte, own bool, maxCount, maxSize int, data, root [32]byte, size, count uint64) ([]*Leaf, error) {
 	if uint64(len(object)) != size {
 		return nil, fmt.Errorf("%w: %d bytes, the state says %d", ErrMismatch, len(object), size)
@@ -214,12 +218,12 @@ func check(object []byte, own bool, maxCount, maxSize int, data, root [32]byte, 
 	return leaves, nil
 }
 
-// CheckFailure is a refusal by one of checks C2 to C6 (spec section 8): the
+// CheckFailure is a refusal by one of checks C2 to C7 (spec section 8): the
 // leaves object is the state's (C1 holds), and what it holds may not be
 // rendered. A host admits such a state and keeps it for the chain's
 // continuity (spec section 12.2).
 type CheckFailure struct {
-	// Number is the check, "C2" to "C6".
+	// Number is the check, "C2" to "C7".
 	Number string
 	Err    error
 }
@@ -230,7 +234,7 @@ func (e *CheckFailure) Unwrap() error { return e.Err }
 // Label is the check's label (Reason).
 func (e *CheckFailure) Label() string { return Reason(e.Err) }
 
-// Failed reports whether err is a refusal by one of checks C2 to C6, and
+// Failed reports whether err is a refusal by one of checks C2 to C7, and
 // which.
 func Failed(err error) (*CheckFailure, bool) {
 	var f *CheckFailure
@@ -249,18 +253,20 @@ func checkNumber(err error) string {
 		return "C4"
 	case errors.Is(err, ErrCut):
 		return "C5"
+	case errors.Is(err, ErrMemberRule):
+		return "C7"
 	}
 	return "C6"
 }
 
-// Check applies checks C1 and C3 to C6 of spec section 8 to the state and
+// Check applies checks C1 and C3 to C7 of spec section 8 to the state and
 // its leaves object, and returns the leaves or the first refusal. A refusal
-// by C2 to C6 is a CheckFailure, returned with the leaves.
+// by C2 to C7 is a CheckFailure, returned with the leaves.
 func (s *RecordSet) Check(object []byte) ([]*Leaf, error) {
 	return check(object, false, MaxSetCount, MaxSetSize, s.Data, s.Root, s.Size, s.Count)
 }
 
-// Check applies checks C1 to C6 to an origin state and its own leaves
+// Check applies checks C1 to C7 to an origin state and its own leaves
 // object.
 func (o *Origin) Check(object []byte) ([]*Leaf, error) {
 	return check(object, true, MaxOriginCount, MaxOriginSize, o.Data, o.Root, o.Size, o.Count)

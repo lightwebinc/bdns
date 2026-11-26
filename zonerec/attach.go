@@ -7,8 +7,8 @@ import (
 	"github.com/lightwebinc/bcommon/record"
 )
 
-// The attached record's keys (docs/spec.md section 9). It is the payload
-// of a PushDrop signed by its writer. Version 1 admits no kind.
+// The attached record's keys (docs/spec.md section 9). It rides a carrier
+// signed by its writer (section 12.7).
 const (
 	AKMagic  = 0
 	AKZone   = 1 // the identifier of the record set or origin it attaches to
@@ -20,8 +20,8 @@ const (
 	AKLast   = AKBody
 )
 
-// The assigned kinds of an attached record. Only a member's body has a form
-// in this version.
+// The assigned kinds of an attached record. A member's, a finding's and a
+// challenge text's bodies have a form; every other kind's is opaque.
 const (
 	KindMember     = 1
 	KindNameserver = 2 // a nameserver advertisement
@@ -30,7 +30,31 @@ const (
 	KindFinding    = 5
 	KindReport     = 6
 	KindOutcome    = 7
+	KindChallenge  = 8 // texts for _acme-challenge.<name>
 )
+
+// How far ahead of a host's clock a record's expiry may be (spec sections 9
+// and 10): a host refuses one further ahead (section 12.7).
+const (
+	AheadMember    = 3600  // a member: one hour
+	AheadFinding   = 3600  // a finding: one hour
+	AheadChallenge = 600   // a challenge text: ten minutes
+	AheadHost      = 86400 // a host record: one day
+)
+
+// Ahead is how far ahead of a host's clock an attached record of kind may
+// expire, in seconds, and false for a kind version 2 does not admit.
+func Ahead(kind uint64) (uint64, bool) {
+	switch kind {
+	case KindMember:
+		return AheadMember, true
+	case KindFinding:
+		return AheadFinding, true
+	case KindChallenge:
+		return AheadChallenge, true
+	}
+	return 0, false
+}
 
 // Attached is a record attached to a record set or an origin.
 type Attached struct {
@@ -68,9 +92,9 @@ func (a *Attached) Encode() ([]byte, error) {
 	return out, nil
 }
 
-// DecodeAttached reads an attached record's payload, key by key. A member's
-// body is held to the member form; every other kind's body is opaque to
-// this version and only bounded.
+// DecodeAttached reads an attached record's payload, key by key. A member's,
+// a finding's and a challenge text's bodies are held to their forms; every
+// other kind's body is opaque and only bounded.
 func DecodeAttached(raw []byte) (*Attached, error) {
 	f, err := record.Decode(raw, MaxRecord, AKLast, MagicAttached)
 	if err != nil {
@@ -103,71 +127,16 @@ func DecodeAttached(raw []byte) (*Attached, error) {
 	if len(body) != 0 {
 		a.Body = body
 	}
-	if a.Kind == KindMember {
-		if _, err := DecodeMember(a.Body); err != nil {
-			return nil, err
-		}
+	switch a.Kind {
+	case KindMember:
+		_, err = DecodeMember(a.Body)
+	case KindFinding:
+		_, err = DecodeFinding(a.Body)
+	case KindChallenge:
+		_, err = DecodeChallenge(a.Body)
 	}
-	return a, nil
-}
-
-// The member body's keys and rules.
-const (
-	MKHost = 1 // the host's key, 33 bytes
-	MKRule = 2 // RuleGrant or RuleAdvert
-
-	RuleGrant  = 1
-	RuleAdvert = 2
-)
-
-// Member is the body of an attached record of kind member: the canonical
-// CBOR map {1: host key, 2: rule}, and no other key. A different body is a
-// different kind.
-type Member struct {
-	Host []byte
-	Rule uint64
-}
-
-// Encode writes the body canonically, refusing what DecodeMember refuses.
-func (m *Member) Encode() ([]byte, error) {
-	out, err := cbor.Encode(cbor.Map{
-		{Key: uint64(MKHost), Val: append([]byte{}, m.Host...)},
-		{Key: uint64(MKRule), Val: m.Rule},
-	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrMember, err)
-	}
-	if _, err := DecodeMember(out); err != nil {
 		return nil, err
 	}
-	return out, nil
-}
-
-// DecodeMember reads a member body.
-func DecodeMember(raw []byte) (*Member, error) {
-	if len(raw) > MaxBody {
-		return nil, fmt.Errorf("%w: %d bytes", ErrMember, len(raw))
-	}
-	v, err := cbor.DecodeValue(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrMember, err)
-	}
-	m, ok := v.(cbor.Map)
-	if !ok || len(m) != 2 {
-		return nil, fmt.Errorf("%w: not a map of two keys", ErrMember)
-	}
-	k1, ok1 := m[0].Key.(uint64)
-	k2, ok2 := m[1].Key.(uint64)
-	host, ok3 := m[0].Val.([]byte)
-	rule, ok4 := m[1].Val.(uint64)
-	if !ok1 || !ok2 || !ok3 || !ok4 || k1 != MKHost || k2 != MKRule {
-		return nil, fmt.Errorf("%w: not {1: host key, 2: rule}", ErrMember)
-	}
-	if CheckKey(host) != nil {
-		return nil, fieldErr(ErrKey, MKHost)
-	}
-	if rule != RuleGrant && rule != RuleAdvert {
-		return nil, fmt.Errorf("%w: no rule %d", ErrMember, rule)
-	}
-	return &Member{Host: host, Rule: rule}, nil
+	return a, nil
 }

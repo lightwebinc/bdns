@@ -9,8 +9,9 @@ import (
 	"github.com/lightwebinc/bcommon/record"
 )
 
-// The host record's keys (docs/spec.md section 10). It is the payload of a
-// PushDrop signed by the host's key. Version 1 admits none.
+// The host record's keys (docs/spec.md section 10). It rides a carrier
+// signed by the host's key (section 12.7), on the topic of the zone whose
+// member names it.
 const (
 	HKMagic     = 0
 	HKHost      = 1 // the host's key, 33 bytes
@@ -21,7 +22,11 @@ const (
 	HKAccount   = 6 // the account URI at that authority, at most 512 bytes; "" when there is no authority
 	HKLocation  = 7 // an IATA metro code, three upper-case letters, or ""
 	HKExpiry    = 8 // Unix seconds after which it is not believed
-	HKLast      = HKExpiry
+	HKMethods   = 9 // 0 to 8 ACME validation methods (RFC 8657), distinct, ascending; none when there is no authority
+	HKLast      = HKMethods
+
+	MaxMethods = 8
+	MaxMethod  = 32
 )
 
 // Host is a host's claim of where it answers.
@@ -34,12 +39,16 @@ type Host struct {
 	Account   string
 	Location  string
 	Expiry    uint64
+	Methods   []string
 	Extra     cbor.Map
 }
 
 var (
 	iata        = regexp.MustCompile(`^[A-Z]{3}$`)
 	domainLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// method is RFC 8657's label in lower case: a letter or digit, then
+	// letters, digits and hyphens, never ending in a hyphen.
+	method = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 )
 
 // mapped starts an IPv4-mapped IPv6 address, ::ffff:0:0/96.
@@ -69,10 +78,7 @@ func (h *Host) fields() cbor.Map {
 	for i, a := range h.Addresses {
 		addrs[i] = append([]byte{}, a...)
 	}
-	protos := make([]cbor.Value, len(h.Protocols))
-	for i, p := range h.Protocols {
-		protos[i] = p
-	}
+	protos := texts(h.Protocols)
 	return cbor.Map{
 		{Key: uint64(HKMagic), Val: MagicHost},
 		{Key: uint64(HKHost), Val: append([]byte{}, h.Host...)},
@@ -83,7 +89,16 @@ func (h *Host) fields() cbor.Map {
 		{Key: uint64(HKAccount), Val: h.Account},
 		{Key: uint64(HKLocation), Val: h.Location},
 		{Key: uint64(HKExpiry), Val: h.Expiry},
+		{Key: uint64(HKMethods), Val: texts(h.Methods)},
 	}
+}
+
+func texts(a []string) []cbor.Value {
+	out := make([]cbor.Value, len(a))
+	for i, t := range a {
+		out[i] = t
+	}
+	return out
 }
 
 // Encode writes the payload canonically, refusing what DecodeHost refuses.
@@ -175,6 +190,23 @@ func DecodeHost(raw []byte) (*Host, error) {
 	}
 	if h.Expiry, err = f.Uint(HKExpiry, 1, MaxSafe); err != nil {
 		return nil, err
+	}
+	methods, err := f.Array(HKMethods, MaxMethods)
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range methods {
+		m, ok := v.(string)
+		if !ok {
+			return nil, fieldErr(record.ErrType, HKMethods)
+		}
+		if !method.MatchString(m) || i > 0 && h.Methods[i-1] >= m {
+			return nil, fieldErr(ErrMethods, HKMethods)
+		}
+		h.Methods = append(h.Methods, m)
+	}
+	if len(h.Methods) != 0 && h.CA == "" {
+		return nil, fieldErr(ErrMethods, HKMethods)
 	}
 	return h, nil
 }

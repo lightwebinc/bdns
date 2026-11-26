@@ -96,7 +96,7 @@ outputs are already there, and every command says so.
 | 2 | a command line or a configuration that cannot be used |
 | 3 | not mined yet: a transaction this command needs mined has no block. Nothing was built on it; run the command again after the block, or with `-wait` |
 | 4 | the pool is too shallow: the depths are printed, and `bdns fund` builds it |
-| 5 | a static check refused the state: the check's label is printed, and nothing was signed. For `show` and `prove`: the chain's latest state fails one of checks C2 to C6 (spec section 8). It is printed with the check, and is not rendered |
+| 5 | a static check refused the state: the check's label is printed, and nothing was signed. For `show` and `prove`: the chain's latest state fails one of checks C2 to C7 (spec section 8). It is printed with the check, and is not rendered |
 | 6 | what a host answered does not verify, or a proof does not hold |
 | 7 | an overlay host did not take what was published: the state is kept and mined all the same, and `bdns confirm` sends it again |
 
@@ -309,7 +309,7 @@ encoded as a name part (spec section 3), never as bytes:
 Names are read in lower case.
 
 **Checks before signing.** The new state is held to the checks of spec
-section 8 (C1 to C6), and then to C3 to C6 over what each origin of this
+section 8 (C1 to C7), and then to C3 to C7 over what each origin of this
 home would answer with it (section 6). A state a check refuses is not
 signed: the command prints the check and its label, takes nothing from
 the pool, and exits with code 5.
@@ -411,15 +411,15 @@ Nothing a host says is believed. Each read:
    every proof checked against this home's header source;
 3. takes the leaves object of each state it prints (`leaves`), holds each
    piece to the state's `data`, `size` and its index, and applies checks
-   C1 to C6.
+   C1 to C7.
 
 A state that fails C1 does not verify (exit 6). A state that fails one of
-C2 to C6, written by a tool that skipped the checks, is in the chain: a
+C2 to C7, written by a tool that skipped the checks, is in the chain: a
 host admits it and marks it not renderable (spec section 12.2). The read
 goes on through it, and decides this from the leaves itself, not from the
 host's mark:
 
-| Command | A state that fails one of C2 to C6 |
+| Command | A state that fails one of C2 to C7 |
 | --- | --- |
 | `log` | prints it with `fails check C4 (cname): not rendered` after its line, and goes on. The next state's change is against its leaves |
 | `show` | when it is the latest state: prints it, its leaves and the check, and exits 5. `-json` adds a `check` member with the label |
@@ -453,7 +453,7 @@ The proof is verified here against the root and count of the latest
 state, which is itself verified as `show` verifies it, and must answer
 the question asked. Prints `present` with the records, or `absent`, and
 exits with code 6 when the proof does not hold. When the latest state
-fails one of checks C2 to C6 a host gives no proof against it: `prove`
+fails one of checks C2 to C7 a host gives no proof against it: `prove`
 reads its leaves, prints the check, and exits with code 5. A proof a host
 does give is held to the state's root; `prove` does not read the leaves
 to apply the checks then.

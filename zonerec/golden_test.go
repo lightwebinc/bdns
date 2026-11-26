@@ -37,6 +37,11 @@ func golden(t *testing.T) map[string]string {
 	for name, r := range map[string]interface{ Encode() ([]byte, error) }{
 		"record_set": s, "origin": o, "attached": attached(), "member": member(), "host": host(),
 		"leaf_first": setLeaves()[0], "leaf_last": setLeaves()[len(setLeaves())-1],
+		// Version 2: the finding and challenge kinds, the member rule leaves,
+		// and states that name a guard. record_set and origin above name none
+		// and are version 1's bytes.
+		"finding": finding(), "challenge": challenge(), "member_rule_grant": grantTwo(t), "member_rule_advert": advertLeaf(t),
+		"record_set_guarded": guardedSet(t), "origin_guarded": guardedOrigin(t),
 	} {
 		raw, err := r.Encode()
 		if err != nil {
@@ -140,5 +145,28 @@ func TestGoldenDecodes(t *testing.T) {
 	}
 	if _, err := DecodeLeaf(b("leaf_last")); err != nil {
 		t.Fatal(err)
+	}
+	for _, k := range []string{"finding", "challenge"} {
+		if _, err := DecodeAttached(b(k)); err != nil {
+			t.Fatal(k, err)
+		}
+	}
+	for _, k := range []string{"member_rule_grant", "member_rule_advert"} {
+		l, err := DecodeLeaf(b(k))
+		if err != nil {
+			t.Fatal(k, err)
+		}
+		if _, err := DecodeMemberRule(l); err != nil {
+			t.Fatal(k, err)
+		}
+	}
+	if g, err := DecodeRecordSet(b("record_set_guarded")); err != nil || g.Guard == nil || g.GuardSig == nil {
+		t.Fatalf("record_set_guarded: %v", err)
+	}
+	if g, err := DecodeOrigin(b("origin_guarded")); err != nil || g.Guard == nil || g.GuardSig != nil {
+		t.Fatalf("origin_guarded: %v", err)
+	}
+	if s.Guard != nil || o.Guard != nil {
+		t.Fatal("a version 1 state names a guard")
 	}
 }
