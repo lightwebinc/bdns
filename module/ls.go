@@ -54,7 +54,11 @@ type stateRow struct {
 	mined    bool
 	height   uint32  // 0 while not known mined
 	critical *uint64 // an unknown critical extension's kind
-	asked    time.Time
+	// check is the label of the check of C2 to C6 the state fails, "" when
+	// it fails none, nil while not yet known (after a restore, until a
+	// question reads its leaves).
+	check *string
+	asked time.Time
 }
 
 func (r *stateRow) object() objKey { return objKey{r.st.Data(), r.st.Size()} }
@@ -94,7 +98,14 @@ type chain struct {
 	// named counts the kept states that commit to each object.
 	named map[objKey]int
 	build *treeBuild
+	// checked are the verdicts of checks C2 to C6 the topic's manager
+	// reached on tokens it admitted, until each is indexed.
+	checked map[transaction.Outpoint]string
 }
+
+// maxChecked bounds the verdicts kept for tokens not yet indexed: an engine
+// indexes what its manager admitted at once, so few are ever waiting.
+const maxChecked = 64
 
 // Service is ls_bdns: every chain this host carries, indexed from what its
 // topics admit, rebuilt from the host's rows at startup (Restore). Its one
@@ -129,7 +140,18 @@ func NewService(host bmodule.Host, headers chaintracker.ChainTracker, now func()
 
 func newChain(s *Service, zone [32]byte) *chain {
 	return &chain{s: s, zone: zone, topic: zonerec.Topic(zone), displaced: map[chainhash.Hash]bool{},
-		pieces: map[objKey]map[uint64]*pieceRow{}, named: map[objKey]int{}}
+		pieces: map[objKey]map[uint64]*pieceRow{}, named: map[objKey]int{}, checked: map[transaction.Outpoint]string{}}
+}
+
+// admitted notes the check verdict the topic's manager reached on a token
+// it admitted, for the index to take when it files the token.
+func (c *chain) admitted(op transaction.Outpoint, check string) {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	if len(c.checked) >= maxChecked {
+		clear(c.checked)
+	}
+	c.checked[op] = check
 }
 
 // Carry adds a chain the host carries and returns admission's view of it.
@@ -503,6 +525,10 @@ func (c *chain) place(r *stateRow, w *chaintoken.Wire, tx *transaction.Transacti
 			prev.mined, prev.height = true, e.Tx.MerklePath.BlockHeight
 		}
 	}
+	if l, ok := c.checked[r.op]; ok {
+		r.check = &l
+		delete(c.checked, r.op)
+	}
 	c.states, c.build = append(c.states, r), nil
 	c.name(r)
 	return nil
@@ -771,10 +797,12 @@ type StateAnswer struct {
 	Height uint32 `json:"height,omitempty"`
 	Lapse  uint64 `json:"lapse"`
 	// Renderable is false when the state, or a state before it in the
-	// chain, has a critical extension this host does not know; Critical is
-	// the kind of the first such.
+	// chain, has a critical extension this host does not know (Critical is
+	// the kind of the first such), or when the state itself fails one of
+	// checks C2 to C6 (Check is its label).
 	Renderable bool    `json:"renderable"`
 	Critical   *uint64 `json:"critical,omitempty"`
+	Check      string  `json:"check,omitempty"`
 	// Held is the highest seq the host keeps: above Seq while an unmined
 	// state past its lapse time is not answered.
 	Held uint64 `json:"held"`
@@ -888,11 +916,49 @@ func (c *chain) stopped(r *stateRow) *uint64 {
 	return nil
 }
 
+// stateAnswer is the state answer of r, whose check verdict is known. The
+// caller holds s.mu.
 func (s *Service) stateAnswer(c *chain, r *stateRow) StateAnswer {
 	critical := c.stopped(r)
+	check := ""
+	if critical == nil && r.check != nil {
+		check = *r.check
+	}
 	return StateAnswer{Zone: hex.EncodeToString(c.zone[:]), Chain: string(r.st.Chain), Seq: r.st.Seq(), Token: r.op.String(),
-		Mined: r.mined, Height: r.height, Lapse: r.st.Lapse(), Renderable: critical == nil, Critical: critical,
-		Held: uint64(len(c.states) - 1)}
+		Mined: r.mined, Height: r.height, Lapse: r.st.Lapse(), Renderable: critical == nil && check == "", Critical: critical,
+		Check: check, Held: uint64(len(c.states) - 1)}
+}
+
+// checkRow learns whether r fails one of checks C2 to C6, when that is not
+// yet known: its leaves object is read back and checked, outside the lock.
+// A state with an unknown critical extension is not checked (spec section
+// 12.4). The caller does not hold s.mu.
+func (s *Service) checkRow(ctx context.Context, c *chain, r *stateRow) error {
+	s.mu.Lock()
+	known := r.check != nil || r.critical != nil
+	s.mu.Unlock()
+	if known {
+		return nil
+	}
+	object, err := c.Object(ctx, r.st.Data(), r.st.Size())
+	if err != nil {
+		return fmt.Errorf("ls_bdns: the leaves object: %w", err)
+	}
+	if object == nil {
+		return errors.New("ls_bdns: the host cannot read the state's leaves object")
+	}
+	label := ""
+	if _, err := r.st.Check(object); err != nil {
+		f, ok := zonerec.Failed(err)
+		if !ok {
+			return fmt.Errorf("ls_bdns: the leaves object: %w", err)
+		}
+		label = f.Label()
+	}
+	s.mu.Lock()
+	r.check = &label
+	s.mu.Unlock()
+	return nil
 }
 
 func formulas(ops []transaction.Outpoint) *lookup.LookupAnswer {
@@ -929,6 +995,26 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 	var latest *stateRow
 	if c != nil {
 		latest = s.latest(c)
+	}
+	if latest != nil && (query.Kind == KindState || query.Kind == KindProof) {
+		s.mu.Unlock()
+		if err := s.checkRow(ctx, c, latest); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		// The chain may have moved while the lock was let go: answer the
+		// latest state as it is now, once it is checked too. Should it
+		// move again meanwhile, the state checked first is answered.
+		if now := s.latest(c); now != nil && now != latest {
+			s.mu.Unlock()
+			if err := s.checkRow(ctx, c, now); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			if s.latest(c) == now {
+				latest = now
+			}
+		}
 	}
 	if latest == nil {
 		s.mu.Unlock()

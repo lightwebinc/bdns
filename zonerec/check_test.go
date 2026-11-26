@@ -102,6 +102,10 @@ func TestCheckLeaves(t *testing.T) {
 		if got := Reason(err); got != tc.reason && !(tc.reason == "" && err == nil) {
 			t.Errorf("%s: %v (%s), want %q", tc.name, err, got, tc.reason)
 		}
+		number := map[string]string{"renderer-type": "C3", "cname": "C4", "cut": "C5", "no-name": "C6"}[tc.reason]
+		if err != nil && checkNumber(err) != number {
+			t.Errorf("%s: check %s, want %s", tc.name, checkNumber(err), number)
+		}
 	}
 }
 
@@ -145,6 +149,8 @@ func TestCheckState(t *testing.T) {
 	s.Data, s.Size = sha256.Sum256(junk), uint64(len(junk))
 	if _, err := s.Check(junk); Reason(err) != "cbor" {
 		t.Errorf("C1 an object that does not decode: %v", err)
+	} else if _, ok := Failed(err); ok {
+		t.Error("C1 is a CheckFailure")
 	}
 	// C1 comes first: a state that does not match refused leaves is a
 	// mismatch, and one that matches them is refused for the leaves.
@@ -153,12 +159,18 @@ func TestCheckState(t *testing.T) {
 	if object, err = s.Commit(bad); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Check(object); Reason(err) != "renderer-type" {
+	// C2 to C6 are a CheckFailure, returned with the leaves: a host admits
+	// the state and does not render it.
+	if l, err := s.Check(object); Reason(err) != "renderer-type" || len(l) != len(bad) {
 		t.Errorf("C3 on a committed object: %v", err)
+	} else if f, ok := Failed(err); !ok || f.Number != "C3" || f.Label() != "renderer-type" {
+		t.Errorf("C3 is not a CheckFailure: %v", err)
 	}
 	s.Count++
 	if _, err := s.Check(object); Reason(err) != "mismatch" {
 		t.Errorf("C1 before C3: %v", err)
+	} else if _, ok := Failed(err); ok {
+		t.Error("C1 is a CheckFailure")
 	}
 
 	// C2: an origin's own leaves carry no scope; it comes after C1 and
@@ -174,6 +186,8 @@ func TestCheckState(t *testing.T) {
 	o.Count, o.Data, o.Size = uint64(len(scoped)), sha256.Sum256(own), uint64(len(own))
 	if _, err := o.Check(own); Reason(err) != "scope" {
 		t.Errorf("C2 an own leaf with a scope: %v", err)
+	} else if f, ok := Failed(err); !ok || f.Number != "C2" {
+		t.Errorf("C2 is not a CheckFailure: %v", err)
 	}
 	o.Count++
 	if _, err := o.Check(own); Reason(err) != "mismatch" {

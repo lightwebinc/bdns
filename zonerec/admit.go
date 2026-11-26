@@ -115,12 +115,15 @@ type Admission struct {
 	Retain  []int
 	// For a token: the state, whether the token is proven, the outpoint it
 	// spends (its predecessor, or its anchor at seq 0), the unmined rival it
-	// replaces, and an unknown critical extension's kind.
+	// replaces, an unknown critical extension's kind, and a failed check.
 	State    *State
 	Mined    bool
 	Spends   transaction.Outpoint
 	Replaces *transaction.Outpoint
 	Critical *uint64
+	// Check is the label of the check of C2 to C6 the state fails, or "":
+	// such a state is admitted and is not rendered (spec section 12.2).
+	Check string
 	// For a leaves piece: the piece and its funding outpoint.
 	Piece   *Piece
 	Funding transaction.Outpoint
@@ -384,8 +387,17 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 		a.Critical = &kind
 		return nil
 	}
-	_, err = s.Check(object)
-	return err
+	// C1 refuses: the host does not hold the object the state commits to. C2
+	// to C6 admit and mark: the chain stays whole, and this state alone is
+	// not rendered.
+	if _, err = s.Check(object); err != nil {
+		f, ok := Failed(err)
+		if !ok {
+			return err
+		}
+		a.Check = f.Label()
+	}
+	return nil
 }
 
 // spendsAnchor is the seq 0 input rule: the anchor's transaction is in the

@@ -22,6 +22,9 @@ import (
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/testchain"
 	"github.com/lightwebinc/bcommon/wirewallet"
+
+	"github.com/lightwebinc/bdns/internal/render"
+	"github.com/lightwebinc/bdns/zonerec"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")
@@ -850,5 +853,68 @@ func TestEdges(t *testing.T) {
 		if out := r.ok("follow", "-once", "-from", from); out != "" {
 			t.Fatalf("follow -from %s: %s", from, out)
 		}
+	}
+}
+
+// A record set state that fails check C4 (a CNAME beside an A), written
+// around the command's checks, is admitted by the host and kept: the
+// chain goes on through it. Every read marks it and the renderer keeps
+// the zone as last rendered; the owner's next good state is admitted and
+// rendered (spec section 12.2).
+func TestUnrenderableState(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	com := created(t, "example.com", r.ok("create", "-domain", "example.com"))
+	r.ok("set", "api", "60", "A", "192.0.2.9")
+	n := r.node(filepath.Join(t.TempDir(), "a"), []zoneArg{com}, nil)
+	if not := n.pass(); len(not) != 0 {
+		t.Fatalf("not rendered: %v", not)
+	}
+	good := n.zone("example.com")
+
+	admitted := r.eng.admitted
+	r.hand("", "", func(leaves []*zonerec.Leaf) []*zonerec.Leaf {
+		return append(leaves, mustLeaf(t, "api", "60", "CNAME", "www"))
+	}, nil)
+	if r.eng.admitted == admitted {
+		t.Fatal("the host did not admit the state that fails a check")
+	}
+	out := r.exits(exitCheck, "show")
+	if !strings.Contains(out, "seq      2") || !strings.Contains(out, "api 60 CNAME www\n") || !strings.Contains(out, "fails check C4 (cname)") {
+		t.Fatalf("show:\n%s", out)
+	}
+	var shown struct {
+		Seq   uint64
+		Check string
+	}
+	jsonOut, _, code := r.run("show", "-json")
+	if err := json.Unmarshal([]byte(jsonOut), &shown); err != nil || code != exitCheck || shown.Seq != 2 || shown.Check != "cname" {
+		t.Fatalf("show -json: %d %v %+v", code, err, shown)
+	}
+	if out := r.exits(exitCheck, "prove", "api", "A"); !strings.Contains(out, "fails check C4 (cname)") || !strings.Contains(out, "gives no proof") {
+		t.Fatalf("prove:\n%s", out)
+	}
+	if not := n.pass(); not["example.com"] != render.ReasonCheck || n.zone("example.com") != good {
+		t.Fatalf("the renderer: %v\n%s", not, n.zone("example.com"))
+	}
+
+	// The owner's next state follows it: admitted, read and rendered.
+	r.ok("delete", "api", "CNAME")
+	out = r.ok("log")
+	if strings.Count(out, "\nseq ") != 3 || !strings.Contains(out, "+1 -0 ~0  fails check C4 (cname): not rendered\n  + api 60 CNAME www\n") ||
+		!strings.Contains(out, "seq 3 ") || !strings.Contains(out, "  - api 60 CNAME www\n") {
+		t.Fatalf("log:\n%s", out)
+	}
+	lines := strings.Split(strings.TrimSpace(r.ok("follow", "-once")), "\n")
+	if len(lines) != 4 || !strings.HasSuffix(lines[2], `,"check":"cname"}`) || strings.Contains(lines[3], "check") {
+		t.Fatalf("follow:\n%s", strings.Join(lines, "\n"))
+	}
+	if out := r.ok("show"); !strings.Contains(out, "seq      3") || strings.Contains(out, "CNAME") || !strings.Contains(out, "api 60 A 192.0.2.9\n") {
+		t.Fatalf("show after the good state:\n%s", out)
+	}
+	r.ok("prove", "api", "A")
+	if not := n.pass(); len(not) != 0 || n.zone("example.com") == good || !strings.Contains(n.zone("example.com"), "api 60 IN A 192.0.2.9\n") {
+		t.Fatalf("after the good state: %v\n%s", not, n.zone("example.com"))
 	}
 }

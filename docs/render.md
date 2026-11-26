@@ -111,8 +111,11 @@ Every pass, for each zone, the renderer:
 2. requires the origin's genesis key to be the pinned `key`;
 3. reads and verifies the same way the record set chain the origin's state
    names (`base`);
-4. reads each state's leaves object and holds it to the state (checks C1
-   to C6);
+4. reads the leaves object of each state it renders from and holds it to
+   the state (checks C1 to C6). A state that fails C1 does not verify. One
+   that fails one of C2 to C6 is in the chain, as a host keeps it (spec
+   section 12.2): the zone stays as last rendered (`check`), and the next
+   state that passes is rendered;
 5. requires the record set's latest state to list the origin's commitment;
 6. computes what the origin answers (spec section 6) and applies checks C3
    to C6 to it as one zone;
@@ -153,14 +156,14 @@ zone writes nothing for it.
 | `refused` | the refusal list names the zone. Its files are withdrawn (section 6) |
 | `unreachable` | no overlay host answered |
 | `no-chain` | no host holds a state it believes of the origin (does it carry the topic?) |
-| `verify` | what a host answered does not verify from `seq` 0, or a leaves object does not hold to its state |
+| `verify` | what a host answered does not verify from `seq` 0, or a leaves object is not its state's (check C1) |
 | `not-origin` | the identifier is a record set's |
 | `key` | the origin's genesis key is not the pinned one |
 | `no-record-set` | no host holds a state it believes of the origin's record set, or `base` names an origin |
 | `not-accepted` | the record set's latest state does not list the origin's commitment |
 | `critical` | a state of the origin or of the record set has a critical extension of a kind this version does not know |
 | `lapsed` | every state read is unmined and past its `lapse` |
-| `check` | what the origin answers breaks a check; the line names it, as `check C4 (cname)` |
+| `check` | the latest state of the origin or of the record set fails one of checks C2 to C6, or what the origin answers breaks one of C3 to C6; the line names it, as `check C4 (cname)`. The renderer decides this from the leaves itself, not from a host's `renderable` or `check` |
 | `serial` | the origin's `serial` plus the record set's `seq` passes 4,294,967,295 |
 | `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file |
 

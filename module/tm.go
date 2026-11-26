@@ -68,6 +68,17 @@ func (t *TopicManager) Admit(ctx context.Context, raw []byte, held []int) (overl
 		return overlay.AdmittanceInstructions{}, &Refused{Reason: reason, Detail: detail}
 	}
 	t.host.Metrics().Inc("bdns_admitted_total", map[string]string{"kind": string(a.Kind)}, 1)
+	if a.State != nil {
+		if a.Check != "" {
+			t.host.Metrics().Inc("bdns_unrenderable_total", map[string]string{"check": a.Check}, 1)
+			t.host.Log("tm_bdns admitted a state that fails a check: it is kept and not rendered", map[string]any{"topic": t.Topic, "seq": a.State.Seq(), "check": a.Check})
+		}
+		if c, ok := t.h.View.(*chain); ok {
+			for _, o := range a.Outputs {
+				c.admitted(transaction.Outpoint{Txid: chainhash.Hash(a.Txid), Index: uint32(o)}, a.Check) //nolint:gosec // bounded by the transaction's outputs
+			}
+		}
+	}
 	ai := overlay.AdmittanceInstructions{OutputsToAdmit: make([]uint32, 0, len(a.Outputs)), CoinsToRetain: make([]uint32, 0, len(a.Retain))}
 	for _, o := range a.Outputs {
 		ai.OutputsToAdmit = append(ai.OutputsToAdmit, uint32(o)) //nolint:gosec // bounded by the transaction's outputs
