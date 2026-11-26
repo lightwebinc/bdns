@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
@@ -178,7 +179,14 @@ func testZones(t *testing.T) (com, org *Zone) {
 	a, b := id(0x11), id(0x22)
 	scoped := leaf(t, "shop", "60", "A", "192.0.2.80")
 	scoped.Scope = a[:]
+	// Data a publisher's tool would not write: a NULL record whose bytes
+	// read as lines of a master file, and a DS cut short. The first is
+	// written in RFC 3597 form; the second is not data of its type and is
+	// left out, since a server refuses the whole zone for it.
+	null := &zonerec.Leaf{Name: zonerec.Name{"null"}, Type: 10, TTL: 60, Data: []zonerec.Data{{zonerec.Raw([]byte(injection))}}}
+	short := &zonerec.Leaf{Name: zonerec.Name{"short"}, Type: zonerec.TypeDS, TTL: 60, Data: []zonerec.Data{{zonerec.Raw([]byte{1, 2, 3})}}}
 	com = &Zone{Domain: "example.com", Origin: a, Serial: 7, Leaves: answer(t, a, []*zonerec.Leaf{
+		null, short,
 		leaf(t, "@", "3600", "NS", "ns1", "ns2.example.net."),
 		leaf(t, "@", "3600", "MX", "10 mail", "20 backup.example.net."),
 		leaf(t, "@", "300", "TXT", `"v=spf1 -all"`, `"semi;colon" "quote\"d" "back\\slash" "bytes\200\001"`),
@@ -195,6 +203,11 @@ func testZones(t *testing.T) (com, org *Zone) {
 		leaf(t, "raw", "60", "TYPE65281", `\# 3 010203`),
 		scoped,
 	}, leaf(t, "api", "30", "A", "192.0.2.9"))}
+	kept, skipped := Fit(com.Leaves, com.Domain)
+	if len(skipped) != 1 || skipped[0].Leaf != short || len(kept) != len(com.Leaves)-1 {
+		t.Fatalf("skipped %v", skipped)
+	}
+	com.Leaves = kept
 	org = &Zone{Domain: "example.org", Origin: b, Serial: 3, Leaves: answer(t, b, []*zonerec.Leaf{
 		leaf(t, "@", "300", "NS", "ns1"), leaf(t, "ns1", "300", "A", "192.0.2.54"), leaf(t, "www", "300", "AAAA", "2001:db8::2")})}
 	return com, org
@@ -262,13 +275,23 @@ func TestKnotIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := k.Flush(); err != nil {
+		if err := k.Flush(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// One zone, from nothing: the catalog brings it in.
 	pass([]*Zone{com})
 	answers(t, addr, com, true, nil)
+	// The NULL record's bytes made no record of their own.
+	if file := mustRead(t, filepath.Join(zones, "example.com.zone")); !bytes.Contains(file, []byte("null 60 IN TYPE10 \\# ")) || !bytes.Contains(file, []byte("raw 60 IN TYPE65281 \\# 3 010203\n")) {
+		t.Fatalf("the zone file:\n%s", file)
+	}
+	if got, _, _, err := query(addr, "www.example.com.", dns.TypeA); err != nil || len(got) != 2 {
+		t.Fatalf("www: %v %v", got, err)
+	}
+	if got, _, _, err := query(addr, "example.com.", dns.TypeNS); err != nil || len(got) != 2 {
+		t.Fatalf("the apex NS: %v %v", got, err)
+	}
 	if got, _, rcode, err := query(addr, "anything.wild.example.com.", dns.TypeTXT); err != nil || rcode != dns.RcodeSuccess || len(got) != 1 {
 		t.Fatalf("the wildcard: %v %v %v", got, rcode, err)
 	}

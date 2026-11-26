@@ -1,13 +1,19 @@
 package render
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // docExample is the first block of a kind in docs/render.md.
@@ -74,6 +80,7 @@ func TestDocumentedMetrics(t *testing.T) {
 	m.preset("example.com", true)
 	m.backendError("knot")
 	m.notRepresentable("example.com", 0)
+	m.reload("knot", true)
 	families, err := m.reg.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -178,5 +185,72 @@ func TestConfigCheck(t *testing.T) {
 	c, err = load(t, edit(func(c map[string]any) { backend(c, 0)["reload"] = []string{} }))
 	if err != nil || c.Backends[0].Reload == nil || len(*c.Backends[0].Reload) != 0 {
 		t.Fatalf("%v %+v", err, c)
+	}
+}
+
+// Zones are read several at once, each under its own deadline: hosts that
+// never answer hold a pass for one deadline, not for one a zone.
+func TestSlowHostsDoNotQueue(t *testing.T) {
+	stop := make(chan struct{})
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) })
+	var good map[string]any
+	if err := json.Unmarshal([]byte(docExample(t, "json")), &good); err != nil {
+		t.Fatal(err)
+	}
+	key := good["zones"].([]any)[0].(map[string]any)["key"]
+	var zones []any
+	for i := 0; i < 6; i++ {
+		zones = append(zones, map[string]any{"domain": fmt.Sprintf("z%d.example.com", i), "origin": strings.Repeat(fmt.Sprintf("%02x", i+1), 32), "key": key})
+	}
+	cfg := map[string]any{"hosts": []string{srv.URL}, "headers": srv.URL, "zones": zones, "workers": 6, "zone_timeout_seconds": 1,
+		"backends": []any{map[string]any{"kind": "dnsmasq", "hostsdir": t.TempDir()}}}
+	raw, _ := json.Marshal(cfg)
+	c, err := load(t, string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r.Pass(context.Background())
+	took := time.Since(start)
+	if took < 900*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("six zones on a host that never answers took %s with a 1 s deadline each", took)
+	}
+	if n := asked.Load(); n != 6 {
+		t.Fatalf("%d zones were asked for at once, want 6", n)
+	}
+	for domain, reason := range r.Reasons() {
+		if reason != ReasonUnreachable {
+			t.Fatalf("%s: %s", domain, reason)
+		}
+	}
+	if len(r.Reasons()) != 6 {
+		t.Fatalf("%v", r.Reasons())
+	}
+	// With one worker they queue: the bound is the pool's.
+	c.Workers = 1
+	c.Zones = c.Zones[:2]
+	if r, err = New(c); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	r.Pass(context.Background())
+	if took := time.Since(start); took < 1900*time.Millisecond {
+		t.Fatalf("two zones and one worker took %s", took)
 	}
 }

@@ -231,6 +231,14 @@ says so.
 An origin does not carry its domain. A node learns the domain from its
 operator's configuration or from the control proof (section 11).
 
+**Data a server would refuse.** A record set whose data is not well formed
+for its type, for a type the renderer knows, is left out of what is written
+for a DNS server, and the renderer reports it: a server refuses a whole zone
+file for one such record. This is a renderer's rule, not an admission rule,
+and two renderers that know different types can differ on it. A publisher's
+tool refuses to write such data, so a difference needs a writer that went
+around the tool.
+
 ## 7. Identifiers, derivations, tags, topics
 
 | What | Value |

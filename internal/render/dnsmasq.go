@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"fmt"
 	"net/netip"
@@ -80,14 +81,22 @@ func (d *Dnsmasq) Reconcile(zones []ZoneConfig) error {
 	for _, z := range zones {
 		want[z.Domain] = z.Domain + " " + z.Origin
 	}
-	_, _, err := sweep(d.dir, hostsSuffix, "#", func(name, mark string) bool { return want[name] == mark })
-	return err
+	_, stale, err := sweep(d.dir, hostsSuffix, "#", func(name, mark string) bool { return want[name] == mark })
+	if err != nil {
+		return err
+	}
+	for _, name := range stale {
+		if _, err := removeFile(d.path(name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *Dnsmasq) Render(z *Zone) error {
 	file, skipped := HostsFile(z)
 	d.skipped(z.Domain, skipped)
-	_, err := writeFile(d.path(z.Domain), file)
+	_, err := writeFile(d.path(z.Domain), file, "#", z.Domain)
 	return err
 }
 
@@ -100,4 +109,4 @@ func (d *Dnsmasq) Remove(domain string) error {
 	return err
 }
 
-func (d *Dnsmasq) Flush() error { return nil }
+func (d *Dnsmasq) Flush(context.Context) error { return nil }

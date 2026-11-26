@@ -51,6 +51,8 @@ type Metrics struct {
 	backendErrs *prometheus.CounterVec // backend
 	hostsLeft   *prometheus.GaugeVec   // zone
 	passSeconds prometheus.Histogram
+	reloads     *prometheus.CounterVec // backend, result
+	listBad     prometheus.Gauge
 }
 
 // NewMetrics are metrics for one renderer, with the Go runtime's and the
@@ -79,7 +81,7 @@ func NewMetrics(version string) *Metrics {
 	m.renderedAt = gauge("bdns_render_zone_last_render_timestamp_seconds", "When the zone was last rendered at a new state, in Unix seconds; 0 before the first since start.", "zone")
 	m.notRendered = gauge("bdns_render_zone_not_rendered", "1 for the reason the zone's latest state is not rendered, else 0. A zone not rendered stays on the state it was last rendered at; a refused zone is withdrawn.", "zone", "reason")
 	m.leaves = gauge("bdns_render_zone_leaves", "Record sets written for the zone at the state last rendered.", "zone")
-	m.skipped = gauge("bdns_render_zone_leaves_skipped", "Record sets left out of the zone at the state last rendered: a name would pass 255 bytes under the domain.", "zone")
+	m.skipped = gauge("bdns_render_zone_leaves_skipped", "Record sets left out of the zone at the state last rendered: a name would pass 255 bytes under the domain, or the data is not data of its type.", "zone")
 	m.heldBack = gauge("bdns_render_zone_lapsed_passed_over", "1 while a later state is passed over, unmined and past its lapse, and the state before it is rendered.", "zone")
 	m.unmined = gauge("bdns_render_zone_unmined", "1 while a state rendered is not known mined (origin or record set).", "zone")
 	m.polls = counter("bdns_render_polls_total", "Reads of a zone's chains, by result: ok (the hosts answered), error (no host answered a chain).", "zone", "result")
@@ -87,6 +89,9 @@ func NewMetrics(version string) *Metrics {
 	m.askOK = gauge("bdns_render_ask_ok", "1 when the engine took the zone's last ask, 0 when it refused it or did not answer.", "zone")
 	m.backendErrs = counter("bdns_render_backend_errors_total", "Writes, removals and reloads a back end failed.", "backend")
 	m.hostsLeft = gauge("bdns_render_dnsmasq_not_representable", "Record sets of the zone a hosts file cannot hold (not A or AAAA, or a wildcard name), at the state last rendered.", "zone")
+	m.reloads = counter("bdns_render_reloads_total", "Runs of a back end's reload command, by result: ok, failed. A failed one is run again after 1 s, doubling to a minute.", "backend", "result")
+	m.listBad = prometheus.NewGauge(prometheus.GaugeOpts{Name: "bdns_render_refusal_list_problems", Help: "Lines of the refusal list in force that are not entries and refuse nothing; 1 when the list cannot be read."})
+	f(m.listBad)
 	m.passSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "bdns_render_pass_seconds", Help: "One pass over every zone: read, verify, write.",
 		Buckets: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}})
 	f(m.passSeconds)
@@ -195,5 +200,22 @@ func (m *Metrics) notRepresentable(zone string, n int) {
 func (m *Metrics) pass(d time.Duration) {
 	if m != nil {
 		m.passSeconds.Observe(d.Seconds())
+	}
+}
+
+func (m *Metrics) reload(backend string, ok bool) {
+	if m == nil {
+		return
+	}
+	if ok {
+		m.reloads.WithLabelValues(backend, "ok").Inc()
+	} else {
+		m.reloads.WithLabelValues(backend, "failed").Inc()
+	}
+}
+
+func (m *Metrics) listProblems(n int) {
+	if m != nil {
+		m.listBad.Set(float64(n))
 	}
 }

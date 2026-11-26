@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -49,6 +50,11 @@ type Renderer struct {
 	// nil. asked is when each token was last asked about.
 	proof func(ctx context.Context, txid string) (*transaction.MerklePath, uint32, error)
 	asked map[string]time.Time
+	// mu guards readers and asked: zones are read several at once. A
+	// reader itself is used by one read at a time, the one of its chain.
+	mu sync.Mutex
+	// flushed is each back end's last flush error logged.
+	flushed map[string]string
 
 	// Metrics is optional.
 	Metrics *Metrics
@@ -91,7 +97,7 @@ func New(c *Config) (*Renderer, error) {
 	if c.Network != "" {
 		hc.Network = c.Network
 	}
-	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, Now: time.Now}
+	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, flushed: map[string]string{}, Now: time.Now}
 	if c.Chain != "" {
 		view, err := nodeapi.ParseChain(c.Chain, nodeapi.ChainOptions{Headers: hc})
 		if err != nil {
@@ -108,7 +114,9 @@ func New(c *Config) (*Renderer, error) {
 	for _, b := range c.Backends {
 		switch b.Kind {
 		case "knot":
-			r.backends = append(r.backends, NewKnot(b, r.logf))
+			k := NewKnot(b, r.logf)
+			k.reloaded = func(ok bool) { r.Metrics.reload(k.Name(), ok) }
+			r.backends = append(r.backends, k)
 		case "dnsmasq":
 			r.backends = append(r.backends, NewDnsmasq(b, func(domain string, n int) { r.Metrics.notRepresentable(domain, n) }))
 		}
@@ -123,13 +131,16 @@ const proofEvery = 30 * time.Second
 // proofEvery for one token.
 func (r *Renderer) minedProof(ctx context.Context, txid string) (*transaction.MerklePath, uint32, error) {
 	now := time.Now()
+	r.mu.Lock()
 	if at, ok := r.asked[txid]; ok && now.Sub(at) < proofEvery {
+		r.mu.Unlock()
 		return nil, 0, nil
 	}
 	if len(r.asked) > 4*len(r.zones)+16 {
 		clear(r.asked) // tokens long since mined or replaced
 	}
 	r.asked[txid] = now
+	r.mu.Unlock()
 	return r.proof(ctx, txid)
 }
 
@@ -155,6 +166,10 @@ func (r *Renderer) Start() error {
 	}
 	return nil
 }
+
+// ListProblems is how many lines of the refusal list in force are not
+// entries (1 when the list cannot be read).
+func (r *Renderer) ListProblems() int { return r.refuse.Problems() }
 
 // Once renders every zone once and returns the zones not rendered, each
 // with its reason.
@@ -325,7 +340,18 @@ func (r *Renderer) read(ctx context.Context, id [32]byte) *view {
 	empty := false
 	for _, host := range r.cfg.Hosts {
 		key := host + " " + hex.EncodeToString(id[:])
+		r.mu.Lock()
 		rd := r.readers[key]
+		r.mu.Unlock()
+		keep := func(rd *chainread.Reader) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if rd == nil {
+				delete(r.readers, key)
+			} else {
+				r.readers[key] = rd
+			}
+		}
 		var err error
 		if rd != nil {
 			// From the first state not yet known mined.
@@ -349,15 +375,15 @@ func (r *Renderer) read(ctx context.Context, id [32]byte) *view {
 		if err != nil {
 			var v *chainread.VerifyError
 			if errors.As(err, &v) {
-				delete(r.readers, key)
+				keep(nil)
 				return &view{reason: ReasonVerify, err: fmt.Errorf("%s: %w", host, err)}
 			}
 			// What was verified so far stands: the next pass reads on.
-			r.readers[key] = rd
+			keep(rd)
 			errs = append(errs, fmt.Errorf("%s: %w", host, err))
 			continue
 		}
-		r.readers[key] = rd
+		keep(rd)
 		if len(rd.Chain) == 0 {
 			empty = true
 			continue
@@ -412,10 +438,12 @@ type verdict struct {
 	reason string
 	err    error
 	zone   *Zone
-	// skipped are the leaves left out: a name would pass 255 bytes.
-	skipped []*zonerec.Leaf
+	// skipped are the leaves left out, each with why.
+	skipped []Skipped
 	origin  *view
 	set     *view
+	// base is the record set the origin's state names, in hex, or "".
+	base string
 }
 
 func (r *Renderer) refused(z *zone, keys ...[]byte) (string, bool) {
@@ -437,20 +465,48 @@ func refusal(entry string) *verdict {
 	return &verdict{reason: ReasonRefused, err: fmt.Errorf("the refusal list names %s", entry)}
 }
 
-// judge reads and judges one zone. views holds the chains this pass read,
-// so a record set under two origins is read once.
-func (r *Renderer) judge(ctx context.Context, z *zone, views map[[32]byte]*view) *verdict {
+// pass is the chains one pass read: a record set under two origins is
+// read once, by whichever zone asks first, and the other waits for it.
+type pass struct {
+	mu    sync.Mutex
+	views map[[32]byte]*reading
+}
+
+type reading struct {
+	done chan struct{}
+	v    *view
+}
+
+// chain is the view of chain id in this pass. The read runs under the
+// zone deadline of the zone that started it.
+func (r *Renderer) chain(ctx context.Context, p *pass, id [32]byte) *view {
+	p.mu.Lock()
+	rd, ok := p.views[id]
+	if !ok {
+		rd = &reading{done: make(chan struct{})}
+		p.views[id] = rd
+	}
+	p.mu.Unlock()
+	if !ok {
+		rd.v = r.read(ctx, id)
+		close(rd.done)
+		return rd.v
+	}
+	select {
+	case <-rd.done:
+		return rd.v
+	case <-ctx.Done():
+		return &view{reason: ReasonUnreachable, err: ctx.Err()}
+	}
+}
+
+// judge reads and judges one zone. It changes nothing of the zone: base is
+// the record set the origin names, for the ask.
+func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 	if entry, ok := r.refused(z, z.cfg.key); ok {
 		return refusal(entry)
 	}
-	chain := func(id [32]byte) *view {
-		if v, ok := views[id]; ok {
-			return v
-		}
-		v := r.read(ctx, id)
-		views[id] = v
-		return v
-	}
+	chain := func(id [32]byte) *view { return r.chain(ctx, p, id) }
 	ov := chain(z.cfg.id)
 	out := &verdict{origin: ov}
 	if ov.reason != "" {
@@ -466,14 +522,17 @@ func (r *Renderer) judge(ctx context.Context, z *zone, views map[[32]byte]*view)
 		out.reason, out.err = ReasonKey, fmt.Errorf("the origin's genesis key is %s, not the pinned %s", hex.EncodeToString(o.Genesis), z.cfg.Key)
 		return out
 	}
-	z.base = hex.EncodeToString(o.Base[:])
+	base := hex.EncodeToString(o.Base[:])
+	out.base = base
 	if entry, ok := r.refused(z, o.Owner); ok {
-		return refusal(entry)
+		v := refusal(entry)
+		v.base = base
+		return v
 	}
 	sv := chain(o.Base)
 	out.set = sv
 	if sv.reason != "" {
-		out.reason, out.err = sv.reason, fmt.Errorf("the record set %s: %w", z.base, sv.err)
+		out.reason, out.err = sv.reason, fmt.Errorf("the record set %s: %w", base, sv.err)
 		if sv.reason == ReasonNoChain {
 			out.reason = ReasonNoRecordSet
 		}
@@ -481,11 +540,13 @@ func (r *Renderer) judge(ctx context.Context, z *zone, views map[[32]byte]*view)
 	}
 	s := sv.tip.St.Set
 	if s == nil {
-		out.reason, out.err = ReasonNoRecordSet, fmt.Errorf("the origin's base %s is an origin's identifier, not a record set's", z.base)
+		out.reason, out.err = ReasonNoRecordSet, fmt.Errorf("the origin's base %s is an origin's identifier, not a record set's", base)
 		return out
 	}
 	if entry, ok := r.refused(z, s.Genesis, s.Owner); ok {
-		return refusal(entry)
+		v := refusal(entry)
+		v.base = base
+		return v
 	}
 	if !o.AnswersWith(s) {
 		out.reason, out.err = ReasonNotAccepted, fmt.Errorf("the record set's state at seq %d does not list the origin's commitment", s.Seq)
@@ -510,28 +571,72 @@ func (r *Renderer) judge(ctx context.Context, z *zone, views map[[32]byte]*view)
 }
 
 // Pass reads, judges and writes every zone once, then flushes the back
-// ends. It reports whether an ask to the engine changed.
+// ends. Zones are read and judged several at once (workers), each under
+// its own deadline (zone_timeout_seconds), so a host or a zone that is
+// slow holds no other back longer than that; the back ends are written
+// from this goroutine alone, in the configuration's order. It reports
+// whether an ask to the engine changed.
 func (r *Renderer) Pass(ctx context.Context) (asked bool) {
 	start := time.Now()
 	r.refuse.Refresh()
-	views := map[[32]byte]*view{}
+	problems := r.refuse.Report()
+	for _, p := range problems {
+		r.logf("REFUSAL LIST %s: %s: the line refuses nothing; the other lines apply", r.cfg.RefuseFile, p)
+	}
+	r.Metrics.listProblems(r.refuse.Problems())
 	for _, z := range r.zones {
-		if ctx.Err() != nil {
-			return asked
-		}
 		asked = r.askFor(ctx, z) || asked
-		v := r.judge(ctx, z, views)
-		if ctx.Err() != nil {
-			return asked // stopped mid-read: nothing is concluded
+	}
+	verdicts := make([]*verdict, len(r.zones))
+	p := &pass{views: map[[32]byte]*reading{}}
+	limit := time.Duration(r.cfg.ZoneTimeoutSeconds) * time.Second
+	slots := make(chan struct{}, max(r.cfg.Workers, 1))
+	var wg sync.WaitGroup
+	for i, z := range r.zones {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			zctx := ctx
+			if limit > 0 {
+				var cancel context.CancelFunc
+				zctx, cancel = context.WithTimeout(ctx, limit)
+				defer cancel()
+			}
+			verdicts[i] = r.judge(zctx, z, p)
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return asked // stopped mid-read: nothing is concluded
+	}
+	for i, z := range r.zones {
+		v := verdicts[i]
+		if v.base != "" {
+			// The record set's topic, once the origin named it.
+			z.base = v.base
+			asked = r.askFor(ctx, z) || asked
 		}
-		// The record set's topic, once the origin named it.
-		asked = r.askFor(ctx, z) || asked
 		r.apply(z, v)
 	}
 	for _, b := range r.backends {
-		if err := b.Flush(); err != nil {
+		text := ""
+		if err := b.Flush(ctx); err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			r.Metrics.backendError(b.Name())
-			r.logf("%s back end: %v", b.Name(), err)
+			text = err.Error()
+		}
+		// One line for each change of what a flush says, not one a pass.
+		if text != r.flushed[b.Name()] {
+			if text == "" {
+				r.logf("%s back end: flushed again", b.Name())
+			} else {
+				r.logf("%s back end: %s", b.Name(), text)
+			}
+			r.flushed[b.Name()] = text
 		}
 	}
 	r.Metrics.pass(time.Since(start))
@@ -545,6 +650,7 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 	state := ""
 	switch v.reason {
 	case ReasonRefused:
+		z.state = ""
 		for _, b := range r.backends {
 			if err := b.Remove(domain); err != nil {
 				r.Metrics.backendError(b.Name())
@@ -554,6 +660,9 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 	case "":
 		ot, st := v.origin.tip, v.set.tip
 		state = ot.Tx.TxID().String() + " " + st.Tx.TxID().String()
+		if state == z.state && z.reason != ReasonBackend && z.reason != ReasonRefused {
+			break // the back ends hold exactly this
+		}
 		for _, b := range r.backends {
 			if err := b.Render(v.zone); err != nil {
 				r.Metrics.backendError(b.Name())
@@ -579,8 +688,8 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 			note = "; a later state is passed over, unmined and past its lapse"
 		}
 		r.logf("zone %s: rendered serial %d (origin seq %d, record set seq %d), %d record set(s)%s", domain, v.zone.Serial, ot.St.Seq(), st.St.Seq(), len(v.zone.Leaves), note)
-		for _, l := range v.skipped {
-			r.logf("zone %s: left out %s %s: a name would pass 255 bytes under the domain", domain, l.Name, present.TypeName(l.Type))
+		for _, k := range v.skipped {
+			r.logf("zone %s: left out %s %s: %s", domain, k.Leaf.Name, present.TypeName(k.Leaf.Type), k.Why)
 		}
 		z.state = state
 	}

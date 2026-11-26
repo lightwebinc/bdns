@@ -60,6 +60,9 @@ func (c *cli) cmdRender(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if n := r.ListProblems(); n > 0 {
+		return failf(exitFailed, "%d line(s) of the refusal list %s are not entries and refuse nothing", n, cfg.RefuseFile)
+	}
 	if len(not) == 0 {
 		return nil
 	}

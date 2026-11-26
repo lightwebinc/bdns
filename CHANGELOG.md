@@ -42,3 +42,13 @@ until 1.0, a minor release may change the configuration.
   proof (`docs/spec.md` section 12.4). Admission is unchanged.
 - `docs/spec.md` section 6: the rendered SOA serial is the origin state's
   `serial` plus the record set state's `seq`.
+
+### Fixed
+
+- `bdns render`: a record reaches a master file as text only when the text
+  reads back as the record's bytes, else in RFC 3597 form; data that is not
+  data of its type is left out and reported. A failed reload backs off and
+  no longer holds back withdrawn files; the reload command is bounded. The
+  refusal list is validated. A restart withdraws stale zones through the
+  catalog before deleting their files. Zones are read several at once, each
+  under a deadline. A file the renderer did not write is never replaced.

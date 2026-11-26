@@ -769,3 +769,70 @@ func TestRenderAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// What an operator keeps is respected and what an operator mistyped is
+// said: a file in a back end's directory that the renderer did not write
+// is never replaced, and the zone is not rendered while it is there; a
+// line of the refusal list that is not an entry is logged with its line
+// and fails bdns render -once.
+func TestRenderOperatorFiles(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	com := created(t, "example.com", r.ok("create", "-domain", "example.com"))
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	base := t.TempDir()
+	refuse := filepath.Join(base, "refuse")
+	if err := os.WriteFile(refuse, []byte("domain:example.org\nexample.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "n")
+	mine := "; kept by hand\n$ORIGIN example.com.\n"
+	theirs := filepath.Join(dir, "knot", "example.com.zone")
+	if err := os.MkdirAll(filepath.Dir(theirs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(theirs, []byte(mine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n := r.node(dir, []zoneArg{com}, func(cfg map[string]any) { cfg["refuse_file"] = refuse })
+	for i := 0; i < 2; i++ {
+		if not := n.pass(); not["example.com"] != render.ReasonBackend || n.zone("example.com") != mine {
+			t.Fatalf("a file of the operator's: %v\n%s", not, n.zone("example.com"))
+		}
+	}
+	logs := strings.Join(n.logs.lines(), "\n")
+	if strings.Count(logs, "NOT RENDERED (backend)") != 1 || !strings.Contains(logs, theirs) || !strings.Contains(logs, "it is not replaced") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+	// The bad line is logged once, with its number; the good one applies.
+	if strings.Count(logs, "REFUSAL LIST") != 1 || !strings.Contains(logs, "line 2: not kind:value") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+	if m := n.metrics(); !strings.Contains(m, "bdns_render_refusal_list_problems 1") {
+		t.Fatalf("metrics:\n%s", m)
+	}
+	once := func() (string, int) {
+		var out, errw bytes.Buffer
+		c := &cli{stdin: strings.NewReader(""), out: &out, errw: &errw, now: func() time.Time { return r.now }, poll: 20 * time.Millisecond}
+		code := c.run(context.Background(), []string{"render", "-config", n.cfg, "-once"})
+		return out.String() + errw.String(), code
+	}
+	// The operator moves the file away: the zone is rendered at the next
+	// pass, and -once still fails for the list.
+	if err := os.Remove(theirs); err != nil {
+		t.Fatal(err)
+	}
+	if not := n.pass(); len(not) != 0 || !strings.Contains(n.zone("example.com"), "www 300 IN A 192.0.2.1\n") {
+		t.Fatalf("after the file was moved away: %v", not)
+	}
+	if out, code := once(); code != exitFailed || !strings.Contains(out, "1 line(s) of the refusal list") || !strings.Contains(out, "line 2") {
+		t.Fatalf("render -once with a bad list: %d %s", code, out)
+	}
+	if err := os.WriteFile(refuse, []byte("domain:example.org # theirs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := once(); code != 0 {
+		t.Fatalf("render -once with the list mended: %d %s", code, out)
+	}
+}

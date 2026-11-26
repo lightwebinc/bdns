@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -79,15 +83,48 @@ func wires(l *zonerec.Leaf, domain string) []string {
 	return out
 }
 
-// parses reads a master file with a zone parser of its own and holds it to
-// the zone: one SOA with the zone's serial, then exactly the zone's
-// records, name for name and byte for byte on the wire.
-func parses(t *testing.T, file []byte, z *Zone) *dns.SOA {
+var line3597 = regexp.MustCompile(`^(\S+) (\d+) IN TYPE(\d+) \\# (\d+) ([0-9a-f]+)$`)
+
+// parses reads a master file back and holds it to the zone: one SOA with
+// the zone's serial, then exactly the zone's records and nothing else,
+// name for name and byte for byte on the wire.
+//
+// A line in RFC 3597 form is read here, by its own rule (TYPE<n>, a
+// length, that many bytes in hex): a DNS library that knows the type would
+// read the bytes as the type's layout and refuse or change the ones that
+// are not, and the file's claim is the bytes. Every other line is read by
+// the library's zone parser.
+func parses(t testing.TB, file []byte, z *Zone) *dns.SOA {
 	t.Helper()
 	var soa *dns.SOA
 	got := map[string][]string{}
 	ttls := map[string]uint32{}
-	zp := dns.NewZoneParser(bytes.NewReader(file), "", "golden")
+	add := func(name string, typ uint16, ttl uint32, wire []byte) {
+		key := name + " " + present.TypeName(typ)
+		got[key] = append(got[key], hex.EncodeToString(wire))
+		ttls[key] = ttl
+	}
+	var rest bytes.Buffer
+	for _, line := range strings.SplitAfter(string(file), "\n") {
+		m := line3597.FindStringSubmatch(strings.TrimSuffix(line, "\n"))
+		if m == nil {
+			rest.WriteString(line)
+			continue
+		}
+		ttl, _ := strconv.ParseUint(m[2], 10, 32)
+		typ, _ := strconv.ParseUint(m[3], 10, 16)
+		n, _ := strconv.Atoi(m[4])
+		wire, err := hex.DecodeString(m[5])
+		if err != nil || len(wire) != n || typ == 0 {
+			t.Fatalf("a line in RFC 3597 form that is not one: %q", line)
+		}
+		name := z.Domain + "."
+		if m[1] != "@" {
+			name = m[1] + "." + name
+		}
+		add(name, uint16(typ), uint32(ttl), wire)
+	}
+	zp := dns.NewZoneParser(&rest, "", "golden")
 	for rr, ok := zp.Next(); ok; rr, ok = zp.Next() {
 		h := rr.Header()
 		if h.Class != dns.ClassINET {
@@ -107,13 +144,7 @@ func parses(t *testing.T, file []byte, z *Zone) *dns.SOA {
 			t.Fatalf("%v: %v", rr, err)
 		}
 		// The data follows the name, type, class, TTL and length.
-		start := len(h.Name) + 1 + 10
-		if h.Name == "." {
-			start = 1 + 10
-		}
-		key := strings.ToLower(h.Name) + " " + present.TypeName(h.Rrtype)
-		got[key] = append(got[key], hex.EncodeToString(buf[start:off]))
-		ttls[key] = h.Ttl
+		add(strings.ToLower(h.Name), h.Rrtype, h.Ttl, buf[len(h.Name)+1+10:off])
 	}
 	if err := zp.Err(); err != nil {
 		t.Fatalf("the master file does not parse: %v\n%s", err, file)
@@ -252,9 +283,9 @@ func TestFit(t *testing.T) {
 	if len(kept) != 2 || len(skipped) != 2 {
 		t.Fatalf("kept %d, skipped %d", len(kept), len(skipped))
 	}
-	for _, l := range skipped {
-		if l.Name.String() != long && l.Name.String() != "mx" {
-			t.Fatalf("skipped %s", l.Name)
+	for _, k := range skipped {
+		if (k.Leaf.Name.String() != long && k.Leaf.Name.String() != "mx") || !strings.Contains(k.Why, "255 bytes") {
+			t.Fatalf("skipped %s: %s", k.Leaf.Name, k.Why)
 		}
 	}
 	z := &Zone{Domain: domain, Origin: origin, Serial: 2, Leaves: kept}
@@ -370,7 +401,7 @@ func TestKnotBackend(t *testing.T) {
 	k.reload = []string{"reload"}
 	reloads := 0
 	var fail error
-	k.run = func(_ context.Context, argv []string) error {
+	k.run = func(_ context.Context, argv []string, _ time.Duration) error {
 		if len(argv) != 1 || argv[0] != "reload" {
 			t.Errorf("reload ran %v", argv)
 		}
@@ -390,7 +421,7 @@ func TestKnotBackend(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := k.Flush(); err != nil && fail == nil {
+		if err := k.Flush(context.Background()); err != nil && fail == nil {
 			t.Fatal(err)
 		}
 	}
@@ -414,37 +445,72 @@ func TestKnotBackend(t *testing.T) {
 	if again, _ := os.ReadFile(catalog); reloads != 2 || !bytes.Equal(raw, again) {
 		t.Fatalf("%d reloads, catalog changed %v", reloads, !bytes.Equal(raw, again))
 	}
-	// A reload that fails is run again at the next pass.
+	// A reload that fails is not run again at every pass: after 1 s, then
+	// 2 s, doubling to a minute, and at once after one that worked.
+	clock := time.Unix(1_800_000_000, 0)
+	k.now = func() time.Time { return clock }
+	var outcomes []bool
+	k.reloaded = func(ok bool) { outcomes = append(outcomes, ok) }
 	za.Serial = 3
 	fail = os.ErrDeadlineExceeded
 	pass(za, zb)
-	fail = nil
 	pass(za, zb)
-	if reloads != 4 {
-		t.Fatalf("%d reloads after a failed one", reloads)
+	pass(za, zb)
+	if reloads != 3 {
+		t.Fatalf("%d reloads: a failed reload was run again at once", reloads)
 	}
+	clock = clock.Add(time.Second)
+	pass(za, zb) // fails again: now 2 s
+	clock = clock.Add(time.Second)
+	pass(za, zb)
+	if reloads != 4 || k.wait != 2*time.Second {
+		t.Fatalf("%d reloads, waiting %s", reloads, k.wait)
+	}
+	for i := 0; i < 10; i++ {
+		clock = clock.Add(k.wait)
+		pass(za, zb)
+	}
+	if k.wait != time.Minute || reloads != 14 {
+		t.Fatalf("%d reloads, waiting %s", reloads, k.wait)
+	}
+	// A withdrawal while the reload fails: the catalog drops the member
+	// and the file goes all the same.
+	if err := k.Remove("example.org"); err != nil {
+		t.Fatal(err)
+	}
+	pass(za)
+	if _, err := os.Stat(filepath.Join(dir, "example.org.zone")); err == nil || bytes.Contains(mustRead(t, catalog), []byte("example.org")) {
+		t.Fatal("a failing reload held back a withdrawal")
+	}
+	fail = nil
+	clock = clock.Add(time.Minute)
+	pass(za, zb)
+	if reloads != 15 || k.wait != 0 || k.dirty || outcomes[len(outcomes)-1] != true || outcomes[0] != false || len(outcomes) != 13 {
+		t.Fatalf("%d reloads, waiting %s, outcomes %v", reloads, k.wait, outcomes)
+	}
+	reloads = 4
 	// A removal: the catalog drops the member, then the file goes.
 	if err := k.Remove("example.org"); err != nil {
 		t.Fatal(err)
 	}
-	if err := k.Flush(); err != nil {
+	if err := k.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ = os.ReadFile(catalog)
-	if catalogSerial(raw) != 2 || bytes.Contains(raw, []byte("example.org")) || reloads != 5 {
+	if catalogSerial(raw) != 4 || bytes.Contains(raw, []byte("example.org")) || reloads != 5 {
 		t.Fatalf("after a removal: %d reloads, catalog:\n%s", reloads, raw)
 	}
 	if got := listing(t, dir); !reflect.DeepEqual(got, []string{DefaultCatalogZone + ".zone", "example.com.zone"}) {
 		t.Fatalf("directory %v", got)
 	}
 	// Removing what is not there does nothing.
-	if err := k.Remove("example.org"); err != nil || k.Flush() != nil || reloads != 5 {
+	if err := k.Remove("example.org"); err != nil || k.Flush(context.Background()) != nil || reloads != 5 {
 		t.Fatalf("a second removal: %v, %d reloads", err, reloads)
 	}
 	// It comes back as a member.
 	pass(zb)
 	raw, _ = os.ReadFile(catalog)
-	if catalogSerial(raw) != 3 || !bytes.Contains(raw, []byte("example.org")) {
+	if catalogSerial(raw) != 5 || !bytes.Contains(raw, []byte("example.org")) {
 		t.Fatalf("after it came back:\n%s", raw)
 	}
 }
@@ -469,7 +535,7 @@ func TestSameInputSameFile(t *testing.T) {
 		if err := k.Render(mk()); err != nil {
 			t.Fatal(err)
 		}
-		if err := k.Flush(); err != nil {
+		if err := k.Flush(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -500,7 +566,7 @@ func TestReconcile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := k.Flush(); err != nil {
+	if err := k.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	// What an operator keeps beside them, and what a stopped renderer left.
@@ -524,7 +590,22 @@ func TestReconcile(t *testing.T) {
 	zones := []ZoneConfig{zoneConfig("example.com", a), zoneConfig("example.net", id(0x44))}
 	k = NewKnot(knotConfig(kdir, true), quiet)
 	reloads := 0
-	k.reload, k.run = []string{"reload"}, func(context.Context, []string) error { reloads++; return nil }
+	k.reload = []string{"reload"}
+	k.run = func(context.Context, []string, time.Duration) error {
+		// As a running renderer withdraws a zone: when the server is told,
+		// the catalog no longer lists it and its file is still there.
+		reloads++
+		cat := mustRead(t, filepath.Join(kdir, DefaultCatalogZone+".zone"))
+		if bytes.Contains(cat, []byte("example.org")) || bytes.Contains(cat, []byte("example.net")) {
+			t.Errorf("the server was told before the catalog dropped the zones:\n%s", cat)
+		}
+		for _, f := range []string{"example.org.zone", "example.net.zone"} {
+			if _, err := os.Stat(filepath.Join(kdir, f)); err != nil {
+				t.Errorf("%s was deleted before the server was told", f)
+			}
+		}
+		return nil
+	}
 	hosts = NewDnsmasq(BackendConfig{Kind: "dnsmasq", HostsDir: hdir}, nil)
 	if err := k.Reconcile(zones); err != nil {
 		t.Fatal(err)
@@ -532,28 +613,37 @@ func TestReconcile(t *testing.T) {
 	if err := hosts.Reconcile(zones); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := listing(t, kdir), []string{DefaultCatalogZone + ".zone", "example.com.zone", "example.edu.zone", "keys.zone", "notes.txt"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("knot directory %v, want %v", got, want)
+	// Reconciling deletes nothing the catalog on disk still lists.
+	for _, f := range []string{"example.org.zone", "example.net.zone"} {
+		if _, err := os.Stat(filepath.Join(kdir, f)); err != nil {
+			t.Fatalf("%s was deleted at start, while the catalog lists it", f)
+		}
+	}
+	if !bytes.Contains(mustRead(t, filepath.Join(kdir, DefaultCatalogZone+".zone")), []byte("example.org")) {
+		t.Fatal("the catalog changed before the first flush")
 	}
 	if got, want := listing(t, hdir), []string{"example.com.hosts", "static.hosts"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("hosts directory %v, want %v", got, want)
 	}
+	// The first flush: the catalog, one reload, then the files.
+	if err := k.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := listing(t, kdir), []string{DefaultCatalogZone + ".zone", "example.com.zone", "example.edu.zone", "keys.zone", "notes.txt"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("knot directory %v, want %v", got, want)
+	}
 	if raw, _ := os.ReadFile(filepath.Join(kdir, "example.edu.zone")); string(raw) != mine {
 		t.Fatal("an operator's file was changed")
-	}
-	// The first flush brings the catalog in line and reloads once.
-	if err := k.Flush(); err != nil {
-		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(kdir, DefaultCatalogZone+".zone"))
 	if reloads != 1 || catalogSerial(raw) != 2 || !bytes.Contains(raw, []byte("PTR example.com.")) || bytes.Contains(raw, []byte("example.org")) || bytes.Contains(raw, []byte("example.net")) {
 		t.Fatalf("%d reloads, catalog:\n%s", reloads, raw)
 	}
-	if err := k.Flush(); err != nil || reloads != 1 {
+	if err := k.Flush(context.Background()); err != nil || reloads != 1 {
 		t.Fatalf("a flush with nothing to do: %v, %d reloads", err, reloads)
 	}
 	// A removal never takes a file the renderer did not write.
-	if err := k.Remove("example.edu"); err != nil || k.Flush() != nil {
+	if err := k.Remove("example.edu"); err != nil || k.Flush(context.Background()) != nil {
 		t.Fatal(err)
 	}
 	if err := hosts.Remove("static"); err != nil {
@@ -576,7 +666,7 @@ func TestDnsmasqBackend(t *testing.T) {
 	origin := id(0x11)
 	z := &Zone{Domain: "example.com", Origin: origin, Serial: 1, Leaves: answer(t, origin, []*zonerec.Leaf{
 		leaf(t, "www", "300", "A", "192.0.2.1"), leaf(t, "@", "300", "MX", "10 mail"), leaf(t, "mail", "300", "AAAA", "2001:db8::25")})}
-	if err := d.Render(z); err != nil || d.Flush() != nil {
+	if err := d.Render(z); err != nil || d.Flush(context.Background()) != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "example.com.hosts"))
@@ -588,5 +678,212 @@ func TestDnsmasqBackend(t *testing.T) {
 	}
 	if got := listing(t, dir); len(got) != 0 {
 		t.Fatalf("after a removal: %v", got)
+	}
+}
+
+func mustRead(t testing.TB, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// injection is data of a NULL record that reads as lines of a master file.
+const injection = "\n$ORIGIN example.com.\nwww 300 IN A 192.0.2.66\n@ 300 IN NS evil.example.net.\n"
+
+// Nothing a leaf holds reaches the file as text unless it reads back as
+// the same bytes: a NULL record whose data is lines of a master file is
+// written in RFC 3597 form, and the file parses to the leaves' records and
+// nothing else. Data that is not data of its type is left out.
+func TestMasterFileHoldsOnlyTheLeaves(t *testing.T) {
+	origin := id(0x11)
+	raw := func(name string, typ uint16, data ...[]byte) *zonerec.Leaf {
+		l := &zonerec.Leaf{Name: zonerec.Name{name}, Type: typ, TTL: 60}
+		for _, d := range data {
+			l.Data = append(l.Data, zonerec.Data{zonerec.Raw(d)})
+		}
+		if err := l.SortData(); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	leaves := answer(t, origin, []*zonerec.Leaf{
+		leaf(t, "@", "300", "NS", "ns1"),
+		leaf(t, "www", "300", "A", "192.0.2.1"),
+		raw("null", 10, []byte(injection)),
+		raw("null2", 10, []byte("plain"), []byte{0, 1, 2, '"', ';', '\\', '(', '\r'}),
+		raw("txt", 16, []byte("\x05a\nb;c"), []byte("\x03\"()")),
+		raw("hinfo", 13, []byte("\x01;\x02\n\n")),
+		raw("unknown", 65300, []byte("\n@ 300 IN A 192.0.2.67\n")),
+		// Not data of their types: left out.
+		raw("ds", zonerec.TypeDS, []byte{1, 2, 3}),
+		raw("a", zonerec.TypeA, []byte{192, 0, 2}),
+		raw("kx", 36, []byte{0}),
+		raw("tlsa", 52, []byte{1, 1}),
+		raw("naptr", 35, []byte{0, 1, 2}),
+		raw("sshfp", 44, []byte{1}),
+		raw("txt2", 16, []byte{5, 'a'}),
+	})
+	kept, skipped := Fit(leaves, "example.com")
+	var left []string
+	for _, k := range skipped {
+		if !strings.Contains(k.Why, "not data of its type") {
+			t.Fatalf("%s: %s", k.Leaf.Name, k.Why)
+		}
+		left = append(left, k.Leaf.Name.String())
+	}
+	sort.Strings(left)
+	if got := strings.Join(left, " "); got != "a ds kx naptr sshfp tlsa txt2" {
+		t.Fatalf("left out: %s", got)
+	}
+	z := &Zone{Domain: "example.com", Origin: origin, Serial: 3, Leaves: kept}
+	file, _ := MasterFile(z)
+	golden(t, "injection.zone", file)
+	parses(t, file, z)
+	if bytes.Contains(file, []byte("192.0.2.66")) || bytes.Contains(file, []byte("evil")) || bytes.Count(file, []byte("$ORIGIN")) != 1 ||
+		!bytes.Contains(file, []byte("null 60 IN TYPE10 \\# ")) {
+		t.Fatalf("the file:\n%s", file)
+	}
+	// One line a record, and no more lines than records.
+	records := 1 // the SOA
+	for _, l := range kept {
+		records += len(l.Data)
+	}
+	if lines := bytes.Count(file, []byte("\n")); lines != records+3 {
+		t.Fatalf("%d lines for %d records:\n%s", lines, records, file)
+	}
+}
+
+// Whatever type and bytes a leaf holds, the master file holds the leaves
+// that are written and nothing else: it reads back to exactly their
+// owner, type, TTL and data on the wire.
+func FuzzMasterFile(f *testing.F) {
+	f.Add(uint16(10), []byte(injection), []byte{1}, uint32(60), uint8(0))
+	f.Add(uint16(16), []byte("\x05a\nb;c"), []byte("\x01\""), uint32(0), uint8(1))
+	f.Add(uint16(43), []byte{1, 2, 3}, []byte{0, 1, 8, 2, 0xab}, uint32(300), uint8(2))
+	f.Add(uint16(1), []byte{192, 0, 2, 1}, []byte{192, 0, 2}, uint32(1), uint8(3))
+	f.Add(uint16(13), []byte("\x01;\x02\n\n"), []byte{5}, uint32(2), uint8(0))
+	f.Add(uint16(65300), []byte("\n@ 300 IN A 192.0.2.67\n"), []byte("$INCLUDE /etc/passwd"), uint32(3), uint8(1))
+	f.Add(uint16(2), []byte("\x03ns1\x00"), []byte("ns"), uint32(4), uint8(2))
+	f.Add(uint16(99), []byte("\x06v=spf1"), []byte("\x00"), uint32(5), uint8(3))
+	names := []zonerec.Name{{}, {"www"}, {"*"}, {"_a", "b-c"}}
+	origin := id(0x11)
+	f.Fuzz(func(t *testing.T, typ uint16, a, b []byte, ttl uint32, pick uint8) {
+		if typ == 0 || typ == zonerec.TypeSOA || len(a) == 0 || len(a) > zonerec.MaxPartBytes || len(b) > zonerec.MaxPartBytes || ttl > zonerec.MaxTTL {
+			t.Skip()
+		}
+		l := &zonerec.Leaf{Name: names[int(pick)%len(names)], Type: typ, TTL: ttl, Data: []zonerec.Data{{zonerec.Raw(a)}}}
+		switch {
+		case len(b) == 0:
+		case pick&4 != 0:
+			// A name part after the bytes, relative or absolute.
+			l.Data[0] = append(l.Data[0], zonerec.Part{IsName: true, Absolute: pick&8 != 0, Name: zonerec.Name{"t", "example"}})
+			l.Data = append(l.Data, zonerec.Data{zonerec.Raw(b)})
+		default:
+			l.Data = append(l.Data, zonerec.Data{zonerec.Raw(b)})
+		}
+		if l.SortData() != nil {
+			t.Skip() // the two records are one
+		}
+		if _, err := l.Encode(); err != nil {
+			t.Skip()
+		}
+		kept, _ := Fit([]*zonerec.Leaf{l}, "example.com")
+		z := &Zone{Domain: "example.com", Origin: origin, Serial: 1, Leaves: kept}
+		file, _ := MasterFile(z)
+		parses(t, file, z)
+		if n := bytes.Count(file, []byte("\n")); len(kept) == 1 && n != 4+len(l.Data) || len(kept) == 0 && n != 4 {
+			t.Fatalf("%d lines:\n%s", n, file)
+		}
+	})
+}
+
+// The reload command is bounded: a process it leaves behind that holds
+// its output open does not extend the limit, and neither does a daemon
+// that is stopping.
+func TestRunCommandBounded(t *testing.T) {
+	start := time.Now()
+	err := runCommand(context.Background(), []string{"sh", "-c", "sleep 8 & sleep 8"}, time.Second)
+	if took := time.Since(start); err == nil || took > time.Second+reloadGrace+2*time.Second {
+		t.Fatalf("after %s: %v", took, err)
+	}
+	if !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Fatalf("%v", err)
+	}
+	// The daemon's context ends it sooner.
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start = time.Now()
+	if err := runCommand(ctx, []string{"sh", "-c", "sleep 8"}, time.Minute); err == nil || time.Since(start) > 3*time.Second {
+		t.Fatalf("after %s: %v", time.Since(start), err)
+	}
+	// Output is kept up to its bound, and a failure carries its start.
+	err = runCommand(context.Background(), []string{"sh", "-c", "echo refused by the server; head -c 300000 /dev/zero | tr '\\0' x; exit 3"}, 10*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "refused by the server") || len(err.Error()) > 1000 {
+		t.Fatalf("%.200v", err)
+	}
+	c := &capped{bound: 4}
+	if n, _ := c.Write([]byte("abcdefgh")); n != 8 || c.b.String() != "abcd" {
+		t.Fatalf("%d %q", n, c.b.String())
+	}
+	if err := runCommand(context.Background(), []string{"true"}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file the renderer did not write is never replaced: not a zone file,
+// not the catalog, not a hosts file.
+func TestForeignFileIsNotReplaced(t *testing.T) {
+	origin := id(0x11)
+	z := &Zone{Domain: "example.com", Origin: origin, Serial: 1, Leaves: answer(t, origin, []*zonerec.Leaf{leaf(t, "www", "300", "A", "192.0.2.1")})}
+	kdir, hdir := t.TempDir(), t.TempDir()
+	mine := "$ORIGIN example.com.\n@ 300 IN A 192.0.2.200\n"
+	zonePath, hostsPath := filepath.Join(kdir, "example.com.zone"), filepath.Join(hdir, "example.com.hosts")
+	// Also a file with the marker of another domain: copied into place.
+	other := ";" + marker + "example.org " + hex.EncodeToString(origin[:]) + "\n"
+	for _, body := range []string{mine, other} {
+		if err := os.WriteFile(zonePath, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		k := NewKnot(knotConfig(kdir, false), quiet)
+		if err := k.Reconcile([]ZoneConfig{zoneConfig("example.com", origin)}); err != nil {
+			t.Fatal(err)
+		}
+		err := k.Render(z)
+		var foreign *ForeignFile
+		if !errors.As(err, &foreign) || foreign.Path != zonePath || !strings.Contains(err.Error(), zonePath) {
+			t.Fatalf("rendering over a file of someone else's: %v", err)
+		}
+		if string(mustRead(t, zonePath)) != body {
+			t.Fatal("the file was replaced")
+		}
+	}
+	if err := os.WriteFile(hostsPath, []byte("192.0.2.200 example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := NewDnsmasq(BackendConfig{Kind: "dnsmasq", HostsDir: hdir}, nil)
+	var foreign *ForeignFile
+	if err := d.Render(z); !errors.As(err, &foreign) || string(mustRead(t, hostsPath)) != "192.0.2.200 example.com\n" {
+		t.Fatalf("a hosts file of someone else's: %v", err)
+	}
+	// The catalog.
+	cdir := t.TempDir()
+	catalog := filepath.Join(cdir, DefaultCatalogZone+".zone")
+	if err := os.WriteFile(catalog, []byte(mine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k := NewKnot(knotConfig(cdir, true), quiet)
+	if err := k.Render(z); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Flush(context.Background()); !errors.As(err, &foreign) || foreign.Path != catalog || string(mustRead(t, catalog)) != mine {
+		t.Fatalf("a catalog of someone else's: %v", err)
+	}
+	// The renderer's own file, under the same domain, is replaced.
+	z.Serial = 2
+	if err := k.Render(z); err != nil || !bytes.Contains(mustRead(t, filepath.Join(cdir, "example.com.zone")), []byte(" 2 3600 ")) {
+		t.Fatalf("its own file: %v", err)
 	}
 }

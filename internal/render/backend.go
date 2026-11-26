@@ -3,12 +3,15 @@ package render
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/lightwebinc/bdns/internal/present"
 	"github.com/lightwebinc/bdns/zonerec"
 )
 
@@ -34,15 +37,18 @@ type Zone struct {
 // and tells the server, only when a file changed. A back end is used from
 // one goroutine.
 //
-// Reconcile runs once at start: it removes the files of zones no longer
+// Reconcile runs once at start: it withdraws the files of zones no longer
 // configured, by the marker the back end wrote into each, and nothing else
 // in its directory.
+//
+// A back end never replaces a file it did not write: Render fails with an
+// *ForeignFile when the zone's file is there without the marker.
 type Backend interface {
 	Name() string
 	Reconcile(zones []ZoneConfig) error
 	Render(z *Zone) error
 	Remove(domain string) error
-	Flush() error
+	Flush(ctx context.Context) error
 }
 
 // marker starts the first line of every file a back end writes, after the
@@ -55,33 +61,71 @@ const tmpPrefix = ".bdns-render-"
 // labelsOf are a configured domain's labels.
 func labelsOf(domain string) []string { return strings.Split(domain, ".") }
 
-// Fit splits leaves into those that fit under a domain and those that do
-// not: a leaf whose name, or a name in its data, would pass 255 bytes on
-// the wire under the domain is not answered there (spec section 6).
-func Fit(leaves []*zonerec.Leaf, domain string) (kept, skipped []*zonerec.Leaf) {
+// Skipped is a leaf left out of a zone, and why.
+type Skipped struct {
+	Leaf *zonerec.Leaf
+	// Why is "a name would pass 255 bytes under the domain" or "its data
+	// is not data of its type".
+	Why string
+}
+
+// Fit splits leaves into those written under a domain and those left out:
+// a leaf whose name, or a name in its data, would pass 255 bytes on the
+// wire under the domain is not answered there (spec section 6), and
+// neither is a leaf with a record that is not data of its type, which a
+// DNS server would refuse the whole zone for.
+func Fit(leaves []*zonerec.Leaf, domain string) (kept []*zonerec.Leaf, skipped []Skipped) {
 	origin := labelsOf(domain)
 	room := zonerec.MaxDNSName - 1 - zonerec.Name(origin).WireLen()
 	for _, l := range leaves {
-		ok := l.Name.WireLen() <= room
-		for _, d := range l.Data {
-			ok = ok && d.Wire(origin) != nil
+		why := ""
+		if l.Name.WireLen() > room {
+			why = "a name would pass 255 bytes under the domain"
 		}
-		if ok {
+		for _, d := range l.Data {
+			switch {
+			case why != "":
+			case d.Wire(origin) == nil:
+				why = "a name would pass 255 bytes under the domain"
+			case !present.WellFormed(l.Type, d, origin):
+				why = "its data is not data of its type"
+			}
+		}
+		if why == "" {
 			kept = append(kept, l)
 		} else {
-			skipped = append(skipped, l)
+			skipped = append(skipped, Skipped{Leaf: l, Why: why})
 		}
 	}
 	return kept, skipped
 }
 
+// ForeignFile is a file in a back end's directory, at a path the back end
+// writes, that does not carry the back end's marker for what it would
+// write there. It is never replaced.
+type ForeignFile struct{ Path string }
+
+func (e *ForeignFile) Error() string {
+	return fmt.Sprintf("%s exists and was not written by bdns render for this zone: it is not replaced (move it away, or name another directory)", e.Path)
+}
+
 // writeFile puts raw at path so that a reader sees the old file or the
 // new one whole: a temporary file in the same directory, synced, renamed,
 // and the directory synced. It reports false, and writes nothing, when the
-// file already holds exactly raw.
-func writeFile(path string, raw []byte) (bool, error) {
-	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, raw) {
-		return false, nil
+// file already holds exactly raw. A file that is there must carry the
+// marker for what: one that does not is refused (ForeignFile).
+func writeFile(path string, raw []byte, comment, what string) (bool, error) {
+	old, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if bytes.Equal(old, raw) {
+			return false, nil
+		}
+		if mark, ok := marked(path, comment); !ok || (mark != what && !strings.HasPrefix(mark, what+" ")) {
+			return false, &ForeignFile{Path: path}
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, err
 	}
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, tmpPrefix+"*")
@@ -149,17 +193,17 @@ func marked(path, comment string) (string, bool) {
 }
 
 // sweep is a back end's reconcile over one directory: of the regular files
-// whose name ends in suffix, it removes those that carry the marker and
-// that keep reports false for, and every temporary file a stopped renderer
-// left. It returns the names kept (suffix cut) and whether a file was
-// removed.
-func sweep(dir, suffix, comment string, keep func(name, mark string) bool) (kept []string, removed bool, err error) {
+// whose name ends in suffix and that carry the marker, it returns the
+// names (suffix cut) keep reports true for, and the names it reports false
+// for, which the caller withdraws. It removes every temporary file a
+// stopped renderer left, and nothing else.
+func sweep(dir, suffix, comment string, keep func(name, mark string) bool) (kept, stale []string, err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
@@ -168,7 +212,7 @@ func sweep(dir, suffix, comment string, keep func(name, mark string) bool) (kept
 		path := filepath.Join(dir, e.Name())
 		if strings.HasPrefix(e.Name(), tmpPrefix) {
 			if err := os.Remove(path); err != nil {
-				return nil, removed, err
+				return nil, nil, err
 			}
 			continue
 		}
@@ -182,15 +226,9 @@ func sweep(dir, suffix, comment string, keep func(name, mark string) bool) (kept
 		}
 		if keep(name, mark) {
 			kept = append(kept, name)
-			continue
+		} else {
+			stale = append(stale, name)
 		}
-		if err := os.Remove(path); err != nil {
-			return nil, removed, err
-		}
-		removed = true
 	}
-	if removed {
-		err = syncDir(dir)
-	}
-	return kept, removed, err
+	return kept, stale, nil
 }

@@ -53,6 +53,12 @@ type Config struct {
 	Listen string `json:"listen,omitempty"`
 	// PollMS is how often each zone's chains are read again (default 2000).
 	PollMS int `json:"poll_ms,omitempty"`
+	// Workers is how many zones are read and judged at once (default 8).
+	Workers int `json:"workers,omitempty"`
+	// ZoneTimeoutSeconds bounds the read of one zone's chains in one pass
+	// (default 30): a host or a zone that is slow does not hold the others
+	// back longer.
+	ZoneTimeoutSeconds int `json:"zone_timeout_seconds,omitempty"`
 }
 
 // EngineConfig names the overlay engine asked for topics.
@@ -110,6 +116,9 @@ type BackendConfig struct {
 	// Reload is the command a knot back end runs after a file changed
 	// (default ["knotc", "zone-reload"]); an empty list runs nothing.
 	Reload *[]string `json:"reload,omitempty"`
+	// ReloadTimeoutSeconds bounds one run of the reload command (default
+	// 60).
+	ReloadTimeoutSeconds int `json:"reload_timeout_seconds,omitempty"`
 	// HostsDir is where a dnsmasq back end writes <domain>.hosts.
 	HostsDir string `json:"hostsdir,omitempty"`
 }
@@ -199,6 +208,15 @@ func (c *Config) check() error {
 	if c.PollMS < 100 {
 		return errors.New("poll_ms is at least 100")
 	}
+	if c.Workers == 0 {
+		c.Workers = 8
+	}
+	if c.ZoneTimeoutSeconds == 0 {
+		c.ZoneTimeoutSeconds = 30
+	}
+	if c.Workers < 1 || c.Workers > 256 || c.ZoneTimeoutSeconds < 1 || c.ZoneTimeoutSeconds > 3600 {
+		return errors.New("workers is from 1 to 256, and zone_timeout_seconds from 1 to 3600")
+	}
 	if len(c.Zones) == 0 {
 		return errors.New("zones names at least one zone")
 	}
@@ -277,9 +295,12 @@ func (c *Config) check() error {
 			if b.Reload == nil {
 				b.Reload = &[]string{"knotc", "zone-reload"}
 			}
+			if b.ReloadTimeoutSeconds < 0 || b.ReloadTimeoutSeconds > 3600 {
+				return fmt.Errorf("backend %d: reload_timeout_seconds is from 1 to 3600", i)
+			}
 		case "dnsmasq":
-			if b.Dir != "" || b.Catalog || b.CatalogZone != "" || b.Reload != nil {
-				return fmt.Errorf("backend %d: dir, catalog, catalog_zone and reload are a knot back end's", i)
+			if b.Dir != "" || b.Catalog || b.CatalogZone != "" || b.Reload != nil || b.ReloadTimeoutSeconds != 0 {
+				return fmt.Errorf("backend %d: dir, catalog, catalog_zone, reload and reload_timeout_seconds are a knot back end's", i)
 			}
 			dir = &b.HostsDir
 		default:

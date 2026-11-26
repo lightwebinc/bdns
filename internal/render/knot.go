@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -80,11 +81,11 @@ func MasterFile(z *Zone) (file []byte, noNS bool) {
 	origin := labelsOf(z.Domain)
 	for _, l := range z.Leaves {
 		for _, d := range l.Data {
-			text, ok := present.Master(l.Type, d, origin)
+			typ, text, ok := present.Master(l.Type, d, origin)
 			if !ok {
 				continue // Fit left such a leaf out already
 			}
-			fmt.Fprintf(&b, "%s %d IN %s %s\n", l.Name, l.TTL, present.TypeName(l.Type), text)
+			fmt.Fprintf(&b, "%s %d IN %s %s\n", l.Name, l.TTL, typ, text)
 		}
 	}
 	return b.Bytes(), ns == ""
@@ -136,58 +137,109 @@ type Knot struct {
 	dir     string
 	catalog string // the catalog zone's name, or ""
 	reload  []string
+	timeout time.Duration // of one run of the reload command
 	logf    func(string, ...any)
-	// run runs the reload command; a test replaces it.
-	run func(ctx context.Context, argv []string) error
+	// run runs the reload command; a test replaces it. now is the clock
+	// the reload's back-off runs on. reloaded, when set, is told the
+	// outcome of every run.
+	run      func(ctx context.Context, argv []string, limit time.Duration) error
+	now      func() time.Time
+	reloaded func(ok bool)
 
 	// members are the zones with a file, by domain: the catalog's content.
 	members map[string][32]byte
-	// gone are the files of removed zones, deleted at Flush after the
-	// catalog stops listing them.
+	// gone are the files of withdrawn zones, deleted at Flush once the
+	// catalog no longer lists them.
 	gone  []string
 	dirty bool
 	noNS  map[string]bool // zones warned of
+	// A reload that failed is run again after wait, from 1 s doubling to
+	// a minute, not at every pass.
+	wait  time.Duration
+	after time.Time
 }
 
 const zoneSuffix = ".zone"
 
+// The bounds of the reload command: how long one run may take when the
+// configuration names no time, how long its pipes are waited for after it
+// ended or was killed, and how much of its output is kept.
+const (
+	reloadTimeout = time.Minute
+	reloadGrace   = 2 * time.Second
+	reloadOutput  = 64 << 10
+	reloadRetry   = time.Second
+	reloadRetryTo = time.Minute
+)
+
 // NewKnot is a knot back end over c.
 func NewKnot(c BackendConfig, logf func(string, ...any)) *Knot {
-	k := &Knot{dir: c.Dir, logf: logf, run: runCommand, members: map[string][32]byte{}, noNS: map[string]bool{}}
+	k := &Knot{dir: c.Dir, logf: logf, run: runCommand, now: time.Now, timeout: reloadTimeout, members: map[string][32]byte{}, noNS: map[string]bool{}}
 	if c.Catalog {
 		k.catalog = c.CatalogZone
 	}
 	if c.Reload != nil {
 		k.reload = *c.Reload
 	}
+	if c.ReloadTimeoutSeconds > 0 {
+		k.timeout = time.Duration(c.ReloadTimeoutSeconds) * time.Second
+	}
 	return k
 }
 
-func runCommand(ctx context.Context, argv []string) error {
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
-	if err != nil {
-		s := strings.TrimSpace(string(out))
-		if len(s) > 400 {
-			s = s[:400] + "..."
-		}
-		return fmt.Errorf("%s: %w: %s", strings.Join(argv, " "), err, s)
+// capped keeps the first bytes written to it, up to its bound.
+type capped struct {
+	b     bytes.Buffer
+	bound int
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.bound - c.b.Len(); room > 0 {
+		c.b.Write(p[:min(room, len(p))])
 	}
-	return nil
+	return len(p), nil
+}
+
+// runCommand runs argv for at most limit, and less when ctx ends first.
+// A process the command left behind that holds its output open does not
+// extend that: the pipes are given up reloadGrace after the command ended
+// or was killed. At most reloadOutput bytes of output are kept.
+func runCommand(ctx context.Context, argv []string, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	out := &capped{bound: reloadOutput}
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.WaitDelay = reloadGrace
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("%w (%v)", ctx.Err(), err)
+	}
+	s := strings.TrimSpace(out.b.String())
+	if len(s) > 400 {
+		s = s[:400] + "..."
+	}
+	return fmt.Errorf("%s: %w: %s", strings.Join(argv, " "), err, s)
 }
 
 func (k *Knot) Name() string { return "knot" }
 
 func (k *Knot) path(domain string) string { return filepath.Join(k.dir, domain+zoneSuffix) }
 
-// Reconcile removes the zone files of zones no longer configured and
-// takes the rest as the catalog's members: a zone stays on the state it
-// was last rendered at across a restart.
+// Reconcile takes the files of configured zones as the catalog's members,
+// so a zone stays on the state it was last rendered at across a restart,
+// and withdraws the files of zones no longer configured as a running
+// renderer does: at the first Flush the catalog stops listing them, the
+// server reloads, and then they are deleted.
 func (k *Knot) Reconcile(zones []ZoneConfig) error {
 	want := map[string][32]byte{}
 	for _, z := range zones {
 		want[z.Domain] = z.id
 	}
-	kept, removed, err := sweep(k.dir, zoneSuffix, ";", func(name, mark string) bool {
+	kept, stale, err := sweep(k.dir, zoneSuffix, ";", func(name, mark string) bool {
 		if strings.HasPrefix(mark, "catalog ") {
 			return k.catalog != "" && name == k.catalog
 		}
@@ -204,7 +256,10 @@ func (k *Knot) Reconcile(zones []ZoneConfig) error {
 			k.members[name] = want[name]
 		}
 	}
-	k.dirty = k.dirty || removed
+	for _, name := range stale {
+		k.gone = append(k.gone, name)
+		k.dirty = true
+	}
 	return nil
 }
 
@@ -215,7 +270,7 @@ func (k *Knot) Render(z *Zone) error {
 		k.logf("knot: zone %s has no NS record at its apex: it is written, and a server may refuse or warn of it", z.Domain)
 	}
 	k.noNS[z.Domain] = noNS
-	changed, err := writeFile(k.path(z.Domain), file)
+	changed, err := writeFile(k.path(z.Domain), file, ";", z.Domain)
 	if err != nil {
 		return err
 	}
@@ -265,17 +320,18 @@ func contains(a []string, s string) bool {
 }
 
 // Flush writes the catalog when its members changed and runs the reload
-// command when any file changed. The files of withdrawn zones are removed
-// after the reload when a catalog dropped them first, so the server never
-// looks for a file that is gone, and before it otherwise. A reload that
-// fails is run again at the next Flush.
-func (k *Knot) Flush() error {
+// command when any file changed. The files of withdrawn zones are deleted
+// once the catalog no longer lists them: after the reload, so the server
+// is not sent looking for a file that is gone, and all the same when the
+// reload fails or is waiting to be tried again. A reload that fails is
+// run again after 1 s, doubling to a minute, not at every pass.
+func (k *Knot) Flush(ctx context.Context) error {
 	if k.catalog != "" {
 		path := k.path(k.catalog)
 		old, _ := os.ReadFile(path)
 		serial := catalogSerial(old)
 		if !bytes.Equal(old, CatalogFile(k.catalog, serial, k.members)) {
-			if _, err := writeFile(path, CatalogFile(k.catalog, serial+1, k.members)); err != nil {
+			if _, err := writeFile(path, CatalogFile(k.catalog, serial+1, k.members), ";", "catalog "+k.catalog); err != nil {
 				return err
 			}
 			k.dirty = true
@@ -289,25 +345,40 @@ func (k *Knot) Flush() error {
 			return err
 		}
 	}
-	if len(k.reload) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		if err := k.run(ctx, k.reload); err != nil {
-			return err
+	var rerr error
+	switch {
+	case len(k.reload) == 0:
+		k.dirty = false
+	case k.now().Before(k.after):
+		// Waiting to try the reload again.
+	default:
+		rerr = k.run(ctx, k.reload, k.timeout)
+		if k.reloaded != nil && ctx.Err() == nil {
+			k.reloaded(rerr == nil)
+		}
+		if rerr == nil {
+			k.dirty, k.wait = false, 0
+		} else {
+			k.wait = min(max(2*k.wait, reloadRetry), reloadRetryTo)
+			k.after = k.now().Add(k.wait)
+			rerr = fmt.Errorf("%w; the reload is run again in %s", rerr, k.wait)
 		}
 	}
 	if err := k.unlink(); err != nil {
-		return err
+		return errors.Join(rerr, err)
 	}
-	k.dirty = false
-	return nil
+	return rerr
 }
 
-// unlink removes the files of withdrawn zones.
+// unlink deletes the files of withdrawn zones, each only while it carries
+// the marker.
 func (k *Knot) unlink() error {
 	for len(k.gone) > 0 {
-		if _, err := removeFile(k.path(k.gone[0])); err != nil {
-			return err
+		path := k.path(k.gone[0])
+		if _, ok := marked(path, ";"); ok {
+			if _, err := removeFile(path); err != nil {
+				return err
+			}
 		}
 		k.gone = k.gone[1:]
 	}

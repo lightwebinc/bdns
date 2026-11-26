@@ -85,6 +85,8 @@ One JSON file. An unknown key is refused.
 | `refuse_file` | no | none | the refusal list (section 6) |
 | `listen` | no | none | an address for `/metrics` and `/health` (section 8). Loopback or a private address |
 | `poll_ms` | no | 2000 | how often each zone's chains are read again, at least 100 |
+| `workers` | no | 8 | how many zones are read and judged at once, 1 to 256 |
+| `zone_timeout_seconds` | no | 30 | the bound on reading one zone's chains in one pass. A host or a zone that is slow holds no other zone back longer; the zone is `unreachable` for that pass |
 
 Zones are by the operator's configuration in this version. The control
 proof of spec section 11 (`_bdns.<domain>`) is not looked up. One origin is
@@ -114,7 +116,8 @@ Every pass, for each zone, the renderer:
 7. computes the serial: the origin state's `serial` plus the record set
    state's `seq`;
 8. leaves out, and reports, each record set whose name, or a name in its
-   data, would pass 255 bytes under the domain;
+   data, would pass 255 bytes under the domain, and each record set with
+   a record that is not data of its type (section 4);
 9. hands the zone to every back end.
 
 A chain is verified from `seq` 0 when the renderer first reads it, and
@@ -156,7 +159,7 @@ zone writes nothing for it.
 | `lapsed` | every state read is unmined and past its `lapse` |
 | `check` | what the origin answers breaks a check; the line names it, as `check C4 (cname)` |
 | `serial` | the origin's `serial` plus the record set's `seq` passes 4,294,967,295 |
-| `backend` | a back end could not write the zone |
+| `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file |
 
 A host that answers what does not verify ends the read of that chain: the
 next host is not asked in its place. A host that does not answer, or that
@@ -213,6 +216,7 @@ between runs keeps the topics carried.
 | `catalog` | false | keep a catalog zone of the zones written |
 | `catalog_zone` | `bdns.catalog.invalid` | the catalog zone's name |
 | `reload` | `["knotc", "zone-reload"]` | the command run after a file changed; `[]` runs nothing |
+| `reload_timeout_seconds` | 60 | the bound on one run of the reload command |
 
 **The zone file** is `<dir>/<domain>.zone`, an RFC 1035 master file:
 
@@ -228,15 +232,34 @@ www 300 IN A 192.0.2.1
 ```
 
 - The first line is the renderer's marker, with the domain and the origin.
-- Each record is on a line with its TTL, in the order of the leaves' keys
+- Each record is on one line with its TTL, in the order of the leaves' keys
   (RFC 4034 canonical name order, then type), a leaf's records in the
   leaf's order. A name relative to the origin is written relative; an
-  absolute name ends in a dot. A type this version has no layout for is
-  written in RFC 3597 form (`\# <length> <hex>`), with each name in full.
+  absolute name ends in a dot.
+- **Nothing a leaf holds reaches the file as text unless it reads back as
+  the same bytes.** Each record is printed, the printed line is parsed
+  again as a line of a master file under the zone's origin, and the result
+  is compared with the record's bytes on the wire. A record that passes is
+  written in its type's presentation form. Any other is written in RFC
+  3597 form, `TYPE<n> \# <length> <hex>`, from the wire bytes, with each
+  name in full: a type with no layout here, and data whose text has a line
+  break or does not read back (a NULL record, say). Hexadecimal digits
+  cannot start a line, a directive or a record of their own.
+- **Data that is not data of its type is left out.** A record of a type
+  the DNS library knows whose bytes do not read as that type and write
+  back the same (an A record of three bytes, a DS cut short) is refused by
+  a DNS server in any form, and the whole zone file with it. The record
+  set that holds it is left out of the zone and reported, as one whose
+  name is too long is. `bdns` never writes such data; another tool can.
 - The same states give the same bytes on every renderer. A pass that
   changes nothing writes nothing.
 - A file is written whole: a temporary file in the same directory, synced,
   renamed over the old one, and the directory synced. Its mode is 0644.
+- **A file the renderer did not write is never replaced.** When
+  `<domain>.zone` is there without the renderer's marker for that domain,
+  the zone is not rendered (reason `backend`) and the log names the file.
+  The same holds for the catalog file, whose refusal is a flush error, and
+  for a hosts file. Move the file away or name another directory.
 
 **The SOA record** is the renderer's; a state holds none (check C3).
 
@@ -278,8 +301,19 @@ configured under another origin is a new member. The catalog's serial is
 one more at each change of its members.
 
 **The reload command** runs once after a pass in which a file changed, and
-not otherwise. One that fails is logged, counted and run again at the next
-pass. `knotc zone-reload` reloads every zone; with many zones, measure it.
+not otherwise. `knotc zone-reload` reloads every zone; with many zones,
+measure it.
+
+- One run is bounded by `reload_timeout_seconds`, and ends when the
+  renderer is stopped. A process the command leaves behind that holds its
+  output open does not extend the bound: its output is given up 2 s after
+  the command ended or was killed. At most 64 KiB of output is kept.
+- A run that fails is logged and counted (`bdns_render_reloads_total`) and
+  run again after 1 s, then 2 s, doubling to a minute, not at every pass.
+  One that works ends the wait.
+- The file of a withdrawn zone is deleted once the catalog no longer lists
+  it: after the reload, so the server is not sent looking for a file that
+  is gone, and all the same when the reload fails or is waiting.
 
 ### Knot DNS configuration
 
@@ -341,6 +375,17 @@ They are left out and counted (`bdns_render_dnsmasq_not_representable`),
 not an error. A hosts file carries no TTL: dnsmasq answers with the one
 its `--local-ttl` sets.
 
+**dnsmasq answers reverse lookups from hosts files.** Every address in a
+hosts file is also answered as a PTR record, with the first name the files
+give that address. So on a resolver node, the owner of a zone rendered
+here can make that resolver answer the reverse lookup of any address the
+zone lists, its own or anyone's, with a name of the zone. Seen with
+dnsmasq 2.92: after `192.0.2.1 www.example.com` and
+`2001:db8::1 www.example.com`, a PTR query for either address is answered
+`www.example.com.`, and one for an address no file lists is not. This back
+end is for zones the resolver's operator chose to trust with that; the
+renderer does not filter addresses.
+
 Run dnsmasq with the directory:
 
 ```sh
@@ -357,12 +402,13 @@ integration test runs it as
 ## 6. The refusal list
 
 The node's operator decides what it renders. `refuse_file` names a list,
-one entry a line; blank lines and lines starting with `#` are skipped.
+one entry a line, `kind:value`; blank lines and lines starting with `#`
+are skipped, and so is what follows ` #` on a line.
 
 ```text
 # refused on this node
 origin:5d1c7f0a9b3e4c62a8d0f1e2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6
-domain:example.org
+domain:example.org # asked for on the first of the month
 key:02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5
 ```
 
@@ -372,8 +418,16 @@ key:02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5
 | `domain:<name>` | that domain, and every configured domain under it |
 | `key:<hex>` | a zone whose pinned key, origin owner, or record set genesis key or owner is that key |
 
-The file is read again when its time or size changes, with no restart. A
-list that cannot be read leaves the last one in force.
+The file is read again when its time or size changes, with no restart.
+
+**A line that is not an entry is said, not dropped.** An entry is one of
+the three kinds with a well-formed value: 64 hexadecimal digits, a domain
+name, a compressed public key in 66. Any other line, and a line of more
+than 1,024 bytes, refuses nothing: it is logged once for each load with
+its line number (`REFUSAL LIST`), counted in
+`bdns_render_refusal_list_problems`, and makes `bdns render -once` exit 1.
+Every other line of the list applies. A list that cannot be read leaves
+the last one in force, and is reported the same way.
 
 A refused zone is withdrawn from every back end at the next pass:
 
@@ -398,7 +452,10 @@ Nothing is kept but the files. At start each back end reconciles its
 directory with the configured zones:
 
 - a file with the renderer's marker for a domain no longer configured, or
-  configured under another origin, is removed;
+  configured under another origin, is withdrawn as a running renderer
+  withdraws a zone: at the first pass the catalog stops listing it, the
+  reload command runs, and then the file is deleted. Nothing is deleted
+  at start while the catalog on disk still lists it;
 - a configured zone's file stays, and the catalog lists it: a zone stays
   on the state it was last rendered at until a pass renders it again;
 - a temporary file a stopped renderer left is removed;
@@ -421,18 +478,21 @@ runtime's and the process's own.
 | `bdns_render_zone_last_render_timestamp_seconds` | `zone` | when the zone was last rendered at a new state; 0 before the first since start |
 | `bdns_render_zone_not_rendered` | `zone`, `reason` | 1 for the reason the zone is not rendered now (section 2), else 0 |
 | `bdns_render_zone_leaves` | `zone` | record sets written at the state last rendered |
-| `bdns_render_zone_leaves_skipped` | `zone` | record sets left out: a name would pass 255 bytes |
+| `bdns_render_zone_leaves_skipped` | `zone` | record sets left out: a name would pass 255 bytes, or the data is not data of its type |
 | `bdns_render_zone_unmined` | `zone` | 1 while a state rendered is not known mined |
 | `bdns_render_zone_lapsed_passed_over` | `zone` | 1 while a later state is passed over, unmined and past its `lapse` |
 | `bdns_render_polls_total` | `zone`, `result` | reads of a zone's chains: `ok`, `error` (no host answered) |
 | `bdns_render_asks_total` | `zone`, `result` | asks sent to the engine: `ok`, `failed` |
 | `bdns_render_ask_ok` | `zone` | 1 when the engine took the zone's last ask |
 | `bdns_render_backend_errors_total` | `backend` | writes, removals and reloads a back end failed |
+| `bdns_render_reloads_total` | `backend`, `result` | runs of the reload command: `ok`, `failed` |
+| `bdns_render_refusal_list_problems` | | lines of the refusal list in force that are not entries; 1 when the list cannot be read |
 | `bdns_render_dnsmasq_not_representable` | `zone` | record sets a hosts file cannot hold |
 | `bdns_render_pass_seconds` | | one pass over every zone |
 
 Alert on `bdns_render_zone_not_rendered == 1` for any reason, on
-`bdns_render_ask_ok == 0`, and on a
+`bdns_render_ask_ok == 0`, on `bdns_render_refusal_list_problems > 0`, on
+failed reloads, and on a
 `bdns_render_zone_last_render_timestamp_seconds` that falls behind a zone
 known to change.
 
@@ -457,6 +517,11 @@ change of outcome, and for each back end error.
   in the chains.
 - **Withdrawal without a catalog** leaves a loaded zone answering
   (section 6).
+- **The dnsmasq back end answers reverse lookups** for every address a
+  rendered zone lists (section 5).
+- **A file removed by hand comes back at the zone's next state or at a
+  restart**, not at the next pass: a pass writes a zone only when its
+  states changed.
 - **One host is read at a time.** A second host is asked only when the
   first does not answer or holds nothing; hosts are not compared.
 - **A chain is kept in memory whole** and verified from `seq` 0 at every
@@ -468,7 +533,9 @@ change of outcome, and for each back end error.
 ## 10. Tests
 
 `go test ./...` covers the master file writer with golden files (each
-parsed back by a zone parser and held to the zone on the wire), the
+parsed back and held to the zone on the wire), data that reads as lines of
+a master file, a fuzz target over any type and bytes
+(`go test -fuzz FuzzMasterFile ./internal/render`), the
 catalog, the hosts file, reconciling a directory at start, the refusal
 list, and the renderer end to end against bdns's module: two renderers
 that write the same files, a change rendered before its block, a state
