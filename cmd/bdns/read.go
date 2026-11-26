@@ -159,6 +159,7 @@ type source struct {
 	hosts   []string
 	headers chaintracker.ChainTracker
 	proof   func(ctx context.Context, txid string) (*transaction.MerklePath, uint32, error)
+	txRaw   func(ctx context.Context, txid string) ([]byte, error)
 	zone    [32]byte
 }
 
@@ -191,7 +192,7 @@ func (c *cli) source(ctx context.Context, f *readFlags) (*source, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &source{hosts: cfg.Hosts, headers: view.Headers, proof: view.Chain.Proof}
+	s := &source{hosts: cfg.Hosts, headers: view.Headers, proof: view.Chain.Proof, txRaw: view.Chain.TxRaw}
 	if *f.host != "" {
 		s.hosts = []string{strings.TrimRight(*f.host, "/")}
 	}
@@ -234,7 +235,7 @@ func (c *cli) source(ctx context.Context, f *readFlags) (*source, error) {
 func (s *source) read(ctx context.Context) (*reader, error) {
 	var errs []error
 	for _, host := range s.hosts {
-		r := &reader{Host: host, Zone: s.zone, Headers: s.headers, Proof: s.proof}
+		r := &reader{Host: host, Zone: s.zone, Headers: s.headers, Proof: s.proof, TxRaw: s.txRaw}
 		if _, err := extend(ctx, r, 0); err != nil {
 			var e *exitError
 			if errors.As(err, &e) {

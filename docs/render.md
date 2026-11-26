@@ -74,7 +74,7 @@ One JSON file. An unknown key is refused.
 | `hosts` | yes | | the overlay hosts whose lookup service (`ls_bdns`) is asked, in order: the first that answers a chain is read |
 | `headers` | yes | | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL`, `arcade:URL`, or the URL of an overlay bridge. Use the source the host's own module checks against (`BDNS_HEADERS_URL`) |
 | `network` | no | what the source implies | `main`, `test` or `regtest`: the proof-of-work floor of a source that serves header fields |
-| `chain` | no | none | a chain view (`woc:main`, `woc:test`, `asset:URL`) asked for the proof of a state the host answers without one; each proof is checked against `headers`. See section 2, "mined" |
+| `chain` | no | none | a chain view (`woc:main`, `woc:test`, `asset:URL`) asked for the proof of a state the host answers without one, and for the transaction of a chain's anchor when a host keeps the first token mined and alone; each proof is checked against `headers`, each transaction against its txid. See section 2. Name it: without it, a chain whose first token a host took mined is not rendered (`verify`) |
 | `engine.url` | no | none | the overlay engine on the same host. Set, the renderer asks it to carry each zone's topics (section 3) |
 | `engine.ask_ttl_seconds` | no | 600 | an ask's lifetime, 10 to 604800; it is sent again at half of it |
 | `zones[].domain` | yes | | the zone's name. An origin does not carry its domain: the operator says it here |
@@ -104,7 +104,10 @@ Every pass, for each zone, the renderer:
 1. reads the origin's chain from the lookup service and verifies it from
    `seq` 0, exactly as `bdns show` does: each token's identifier, its place,
    continuity, the outpoint it spends, the lock, the signature, and its
-   proof against the header source when it has one;
+   proof against the header source when it has one. The first token's
+   anchor is read from the transaction that holds it, from the host's
+   BEEF or, when the host keeps the first token mined and alone, from the
+   `chain` view;
 2. requires the origin's genesis key to be the pinned `key`;
 3. reads and verifies the same way the record set chain the origin's state
    names (`base`);

@@ -182,7 +182,7 @@ func spends(tx *transaction.Transaction, op transaction.Outpoint) bool {
 // follows holds s to the chain's rules after prev (nil at seq 0): the
 // chain's identifier, its place, continuity, the outpoint it spends, the
 // lock, the signature, and its proof against the headers when it has one.
-func follows(ctx context.Context, zone [32]byte, prev, s *Seen, headers chaintracker.ChainTracker) error {
+func follows(ctx context.Context, zone [32]byte, prev, s *Seen, headers chaintracker.ChainTracker, txRaw func(ctx context.Context, txid string) ([]byte, error)) error {
 	st := s.St
 	want := uint64(0)
 	var before *zonerec.State
@@ -206,7 +206,11 @@ func follows(ctx context.Context, zone [32]byte, prev, s *Seen, headers chaintra
 		return verifyf("%s does not spend %s", what, spent.String())
 	}
 	// The anchor is a chain output of the genesis key: read from the
-	// transaction that holds it, which the first token's BEEF must carry.
+	// transaction that holds it. The first token's BEEF carries it while
+	// the token is unmined; a host that took the token mined may keep the
+	// proven token alone (a BEEF needs no ancestor of a proven
+	// transaction), and the reader's own chain view is asked for it then,
+	// held to the anchor's txid.
 	if prev == nil {
 		for _, in := range s.Tx.Inputs {
 			if in.SourceTXID == nil || *in.SourceTXID != spent.Txid || in.SourceTxOutIndex != spent.Index {
@@ -214,7 +218,18 @@ func follows(ctx context.Context, zone [32]byte, prev, s *Seen, headers chaintra
 			}
 			src := in.SourceTransaction
 			if src == nil {
-				return verifyf("%s: the host's BEEF does not carry the transaction of its anchor, so its chain output cannot be checked", what)
+				if txRaw == nil {
+					return verifyf("%s: the host's BEEF does not carry the transaction of its anchor and no chain view is named to read it from, so its chain output cannot be checked", what)
+				}
+				raw, err := txRaw(ctx, spent.Txid.String())
+				if err != nil {
+					return fmt.Errorf("%s: the transaction of its anchor, from the chain view: %w", what, err)
+				}
+				t, err := transaction.NewTransactionFromBytes(raw)
+				if err != nil || *t.TxID() != spent.Txid {
+					return verifyf("%s: the chain view's transaction of its anchor is not %s", what, spent.Txid)
+				}
+				src = t
 			}
 			key, err := zonerec.LockingKey(st.Chain.Derivation(zonerec.KeyIDChain), st.Genesis())
 			if err != nil || int(spent.Index) >= len(src.Outputs) || src.Outputs[spent.Index].LockingScript == nil ||
@@ -275,6 +290,10 @@ type Reader struct {
 	// Proof, when set, asks the reader's own chain view whether a token
 	// mined: a host may hold a mined token in the form it first took.
 	Proof func(ctx context.Context, txid string) (*transaction.MerklePath, uint32, error)
+	// TxRaw, when set, reads a transaction from the reader's own chain
+	// view: the anchor's, when the host's BEEF of the first token leaves
+	// it out.
+	TxRaw func(ctx context.Context, txid string) ([]byte, error)
 	// Chain is the states read and verified, from seq 0.
 	Chain []*Seen
 	// objects are the leaves read, by state data.
@@ -306,7 +325,7 @@ func (r *Reader) Extend(ctx context.Context, from uint64) (int, error) {
 			if from > 0 {
 				prev = r.Chain[from-1]
 			}
-			if err := follows(ctx, r.Zone, prev, s, r.Headers); err != nil {
+			if err := follows(ctx, r.Zone, prev, s, r.Headers, r.TxRaw); err != nil {
 				return first, err
 			}
 			if prev != nil && !prev.Mined {

@@ -49,6 +49,10 @@ type Renderer struct {
 	// proof asks the configured chain view whether a token mined, or is
 	// nil. asked is when each token was last asked about.
 	proof func(ctx context.Context, txid string) (*transaction.MerklePath, uint32, error)
+	// txRaw reads a transaction from the configured chain view, or is
+	// nil: a chain's anchor, when a host keeps its first token proven
+	// and alone.
+	txRaw func(ctx context.Context, txid string) ([]byte, error)
 	asked map[string]time.Time
 	// mu guards readers and asked: zones are read several at once. A
 	// reader itself is used by one read at a time, the one of its chain.
@@ -104,6 +108,7 @@ func New(c *Config) (*Renderer, error) {
 			return nil, err
 		}
 		r.proof = view.Proof
+		r.txRaw = view.TxRaw
 	}
 	if r.refuse, err = OpenRefusals(c.RefuseFile); err != nil {
 		return nil, fmt.Errorf("refuse_file: %w", err)
@@ -370,6 +375,7 @@ func (r *Renderer) read(ctx context.Context, id [32]byte) *view {
 			if r.proof != nil {
 				rd.Proof = r.minedProof
 			}
+			rd.TxRaw = r.txRaw
 			_, err = rd.Extend(ctx, 0)
 		}
 		if err != nil {

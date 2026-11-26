@@ -341,8 +341,9 @@ Nothing a host says is believed. Each read:
    identifier, its place, continuity with the state before it, the
    outpoint it spends, its lock and its field signature. The first
    token's anchor must be a chain output of the genesis key, read from
-   the transaction that holds it: a host whose BEEF for that token leaves
-   the transaction out fails the read (exit 6);
+   the transaction that holds it: from the host's BEEF, or, when the host
+   keeps the token mined and alone (a host that first took it mined
+   does), from this home's chain view, held to the anchor's txid;
 2. reads a token as mined when its own BEEF proves it, when the next
    state's BEEF proves it, or when this home's chain view has its proof,
    every proof checked against this home's header source;
