@@ -5,6 +5,15 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- A home writes its chains under a **publisher key** made from an HMAC its
+  wallet computes, not under the identity: the identity appears in no
+  record set, origin, lock or piece, and the `_bdns` record names the
+  publisher key. A home written by 0.2.0 or earlier keeps the identity for
+  its chains and says so on every command (command.md, "The publisher
+  key").
+
 ## 0.2.0 - 2026-11-26
 
 ### Added

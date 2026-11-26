@@ -420,13 +420,13 @@ func pieceParams(kind zonerec.Chain) carrier.Params {
 func (h *home) lotLock(ctx context.Context, kind string) (*script.Script, error) {
 	switch kind {
 	case lotChainSet:
-		return zonerec.ChainRecordSet.Derivation(zonerec.KeyIDChain).Lock(ctx, h.w, Originator, [][]byte{zonerec.TagFunding}, false)
+		return zonerec.ChainRecordSet.Derivation(zonerec.KeyIDChain).Lock(ctx, h.pub, Originator, [][]byte{zonerec.TagFunding}, false)
 	case lotChainOrigin:
-		return zonerec.ChainOrigin.Derivation(zonerec.KeyIDChain).Lock(ctx, h.w, Originator, [][]byte{zonerec.TagFunding}, false)
+		return zonerec.ChainOrigin.Derivation(zonerec.KeyIDChain).Lock(ctx, h.pub, Originator, [][]byte{zonerec.TagFunding}, false)
 	case lotLeavesSet:
-		return carrier.FundingLock(ctx, h.w, Originator, pieceParams(zonerec.ChainRecordSet))
+		return carrier.FundingLock(ctx, h.pub, Originator, pieceParams(zonerec.ChainRecordSet))
 	case lotLeavesOrigin:
-		return carrier.FundingLock(ctx, h.w, Originator, pieceParams(zonerec.ChainOrigin))
+		return carrier.FundingLock(ctx, h.pub, Originator, pieceParams(zonerec.ChainOrigin))
 	}
 	return h.signer.FundScript()
 }
@@ -849,6 +849,7 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 		return err
 	}
 	c.printf("identity     %s", h.signer.IdentityHex())
+	c.printf("publisher    %s", hex.EncodeToString(h.pubKey.Compressed()))
 	c.printf("fund address %s", addr)
 	for _, l := range h.depthLines(ctx) {
 		c.printf("%s", l)

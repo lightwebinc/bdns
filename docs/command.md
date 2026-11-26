@@ -66,6 +66,27 @@ The wallet's own key, which the fee coins and the change are paid to, is
 derived under the protocol `[1, "bdns fund"]`, key id `fund`, counterparty
 self. It appears in no record.
 
+### The publisher key
+
+The identity appears in no chain. Every record set and origin a home
+writes names the **publisher key** as its genesis and owner, and every lock
+and signature of the chain is derived from that key as the specification
+says. The publisher key is a private key made from an HMAC the wallet
+computes under its own root: protocol `[2, "bdns publisher"]`, key id `1`,
+counterparty self, over the bytes `bdns publisher key v1`. Only the wallet
+makes it again, and nobody without the wallet's root can tie it to the
+identity. `state.json` records its public half, and a wallet that gives
+another is refused.
+
+What this hides, exactly: the identity. The chains of one home share the
+publisher key, and their pool outputs come from shared transactions, so
+they can be grouped with each other. A set of domains that must not be
+grouped takes a home of its own.
+
+A home written before the publisher key existed (bdns 0.2.0 and earlier)
+goes on writing its chains under the identity, since its chains and pool
+outputs are already there, and every command says so.
+
 ## 2. Exit codes
 
 | Code | Meaning |
@@ -164,7 +185,7 @@ bdns fund [-txid TXID | -beef FILE | -blocks N | -from H [-to H]] [-wait D]
 
 Takes a payment to the fund address into the wallet, then tops the pool up
 to its depths with one split. With no flags it only tops up, and prints
-the identity, the fund address and the pool.
+the identity, the publisher key, the fund address and the pool.
 
 | Flag | Meaning |
 | --- | --- |

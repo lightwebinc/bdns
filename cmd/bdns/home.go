@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
@@ -247,9 +248,13 @@ func (t *Tx) tx() (*transaction.Transaction, error) {
 
 // State is state.json: the pool's splits and the chains this home writes.
 type State struct {
-	Identity string            `json:"identity"`
-	Splits   []*Split          `json:"splits,omitempty"`
-	Chains   map[string]*Chain `json:"chains,omitempty"`
+	Identity string `json:"identity"`
+	// Publisher is the key every chain of this home is written under
+	// (publisherKey). Empty in a home written before it existed: such a
+	// home goes on writing under the identity.
+	Publisher string            `json:"publisher,omitempty"`
+	Splits    []*Split          `json:"splits,omitempty"`
+	Chains    map[string]*Chain `json:"chains,omitempty"`
 	// Taken are wallet coins a command took and has not yet recorded a
 	// signed transaction for (pool.go, reserve).
 	Taken []*Intent `json:"taken,omitempty"`
@@ -266,6 +271,10 @@ type home struct {
 	w      wallet.Interface // signs: the embedded wallet, or one over the wire
 	signer *bwallet.Signer
 	coin   *bwallet.Pool
+	// pub signs for the chains: the publisher key, never the identity
+	// but in a home written before it existed. pubKey is its public half.
+	pub    wallet.Interface
+	pubKey *ec.PublicKey
 	view   *chaincfg.View
 	st     *State
 	unlock func()
@@ -351,6 +360,21 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 			h.st.Chains = map[string]*Chain{}
 		}
 	}
+	if h.st.Publisher == "" && (len(h.st.Chains) > 0 || len(h.st.Splits) > 0) {
+		// Written before the publisher key: its chains and pool outputs
+		// are under the identity, and stay there.
+		h.pub, h.pubKey = h.w, h.signer.Identity
+		c.notef("this home writes its chains under its identity key %s; a new home writes them under a publisher key that does not name the identity", h.st.Identity)
+	} else {
+		if h.pub, h.pubKey, err = publisherKey(ctx, h.w); err != nil {
+			return fail(err)
+		}
+		pk := hex.EncodeToString(h.pubKey.Compressed())
+		if h.st.Publisher != "" && h.st.Publisher != pk {
+			return fail(fmt.Errorf("%s names publisher key %s, and this wallet gives %s", statePath(dir), h.st.Publisher, pk))
+		}
+		h.st.Publisher = pk
+	}
 	if err := h.reconcile(); err != nil {
 		return fail(err)
 	}
@@ -370,8 +394,39 @@ func (h *home) save() error {
 	return nil
 }
 
-// genesis is the identity key as a record names it.
-func (h *home) genesis() []byte { return h.signer.Identity.Compressed() }
+// genesis is the publisher key as a record names it.
+func (h *home) genesis() []byte { return h.pubKey.Compressed() }
+
+// publisherProtocol and publisherKeyID name the HMAC the publisher key is
+// made from.
+var publisherProtocol = wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryAppAndCounterparty, Protocol: "bdns publisher"}
+
+const publisherKeyID = "1"
+
+// publisherKey is the key a home's chains are written under: a private key
+// made from an HMAC the wallet computes under its own root, so the wallet
+// alone makes it again and nobody without the root can tie it to the
+// identity. Every lock and signature of a chain is derived from it with
+// BRC-42 as the specification says; the identity appears in no chain.
+func publisherKey(ctx context.Context, w wallet.Interface) (wallet.Interface, *ec.PublicKey, error) {
+	res, err := w.CreateHMAC(ctx, wallet.CreateHMACArgs{
+		EncryptionArgs: wallet.EncryptionArgs{ProtocolID: publisherProtocol, KeyID: publisherKeyID,
+			Counterparty: wallet.Counterparty{Type: wallet.CounterpartyTypeSelf}},
+		Data: []byte("bdns publisher key v1"),
+	}, Originator)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the publisher key (an HMAC from the wallet): %w", err)
+	}
+	key, pub := ec.PrivateKeyFromBytes(res.HMAC[:])
+	if key == nil || key.D.Sign() == 0 || key.D.Cmp(ec.S256().Params().N) >= 0 {
+		return nil, nil, errors.New("the publisher key: the wallet's HMAC is not a private key")
+	}
+	pw, err := wallet.NewProtoWallet(wallet.ProtoWalletArgs{Type: wallet.ProtoWalletArgsTypePrivateKey, PrivateKey: key})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &bwallet.Embedded{ProtoWallet: pw, Originator: Originator}, pub, nil
+}
 
 // feePolicy is the fee policy in force, read once.
 func (h *home) feePolicy(ctx context.Context) mint.Fees {

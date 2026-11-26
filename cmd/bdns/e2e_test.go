@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -434,8 +435,15 @@ func TestWireWallet(t *testing.T) {
 		t.Fatal("a key file was made beside a wallet that holds the identity")
 	}
 	r.fund()
+	_, pub, err := publisherKey(context.Background(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
 	out = r.ok("create")
-	if strings.Count(out, "admitted") != 2 || !strings.Contains(out, "key="+e.Signer().IdentityHex()) {
+	// The chains are under the publisher key the wallet makes, and the
+	// identity is named nowhere in them.
+	if strings.Count(out, "admitted") != 2 || !strings.Contains(out, "key="+hex.EncodeToString(pub.Compressed())) ||
+		strings.Contains(out, e.Signer().IdentityHex()) {
 		t.Fatalf("create with a wire wallet:\n%s", out)
 	}
 	r.ok("set", "www", "300", "A", "192.0.2.1")
