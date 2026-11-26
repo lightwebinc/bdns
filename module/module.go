@@ -1,0 +1,199 @@
+// Package module is bdns's overlay module, against bcommon's engine-neutral
+// contract: tm_bdns_<z> for each chain BDNS_ZONES names, and ls_bdns for
+// all of them. A Go overlay host mounts it as it mounts bweb's.
+//
+// | Variable                  | Meaning                                                         |
+// | BDNS_ZONES                | identifiers of record sets and origins, lower-case hex, comma   |
+// |                           | separated: the topics mounted                                    |
+// | BDNS_HEADERS_URL          | a native header source proofs are checked against; else         |
+// |                           | OVERLAY_CHAIN_TRACKER_URL when it is an http or https URL        |
+// | BDNS_MAX_BEEF             | the BEEF bound, at least 262144 (the default)                    |
+package module
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
+
+	"github.com/lightwebinc/bcommon/headers"
+	bmodule "github.com/lightwebinc/bcommon/module"
+
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+// Name is the module's name, as a host's module list names it.
+const Name = "bdns"
+
+// MaxZones bounds BDNS_ZONES: each chain is a topic.
+const MaxZones = 4096
+
+// Build is the version the host logs; a binary sets it.
+var Build = "unversioned"
+
+// ErrNoSubmission is a host that hands the manager a parsed BEEF without
+// the submission's bytes (bcommon module.WithSubmission).
+var ErrNoSubmission = errors.New("bdns: the host did not hand the manager the submission's bytes (bcommon module.WithSubmission)")
+
+// Config is the module's configuration.
+type Config struct {
+	Zones      [][32]byte
+	HeadersURL string
+	MaxBEEF    int
+}
+
+// ParseZone reads an identifier: 64 lower-case hex digits.
+func ParseZone(s string) ([32]byte, bool) {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != 32 || strings.ToLower(s) != s {
+		return [32]byte{}, false
+	}
+	return [32]byte(b), true
+}
+
+// ParseConfig reads the configuration from getenv.
+func ParseConfig(getenv func(string) string) (*Config, error) {
+	c := &Config{MaxBEEF: zonerec.DefaultMaxBEEF}
+	seen := map[[32]byte]bool{}
+	topics := map[string]bool{}
+	for _, f := range strings.Split(getenv("BDNS_ZONES"), ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		zone, ok := ParseZone(f)
+		if !ok {
+			return nil, fmt.Errorf("BDNS_ZONES: %q is not an identifier, 64 lower-case hex digits", f)
+		}
+		if seen[zone] {
+			continue
+		}
+		// A topic is named by an identifier's first 16 bytes.
+		if t := zonerec.Topic(zone); topics[t] {
+			return nil, fmt.Errorf("BDNS_ZONES: %q shares the topic %s with another identifier", f, t)
+		} else {
+			topics[t] = true
+		}
+		seen[zone] = true
+		c.Zones = append(c.Zones, zone)
+	}
+	if len(c.Zones) > MaxZones {
+		return nil, fmt.Errorf("BDNS_ZONES: %d identifiers, at most %d", len(c.Zones), MaxZones)
+	}
+	sort.Slice(c.Zones, func(i, j int) bool { return string(c.Zones[i][:]) < string(c.Zones[j][:]) })
+	own := strings.TrimSpace(getenv("BDNS_HEADERS_URL"))
+	host := strings.TrimSpace(getenv("OVERLAY_CHAIN_TRACKER_URL"))
+	switch {
+	case own != "":
+		if !httpURL(own) {
+			return nil, fmt.Errorf("BDNS_HEADERS_URL: %q is not an http or https URL", own)
+		}
+		c.HeadersURL = own
+	case httpURL(host):
+		c.HeadersURL = host
+	default:
+		return nil, errors.New("BDNS_HEADERS_URL is required: a native header source (/v1/root/<height>, /v1/tip) that proofs are checked against")
+	}
+	if v := strings.TrimSpace(getenv("BDNS_MAX_BEEF")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < zonerec.DefaultMaxBEEF {
+			return nil, fmt.Errorf("BDNS_MAX_BEEF: %q is not a whole number of at least %d", v, zonerec.DefaultMaxBEEF)
+		}
+		c.MaxBEEF = n
+	}
+	return c, nil
+}
+
+func httpURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// CheckNoSync refuses OVERLAY_SYNC_PEERS naming a bdns topic: a state is
+// admitted only after the state before it and its leaves, which
+// synchronizing unspent outputs carries in no order, so a node takes a
+// chain as it is published or by replay from seq 0, never by sync.
+func CheckNoSync(raw string) error {
+	for _, entry := range strings.Split(raw, ";") {
+		t := strings.TrimSpace(strings.SplitN(entry, "=", 2)[0])
+		if strings.HasPrefix(t, zonerec.TopicPrefix) {
+			return fmt.Errorf("OVERLAY_SYNC_PEERS names %s: a bdns topic is never synchronized as unspent outputs", t)
+		}
+	}
+	return nil
+}
+
+// Mounted is the module for one configuration.
+type Mounted struct {
+	Module bmodule.Module
+	LS     *Service
+	config *Config
+}
+
+// Mount builds the module for c. hdrs replaces the configured header
+// source and now the clock, for tests.
+func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now func() time.Time) (*Mounted, error) {
+	m := host.Metrics()
+	for _, k := range zonerec.Kinds {
+		m.Preset("bdns_admitted_total", map[string]string{"kind": string(k)})
+	}
+	for _, r := range zonerec.Reasons() {
+		m.Preset("bdns_refused_total", map[string]string{"reason": r})
+	}
+	for _, k := range Kinds {
+		m.Preset("bdns_lookups_total", map[string]string{"kind": k})
+	}
+	headersLine := c.HeadersURL
+	if hdrs == nil {
+		hdrs = headers.New(c.HeadersURL)
+	} else {
+		headersLine = "supplied"
+	}
+	if now == nil {
+		now = time.Now
+	}
+	ls := NewService(host, hdrs, now)
+	m.Gauge("bdns_zones", func() float64 { return float64(len(c.Zones)) })
+	m.Gauge("bdns_states", func() float64 { return float64(ls.States()) })
+	m.Gauge("bdns_pieces", func() float64 { return float64(ls.Pieces()) })
+	topics := map[string]bmodule.TopicManager{}
+	for _, zone := range c.Zones {
+		tm, err := NewTopicManager(host, zonerec.Admitter{Zone: zone, Headers: hdrs, MaxBEEF: c.MaxBEEF, Now: now, View: ls.Carry(zone)})
+		if err != nil {
+			return nil, err
+		}
+		topics[tm.Topic] = tm
+	}
+	host.Log("bdns module mounted", map[string]any{"zones": len(c.Zones), "lookup": zonerec.LookupService, "headers": headersLine,
+		"max_beef": c.MaxBEEF, "build": Build})
+	return &Mounted{Module: bmodule.Module{Topics: topics, Lookups: map[string]bmodule.LookupService{zonerec.LookupService: ls}}, LS: ls, config: c}, nil
+}
+
+// Start runs the module's background work until ctx ends: none yet.
+func (m *Mounted) Start(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+// New is the factory a host calls: the configuration from getenv, checked
+// against OVERLAY_SYNC_PEERS.
+func New(host bmodule.Host, getenv func(string) string) (*Mounted, error) {
+	if getenv == nil {
+		return nil, errors.New("bdns: no environment")
+	}
+	if err := CheckNoSync(getenv("OVERLAY_SYNC_PEERS")); err != nil {
+		return nil, err
+	}
+	c, err := ParseConfig(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return Mount(host, c, nil, nil)
+}

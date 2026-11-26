@@ -3,6 +3,8 @@ package zonerec
 import (
 	"bytes"
 	"testing"
+
+	"github.com/lightwebinc/bdns/internal/indverify"
 )
 
 func seed(f *testing.F, rs ...interface{ Encode() ([]byte, error) }) {
@@ -177,5 +179,73 @@ func FuzzDecodeLeaves(f *testing.F) {
 			t.Fatalf("answer: %v", err)
 		}
 		_ = CheckLeaves(leaves)
+	})
+}
+
+func FuzzDecodePiece(f *testing.F) {
+	s, object := recordSet(f)
+	st, err := NewState(s, nil)
+	if err != nil {
+		f.Fatal(err)
+	}
+	seed(f, Cut(st, s.Owner, object)[0])
+	o, own := origin(f)
+	if st, err = NewState(nil, o); err != nil {
+		f.Fatal(err)
+	}
+	seed(f, Cut(st, o.Owner, own)[0])
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if p, err := DecodePiece(b); err == nil {
+			if again, err := p.Encode(); err != nil || !bytes.Equal(again, b) {
+				t.Fatalf("accepted bytes that do not re-encode to themselves: %v", err)
+			}
+		} else if Reason(err) == "other" {
+			t.Fatalf("a refusal with no label: %v", err)
+		}
+	})
+}
+
+// No input panics the proof decoder or a verifier, what it accepts encodes
+// back to the same bytes, and the two verifiers agree on it.
+func FuzzDecodeProof(f *testing.F) {
+	leaves := setLeaves()
+	tr, err := NewTree(leaves)
+	if err != nil {
+		f.Fatal(err)
+	}
+	root, count := tr.Root(), tr.Count()
+	for _, name := range []Name{nil, {"www"}, {"nope"}, {"zz"}} {
+		p, err := tr.ProveName(name)
+		if err != nil {
+			f.Fatal(err)
+		}
+		seed(f, p)
+	}
+	for _, typ := range []uint16{TypeA, TypeMX} {
+		p, err := tr.ProveKey(Name{"www"}, typ, nil)
+		if err != nil {
+			f.Fatal(err)
+		}
+		seed(f, p)
+	}
+	f.Add([]byte{0x87, 0, 0x80, 1, 0x40, 0x80, 0xf6, 0xf6})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		p, err := DecodeProof(b)
+		if err != nil {
+			if Reason(err) == "other" {
+				t.Fatalf("a refusal with no label: %v", err)
+			}
+			return
+		}
+		if again, err := p.Encode(); err != nil || !bytes.Equal(again, b) {
+			t.Fatalf("accepted bytes that do not re-encode to themselves: %v", err)
+		}
+		for _, n := range []uint64{count, 0, 1, count + 1} {
+			own, other := p.Verify(root, n) == nil, indverify.Holds(indProof(p), root, n)
+			if own != other {
+				t.Fatalf("the verifiers differ at count %d: %v and %v", n, own, other)
+			}
+		}
+		_ = p.Verify(EmptyRoot, 0)
 	})
 }

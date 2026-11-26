@@ -11,3 +11,10 @@ until 1.0, a minor release may change the configuration.
 - `zonerec`: the record codec of `docs/spec.md`: names, record data, leaves, the
   root and its proofs of presence and absence, the four records, identifiers,
   topics and the checks C1 to C6.
+- `module`: the overlay module of `docs/spec.md` sections 12 and 13:
+  `tm_bdns_<z>` for each chain `BDNS_ZONES` names, admitting a record set's or
+  an origin's state tokens (honored before they mine, until `lapse`; first
+  seen, mined wins) and the leaves pieces that carry each state's leaves
+  object, and `ls_bdns` (`state`, `log`, `leaves`, `proof`).
+- `zonerec`: state tokens (`tx.go`), the leaves piece, admission (`Admit`,
+  with its refusal labels) and the byte form of a proof (`Proof`).
