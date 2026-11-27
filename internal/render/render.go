@@ -114,7 +114,7 @@ func New(c *Config) (*Renderer, error) {
 	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, flushed: map[string]string{}, Now: time.Now,
 		health: map[string]health{}, logged: map[string]string{}}
 	if c.Members.Checker != "" {
-		r.checker = newChecker(&c.Members)
+		r.checker = newChecker(&c.Members, func() time.Time { return r.Now() })
 	}
 	if c.Chain != "" {
 		view, err := nodeapi.ParseChain(c.Chain, nodeapi.ChainOptions{Headers: hc})

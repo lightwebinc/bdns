@@ -126,6 +126,20 @@ until 1.0, a minor release may change the configuration.
   `Findings`.
 - The state after a guarded one no longer carries the guard signature
   of the state before: a command clears it, and signs anew when needed.
+- The local checker contract (`docs/render.md` section 5.4), as `bweb
+  check` implements it: a `/v1/check` request names at most 16 addresses,
+  and the renderer asks a longer question in several and merges the
+  answers; an entry marked `"unjudged": true` keeps that address's last
+  verdict, as a 503 does, and is not a failure; an unknown site answers
+  503 for its first 30 s, then 404, as does a proof that does not verify.
+  Verdicts are matched by the parsed, unmapped address, never by text.
+  Two verdicts on one address (one URL and address for an advert name)
+  that disagree fail closed; advert servers are one for each URL and
+  unmapped address; a host record's IPv4-mapped address is its IPv4
+  address. Each verdict counts from when its answer arrived.
+- `members.checker` refuses a URL with userinfo, a query or a fragment,
+  and `members.checker_token_file` a file readable by group or others.
+  Checker-supplied strings are quoted in log lines.
 
 - A home writes its chains under a **publisher key** made from an HMAC its
   wallet computes, not under the identity: the identity appears in no

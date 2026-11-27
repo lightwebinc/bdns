@@ -106,7 +106,7 @@ func NewMetrics(version string) *Metrics {
 	f(m.passSeconds)
 	m.members = gauge("bdns_render_members", "Members of a name with a member rule at the last pass, by state: admitted (the rule admits it and it has a host record or is a live advertisement), answered (at least one of its addresses is answered).", "zone", "name", "state")
 	m.membersRefused = gauge("bdns_render_members_refused", "Members, or for address, challenge and unjudged their addresses, a name did not answer at the last pass, by reason.", "zone", "name", "reason")
-	m.challenges = counter("bdns_render_challenges_total", "The renderer's own serving challenges, by result: passed, failed, error (the renderer could not judge it: its store did not answer).", "zone", "result")
+	m.challenges = counter("bdns_render_challenges_total", "Verdicts the local checker answered, by result: passed, failed; and error, a question or an address it could not judge (no answer, a 503, an entry marked unjudged).", "zone", "result")
 	m.challengeTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "bdns_render_challenge_seconds", Help: "One server's challenge, by result.",
 		Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 60}}, []string{"result"})
 	f(m.challengeTime)

@@ -131,8 +131,11 @@ func (m *MembersConfig) check() error {
 	}
 	if m.Checker != "" {
 		u, err := url.Parse(m.Checker)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" && u.Path != "/" || u.RawQuery != "" {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" && u.Path != "/" {
 			return fmt.Errorf("members: checker %q is not an http URL with no path", m.Checker)
+		}
+		if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(m.Checker, "#") {
+			return fmt.Errorf("members: checker %q carries userinfo, a query or a fragment: the token goes in checker_token_file", m.Checker)
 		}
 		ip, err := netip.ParseAddr(u.Hostname())
 		if err != nil || !ip.IsLoopback() || u.Port() == "" {
@@ -142,6 +145,13 @@ func (m *MembersConfig) check() error {
 	if m.CheckerTokenFile != "" {
 		if m.Checker == "" {
 			return errors.New("members: checker_token_file needs checker")
+		}
+		fi, err := os.Stat(m.CheckerTokenFile)
+		if err != nil {
+			return fmt.Errorf("members: checker_token_file: %w", err)
+		}
+		if fi.Mode().Perm()&0o044 != 0 {
+			return fmt.Errorf("members: checker_token_file %s is readable by group or others (mode %04o): make it 0600", m.CheckerTokenFile, fi.Mode().Perm())
 		}
 		b, err := os.ReadFile(m.CheckerTokenFile)
 		if err != nil {
