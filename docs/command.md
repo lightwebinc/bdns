@@ -371,7 +371,9 @@ of it grants a web host's writer key the permission, for one name
 (`bdns/write/example.com/www.example.com`) or every name of the zone
 (`bdns/write/example.com/*`), with borg's own commands, and revokes it
 the same way, with no new state of the zone. `-hall` is the hall the
-organization's chains live in.
+organization's chains live in. One organization, and one role in it, may
+grant both a bdns name and the bweb site behind it (`bweb/write/<site>`
+and the like): the permissions differ by service.
 
 A key is 66 hexadecimal digits: a web host's writer key, which its home
 prints as `writer` (section 5). The flags place the rule as `set` does, so
