@@ -5,6 +5,8 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.4.0 - 2026-11-27
+
 ### Fixed
 
 - Organization grants (`members.org`): an allow kept through a failed read
