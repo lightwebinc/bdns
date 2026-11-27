@@ -5,6 +5,8 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-27
+
 ### Added
 
 - Spec and `zonerec` for version 2's records (spec sections 4.1, 5.1, 9,
