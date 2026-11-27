@@ -296,7 +296,8 @@ func (h *home) next(id string, c *Chain, leaves []*zonerec.Leaf, change func(*zo
 	d := &draft{id: id, kind: c.kind(), chain: c, leaves: leaves, prevTx: tx}
 	if st.Set != nil {
 		s := *st.Set
-		s.Seq, s.Lapse = s.Seq+1, h.lapseAt()
+		// A guard signature is good for one state only (spec section 5.1).
+		s.Seq, s.Lapse, s.GuardSig = s.Seq+1, h.lapseAt(), nil
 		s.Accepts = append([][32]byte(nil), s.Accepts...)
 		if change != nil {
 			change(&s)
@@ -308,7 +309,7 @@ func (h *home) next(id string, c *Chain, leaves []*zonerec.Leaf, change func(*zo
 	if o.Serial == zonerec.MaxSerial {
 		return nil, errors.New("the origin is at the greatest serial and cannot advance: make a new origin")
 	}
-	o.Seq, o.Serial, o.Lapse = o.Seq+1, o.Serial+1, h.lapseAt()
+	o.Seq, o.Serial, o.Lapse, o.GuardSig = o.Seq+1, o.Serial+1, h.lapseAt(), nil
 	d.origin = &o
 	return d, nil
 }

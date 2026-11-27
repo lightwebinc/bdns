@@ -53,6 +53,15 @@ const usage = `bdns <command> [flags]
   set       write one record set (name, TTL, type, records)
   delete    remove a record set, or every record of a name
   import    replace the records with an RFC 1035 master file's
+  grant     grant a name to writers' keys: its member rule
+  advert    open a name to bweb adverts: the unprotected mode
+  bind      bind a name to a bweb site (_bweb)
+  guard     new, set or drop the second key that protects names
+  host      write this home's host record, a web host's
+  member    offer this home's host for a granted name
+  challenge _acme-challenge texts for a name this home is a member of
+  finding   say that a host behind a name fails
+  keep      renew this home's records before they lapse (a daemon)
   confirm   take a mined state's proof and send its mined form to the hosts
   show      the latest state and its records, verified
   log       the chain's states and what each changed
@@ -131,6 +140,24 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.cmdDelete(ctx, args[1:])
 	case "import":
 		return c.cmdImport(ctx, args[1:])
+	case "grant":
+		return c.cmdGrant(ctx, args[1:])
+	case "advert":
+		return c.cmdAdvert(ctx, args[1:])
+	case "bind":
+		return c.cmdBind(ctx, args[1:])
+	case "guard":
+		return c.cmdGuard(ctx, args[1:])
+	case "host":
+		return c.cmdHost(ctx, args[1:])
+	case "member":
+		return c.cmdMember(ctx, args[1:])
+	case "challenge":
+		return c.cmdChallenge(ctx, args[1:])
+	case "finding":
+		return c.cmdFinding(ctx, args[1:])
+	case "keep":
+		return c.cmdKeep(ctx, args[1:])
 	case "confirm":
 		return c.cmdConfirm(ctx, args[1:])
 	case "show":

@@ -76,6 +76,38 @@ until 1.0, a minor release may change the configuration.
   `bdns_expired_total{kind}`, gauges `bdns_members`, `bdns_findings`,
   `bdns_challenges`, `bdns_hosts`; `bdns_unrenderable_total` presets
   `member-rule` and `guard`.
+- Publisher commands (`docs/command.md` section 4): `bdns grant` and
+  `grant -drop` write a name's member rule; `bdns advert` opens a name to
+  adverts and prints the unprotected mode's warning (B1); `bdns bind`
+  writes the `_bweb` binding; `bdns guard new`, `guard set` and
+  `guard drop` make and name the guard. Each takes the flags `set` takes.
+- The guard key lives apart from the home: a key file (mode 0600, from
+  `bdns guard new`) or a BRC-100 wallet's URL, named by `-guard` or
+  `config.json` `guard`. Every write of a chain with a guard that changes
+  a protected name is signed by the guard too and held to the guard check
+  before it is sent; without the guard, or with another key, it is
+  refused with exit 5, naming each protected name it changes, and nothing
+  is signed. `bdns show` prints the guard. `guard set` takes the new
+  guard only as a key file or wallet URL, never a bare public key, and
+  has it sign a fresh message first, so no chain names a guard nobody can
+  sign for. A guard key file is never a symbolic link, and one inside the
+  home draws a warning.
+- `grant` and `advert` refuse a name with A, AAAA or CNAME records of the
+  same scope, naming them.
+- A command waits for a home another bdns process holds, up to
+  `lock_wait_seconds` (default 60), before it says the home is in use.
+- Web host commands (`docs/command.md` section 5): `bdns host` (the host
+  record), `bdns member`, `bdns challenge` and `bdns finding`, written by
+  the home's publisher key on carriers funded from new pool lots, attach
+  and host (`pool.attach`, `pool.host`, `fund -attach`, `fund -host`);
+  `bdns keep`, a daemon that writes each member, host record and
+  challenge again before half its lifetime is left, and tops the pool up
+  in the background. A pass holds the home's lock to mint and save only,
+  never over the sends, so an ACME hook's `bdns challenge` runs during
+  one. A finding is kept until a host takes it, and `keep` sends it
+  again. `host`, `member` and `challenge` write a live record again only
+  when it changed or is due, or with `-force`. A home that writes under
+  its identity is refused by every web host command.
 
 ### Changed
 
@@ -92,6 +124,8 @@ until 1.0, a minor release may change the configuration.
   not counted against the bound, so a writer at 16 can still renew.
 - `zonerec.View` gains `GuardedBefore`, `Record`, `MembersOf` and
   `Findings`.
+- The state after a guarded one no longer carries the guard signature
+  of the state before: a command clears it, and signs anew when needed.
 
 - A home writes its chains under a **publisher key** made from an HMAC its
   wallet computes, not under the identity: the identity appears in no
