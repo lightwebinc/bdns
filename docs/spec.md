@@ -858,8 +858,12 @@ The rules, in order:
    naming the finding's host; a host record, when it keeps no live member
    on the topic naming its `host`.
 9. `held`: the host keeps a live record of the same writer, kind and
-   `name` (of the same `host`, for a host record) whose `expiry` is not
-   less than this one's. Otherwise this one replaces it.
+   `name` (of the same `host`, for a host record) that this one does not
+   supersede. This one supersedes it with a later `expiry`, or with the
+   same `expiry` and a lower txid (compared as written in hex, its display
+   form). Otherwise this one replaces it. A host that restores its records
+   from storage applies the same rule, so every host keeps the same record
+   whatever order it saw the carriers in.
 10. `full`: a finding, when the host keeps 16 live findings of its writer on
     the topic, not counting the one this finding replaces: a writer at the
     bound still renews the findings it has.
@@ -869,6 +873,14 @@ and nothing else removes it. A writer that leaves stops renewing; the
 zone's owner removes a member on sight by its next state (section 4.1).
 Admission does not read the member rule: it is the record set's, which may
 be another topic, and the renderer applies it.
+
+A record's carrier is never spent, so a host's storage holds it as an
+unspent output until the host deletes it. A host deletes the carrier of a
+record replaced or past its `expiry` (the Go overlay engine's storage
+does, through `DeleteOutput`, within 10 s), and of one a restore leaves
+out: otherwise every carrier ever admitted is read again at each
+restore. A host whose storage cannot delete keeps them, answers none of
+them, and reads each at every restore.
 
 ## 13. Lookup
 

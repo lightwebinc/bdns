@@ -46,7 +46,7 @@ An unknown key is refused.
 | `fee` | the miner fee policy, as bcommon's fee block | 100 satoshis per 1,000 bytes |
 | `guard` | where the guard key is when `-guard` names none: a key file or a wallet URL (section 4, guard). Kept here, the guard is on the home's machine: it then guards against a theft of the wallet alone | none |
 | `headers` | the header source that proofs are checked against | `woc:<network>` |
-| `hosts` | the overlay hosts: every state is submitted to each, and a read asks the first that answers | none |
+| `hosts` | the overlay hosts: every state is submitted to each, and a read asks the first that answers. A host a read asks must answer the lookup service `ls_bdns` (an overlay engine): an overlay-bridge facade takes submissions and answers `/lookup` with 404, so a home whose only host is a facade cannot read; name an engine too, or read with `-host` | none |
 | `lapse_seconds` | how long a state is believed before it mines (spec section 5, `lapse`) | 21600 |
 | `lock_wait_seconds` | how long a command waits for the home while another bdns process holds it | 60 |
 | `network` | `main`, `test` or `regtest` | set by `init` |
@@ -100,7 +100,7 @@ outputs are already there, and every command says so.
 | 2 | a command line or a configuration that cannot be used |
 | 3 | not mined yet: a transaction this command needs mined has no block. Nothing was built on it; run the command again after the block, or with `-wait` |
 | 4 | the pool is too shallow: the depths are printed, and `bdns fund` builds it |
-| 5 | a static check refused the state: the check's label is printed, and nothing was signed. For `show` and `prove`: the chain's latest state fails one of checks C2 to C7 (spec section 8). It is printed with the check, and is not rendered |
+| 5 | a static check refused the state: the check's label is printed, and nothing was signed. For `show` and `prove`: the chain's latest state fails one of checks C2 to C7 (spec section 8) or the guard check (spec section 5.1). It is printed with the check, and is not rendered |
 | 6 | what a host answered does not verify, or a proof does not hold |
 | 7 | an overlay host did not take what was published: the state is kept and mined all the same, and `bdns confirm` sends it again |
 
@@ -527,18 +527,21 @@ Nothing a host says is believed. Each read:
    every proof checked against this home's header source;
 3. takes the leaves object of each state it prints (`leaves`), holds each
    piece to the state's `data`, `size` and its index, and applies checks
-   C1 to C7.
+   C1 to C7;
+4. applies the guard check (spec section 5.1) to each state it prints,
+   against the guarded state before it, as the renderer does.
 
 A state that fails C1 does not verify (exit 6). A state that fails one of
-C2 to C7, written by a tool that skipped the checks, is in the chain: a
-host admits it and marks it not renderable (spec section 12.2). The read
+C2 to C7, written by a tool that skipped the checks, or the guard check,
+written without the guard's signature, is in the chain: a host admits it
+and marks it not renderable (spec section 12.2, rules 16 and 17). The read
 goes on through it, and decides this from the leaves itself, not from the
 host's mark:
 
-| Command | A state that fails one of C2 to C7 |
+| Command | A state that fails one of C2 to C7, or the guard check |
 | --- | --- |
-| `log` | prints it with `fails check C4 (cname): not rendered` after its line, and goes on. The next state's change is against its leaves |
-| `show` | when it is the latest state: prints it, its leaves and the check, and exits 5. `-json` adds a `check` member with the label |
+| `log` | prints it with `fails check C4 (cname): not rendered`, or `not rendered: fails the guard check`, after its line, and goes on. The next state's change is against its leaves |
+| `show` | when it is the latest state: prints it and its leaves with `status not rendered: ...`, then the state that renders (`renders`: the latest that passes every check, with its leaves, or none), and exits 5. `-json` adds a `check` member with the label (`guard` for the guard check) and a `renders` member: `seq`, `token` and `leaves`, with no `seq` when no state renders. A latest state after one with a critical extension this version does not know is printed with `status not rendered: the state at seq N has a critical extension ...` and the state that renders before it (`-json`: `stopped_by` with `seq` and `kind`), and exits 0 as for that state itself |
 | `prove` | when it is the latest state: a host gives no proof against it; prints the check and exits 5 |
 | `follow` | adds a `check` member to its line ([follow.md](follow.md)) |
 
@@ -569,7 +572,7 @@ The proof is verified here against the root and count of the latest
 state, which is itself verified as `show` verifies it, and must answer
 the question asked. Prints `present` with the records, or `absent`, and
 exits with code 6 when the proof does not hold. When the latest state
-fails one of checks C2 to C7 a host gives no proof against it: `prove`
+fails one of checks C2 to C7, or the guard check, a host gives no proof against it: `prove`
 reads its leaves, prints the check, and exits with code 5. A proof a host
 does give is held to the state's root; `prove` does not read the leaves
 to apply the checks then.

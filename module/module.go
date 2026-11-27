@@ -17,6 +17,8 @@
 // | bdns_refused_total        | reason | refusals, by zonerec.Reason label                           |
 // | bdns_unrenderable_total   | check  | states admitted and marked: C2 to C7's labels, or guard     |
 // | bdns_expired_total        | kind   | records dropped at their expiry                             |
+// | bdns_carriers_deleted_total | result | carriers of replaced or expired records deleted from the  |
+// |                           |        | host's storage: ok, error                                   |
 // | bdns_lookups_total        | kind   | questions, by kind                                          |
 // | bdns_zones, bdns_states,  |        | gauges: chains carried, states kept, pieces held            |
 // | bdns_pieces               |        |                                                             |
@@ -172,6 +174,9 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 	for _, k := range zonerec.RecordKinds {
 		m.Preset("bdns_expired_total", map[string]string{"kind": string(k)})
 	}
+	for _, r := range []string{"ok", "error"} {
+		m.Preset("bdns_carriers_deleted_total", map[string]string{"result": r})
+	}
 	headersLine := c.HeadersURL
 	if hdrs == nil {
 		hdrs = headers.New(c.HeadersURL)
@@ -208,7 +213,8 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 const pruneEvery = 10 * time.Second
 
 // Start runs the module's background work until ctx ends: dropping records
-// past their expiry.
+// past their expiry, and deleting the carriers of dropped and replaced
+// records from the host's storage.
 func (m *Mounted) Start(ctx context.Context) error {
 	t := time.NewTicker(pruneEvery)
 	defer t.Stop()

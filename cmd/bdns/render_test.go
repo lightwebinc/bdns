@@ -634,6 +634,12 @@ func TestRenderRefusesBadState(t *testing.T) {
 	if not, _ := both(t, a, b, "example.com"); not["example.com"] != render.ReasonCritical || a.zone("example.com") != good {
 		t.Fatalf("after a state without the extension: %v", not)
 	}
+	// show says the same: the state is not rendered, and the state that
+	// renders is before the extension.
+	if out := r.ok("show"); !regexp.MustCompile(`(?m)^status   not rendered: the state at seq (\d+) has a critical extension of kind 9 that this version does not know$`).MatchString(out) ||
+		!strings.Contains(out, "renders  seq ") || strings.Contains(out, "  later 60 A 192.0.2.77") {
+		t.Fatalf("show after a critical extension:\n%s", out)
+	}
 	var ans module.StateAnswer
 	set := regexp.MustCompile(`"base": "([0-9a-f]{64})"`).FindStringSubmatch(r.ok("show", "-origin", com.origin, "-json"))[1]
 	if ok, err := chainread.Freeform(context.Background(), r.engURL, module.Query{Kind: module.KindState, Zone: set}, &ans); err != nil || !ok || ans.Renderable || ans.Critical == nil || *ans.Critical != 9 {

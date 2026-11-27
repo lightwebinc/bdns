@@ -69,8 +69,13 @@ type Config struct {
 type MembersConfig struct {
 	// TTLSeconds is the lifetime of a member address set and of the records
 	// that follow it (default 60, at most 60, spec B7). A server is
-	// challenged again once a lifetime.
+	// challenged again once a lifetime, or half of one with FreshRecheck.
 	TTLSeconds int `json:"ttl_seconds,omitempty"`
+	// FreshRecheck (default true) asks the checker again, with fresh=1, for
+	// each address whose last verdict is half a lifetime old: the checker's
+	// own cache of a verdict then adds nothing to how long a removed server
+	// is answered. False asks once a lifetime and takes a cached verdict.
+	FreshRecheck *bool `json:"fresh_recheck,omitempty"`
 	// LastGoodSeconds bounds how long a name answers its last good set when
 	// every admitted member fails (default 600; 0 answers nothing then).
 	LastGoodSeconds *int `json:"last_good_seconds,omitempty"`
@@ -104,6 +109,10 @@ func (m *MembersConfig) check() error {
 	}
 	if m.TTLSeconds < 1 || m.TTLSeconds > MaxMemberTTL {
 		return fmt.Errorf("members: ttl_seconds is from 1 to %d", MaxMemberTTL)
+	}
+	if m.FreshRecheck == nil {
+		on := true
+		m.FreshRecheck = &on
 	}
 	if m.LastGoodSeconds == nil {
 		d := 600
