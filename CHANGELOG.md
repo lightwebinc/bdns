@@ -5,6 +5,8 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.4.1 - 2026-11-27
+
 ### Changed
 
 - The renderer's organization reads are borg's own `enforce.Decider`
