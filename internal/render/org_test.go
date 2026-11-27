@@ -132,6 +132,12 @@ func TestOrgReaderOutage(t *testing.T) {
 		views: map[string]*orgView{}, answers: map[string]orgAnswer{}, failed: map[string]orgFailure{}}
 	org := append([]byte{0x02}, make([]byte, 32)...)
 	const hall, perm = "example_hall_vkqzmtrwxp", "bdns/write/example.com/www.example.com"
+	// A read cut short by the caller's own context is not kept.
+	cut, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ok, err := o.Allows(cut, hall, org, []byte{0x02, 9}, perm); ok || err == nil || len(o.failed) != 0 {
+		t.Fatalf("cancelled: %v %v, %d kept", ok, err, len(o.failed))
+	}
 	ok, err := o.Allows(context.Background(), hall, org, []byte{0x02, 9}, perm)
 	if ok || err == nil || errors.Is(err, ErrOrgStale) || asks == 0 {
 		t.Fatalf("down, never read: %v %v", ok, err)

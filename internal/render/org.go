@@ -118,9 +118,13 @@ func (o *orgReader) Allows(ctx context.Context, hall string, org, subject []byte
 		ov, err := o.client.Org(ctx, hall, org)
 		if err != nil {
 			err = fmt.Errorf("the organization's chain: %w", err)
-			o.mu.Lock()
-			o.failed[vk] = orgFailure{err: err, at: now}
-			o.mu.Unlock()
+			// A read cut short by the caller's own deadline says nothing
+			// of the hosts: it is not kept for the other zones.
+			if ctx.Err() == nil {
+				o.mu.Lock()
+				o.failed[vk] = orgFailure{err: err, at: now}
+				o.mu.Unlock()
+			}
 			return fail(err)
 		}
 		v = &orgView{view: ov, at: now}
@@ -135,6 +139,11 @@ func (o *orgReader) Allows(ctx context.Context, hall string, org, subject []byte
 	d, err := o.client.Allows(ctx, v.view, subject, permission, o.spends, now)
 	if err != nil {
 		return fail(err)
+	}
+	if d.Reason == "incomplete" {
+		// The policy set the token commits to could not be read whole: a
+		// failed read, not a deny, and not kept as an answer.
+		return fail(errors.New("the organization's policy set could not be read whole"))
 	}
 	o.mu.Lock()
 	if len(o.answers) >= maxOrgAnswers {

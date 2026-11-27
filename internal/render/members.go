@@ -469,13 +469,16 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 	var servers []*server
 	if o.grant {
 		for _, m := range members {
-			if why := r.granted(ctx, domain, ru, m.Writer()); why != "" {
-				o.refused[why]++
-				continue
-			}
+			// The host record first: it is read from memory, and a grant
+			// through an organization costs a read of it, which a member
+			// with no host could otherwise make at no cost of its own.
 			h := recs.hosts[string(m.Names)]
 			if h == nil {
 				o.refused[RefusedNoHost]++
+				continue
+			}
+			if why := r.granted(ctx, domain, ru, m.Writer()); why != "" {
+				o.refused[why]++
 				continue
 			}
 			o.admitted++

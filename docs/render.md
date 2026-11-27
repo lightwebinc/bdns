@@ -676,12 +676,14 @@ read at: a new token of the organization reads every writer again. A
 revoked grant is answered at most `allow_seconds` past the token that
 revoked it, plus a record lifetime in resolvers.
 
-It fails closed. A read that cannot be completed (no host answers, an
-answer does not verify, the spend source cannot say) admits no writer
-through the organization, with one exception that mirrors the zone's own
-records (section 5.1): a writer allowed when the organization was last
-read stays admitted through failed reads for at most `last_good_seconds`
-from that read. Past it, the name answers its listed keys only. The
+It fails closed. A read that cannot be completed (no host answers the
+organization's chain, an answer does not verify, its policy set cannot be
+read whole) admits no writer through the organization, with one exception
+that mirrors the zone's own records (section 5.1): a writer allowed when
+the organization was last read stays admitted through failed reads for at
+most `last_good_seconds` from that read. A grant the spend source cannot
+show unspent is not current, as borg's reader judges it: that writer is
+denied at once, not kept. Past it, the name answers its listed keys only. The
 renderer remembers the latest organization token it verified while it
 runs, and a host set that answers an older one is refused.
 
