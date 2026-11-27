@@ -461,14 +461,22 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 		}
 		// Ask for every server that is due: never judged, judged a lifetime
 		// ago, or named by a new finding, which asks for a fresh challenge.
+		// With fresh_recheck, a verdict is due at half a lifetime and asked
+		// for fresh: the checker's cache (up to 60 s) then adds nothing, and
+		// a removed server is answered half a lifetime at most past a pass.
 		trigger := func(sv *server) string { return nk + "|" + string(sv.host) }
+		after, recheck := ttl, cfg.FreshRecheck == nil || *cfg.FreshRecheck
+		if recheck {
+			after = ttl / 2
+		}
 		var due []*server
 		fresh := false
 		for _, sv := range servers {
 			h, seen := r.healthOf(sv.healthKey(site))
-			if !seen || now.Sub(h.at) >= ttl || triggered[trigger(sv)] {
+			stale := seen && now.Sub(h.at) >= after
+			if !seen || stale || triggered[trigger(sv)] {
 				due = append(due, sv)
-				fresh = fresh || triggered[trigger(sv)]
+				fresh = fresh || triggered[trigger(sv)] || (recheck && stale)
 			}
 		}
 		if len(due) > 0 {

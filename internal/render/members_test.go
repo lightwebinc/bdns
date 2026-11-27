@@ -137,7 +137,7 @@ func TestDocumentedMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Members.CheckerTokenFile = ""
-	if err := c.Members.check(); err != nil || c.Members.TTLSeconds != 60 || c.Members.ChallengePort != 80 || c.Members.Checker == "" {
+	if err := c.Members.check(); err != nil || c.Members.TTLSeconds != 60 || c.Members.FreshRecheck == nil || !*c.Members.FreshRecheck || c.Members.ChallengePort != 80 || c.Members.Checker == "" {
 		t.Fatalf("%v %+v", err, c.Members)
 	}
 }

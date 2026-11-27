@@ -204,6 +204,50 @@ func TestRecords(t *testing.T) {
 	}
 }
 
+// The carrier of a replaced record, and of one dropped at its expiry, is
+// deleted from the host's storage at the next Prune, so a restore does not
+// read it again; a host that had no storage yet when it replaced a record
+// deletes the carrier after its restore finds it.
+func TestCarriersDeleted(t *testing.T) {
+	r := zonetest.NewRig(t, zonerec.ChainRecordSet)
+	web, host := zonetest.NewParty(t, 21), zonetest.NewParty(t, 22)
+	www := zonerec.Name{"www"}
+	exp := uint64(now + 600)
+	op := func(s zonetest.Submission) transaction.Outpoint { return transaction.Outpoint{Txid: *s.Tx.TxID()} }
+	n := newNode(t, r, nil, true)
+	m1 := n.admit(member(r.Zone, web, host, www, exp), web)
+	c1 := n.admit(challenge(r.Zone, web, www, exp), web)
+	m2 := n.admit(member(r.Zone, web, host, www, exp+60), web)
+	n.m.LS.Prune()
+	if len(n.st.deleted) != 1 || n.st.deleted[0] != op(m1) || n.h.counter["bdns_carriers_deleted_total/ok"] != 1 {
+		t.Fatalf("after a replacement: deleted %v, want %s", n.st.deleted, op(m1).String())
+	}
+	n.clock = start.Add(601 * time.Second)
+	n.m.LS.Prune()
+	if len(n.st.deleted) != 2 || n.st.deleted[1] != op(c1) {
+		t.Fatalf("after an expiry: deleted %v, want %s", n.st.deleted, op(c1).String())
+	}
+	n.wantRecs(Query{Kind: KindMembers}, m2)
+
+	// No storage before a restore: the restore finds the replaced carrier.
+	early := newNode(t, r, nil, false)
+	e1 := early.admit(member(r.Zone, web, host, www, exp), web)
+	e2 := early.admit(member(r.Zone, web, host, www, exp+60), web)
+	early.m.LS.Prune()
+	if len(early.st.deleted) != 0 {
+		t.Fatalf("deleted before a restore: %v", early.st.deleted)
+	}
+	again := newNode(t, r, early.st, true)
+	again.m.LS.Prune()
+	if len(early.st.deleted) != 1 || early.st.deleted[0] != op(e1) {
+		t.Fatalf("after a restore: deleted %v, want %s", early.st.deleted, op(e1).String())
+	}
+	again.wantRecs(Query{Kind: KindMembers}, e2)
+	if _, held := early.st.rows[op(e1)]; held {
+		t.Fatal("the replaced carrier is still stored")
+	}
+}
+
 // A writer has at most 16 live findings on a topic; renewing one of them
 // is not a seventeenth.
 func TestFindingsBound(t *testing.T) {

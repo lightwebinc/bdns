@@ -425,6 +425,33 @@ func TestRenderMembers(t *testing.T) {
 		t.Fatalf("the member rule, or the hosts file:\n%s\n%s", file, a.hostsFile("example.com"))
 	}
 
+	// fresh_recheck: a first question takes the checker's verdict as it
+	// holds it; a recent verdict is not asked for again, and one half a
+	// lifetime old is asked for with fresh=1, so the checker's cache adds
+	// nothing to how long a removed server is answered.
+	asked := len(fc.asked())
+	for _, q := range fc.asked() {
+		if strings.Contains(q, "fresh=1") {
+			t.Fatalf("a first question asked fresh: %s", q)
+		}
+	}
+	r.now = r.now.Add(10 * time.Second)
+	both(t, a, b, "example.com")
+	if q := fc.asked()[asked:]; len(q) != 0 {
+		t.Fatalf("a recent verdict asked for again: %v", q)
+	}
+	r.now = r.now.Add(21 * time.Second)
+	both(t, a, b, "example.com")
+	q := fc.asked()[asked:]
+	if len(q) != 2 {
+		t.Fatalf("a verdict half a lifetime old: asked %v", q)
+	}
+	for _, s := range q {
+		if !strings.Contains(s, "fresh=1") || !strings.Contains(s, "addr=127.0.0.2") || !strings.Contains(s, "addr=127.0.0.3") {
+			t.Fatalf("a verdict half a lifetime old, asked without fresh=1: %v", q)
+		}
+	}
+
 	// V3: a server stopped stays answered until its lifetime ends, and is
 	// gone at the first pass after it.
 	fc.setFail("127.0.0.3", true)
@@ -527,6 +554,45 @@ func TestRenderGuard(t *testing.T) {
 	if !strings.Contains(strings.Join(a.logs.lines(), "\n"), "guard check") {
 		t.Fatalf("V8: the log does not name the guard check:\n%v", a.logs.lines())
 	}
+	// The reads apply the guard check as the renderer does: show marks the
+	// state, prints the state that renders, and exits 5; log marks its
+	// line; prove gives no proof and exits 5.
+	var shown struct {
+		Seq     uint64
+		Check   string
+		Renders *struct {
+			Seq    *uint64
+			Token  string
+			Leaves []leafView
+		}
+	}
+	if out, errw, code := r.run("show", "-json"); code != exitCheck {
+		t.Fatalf("show -json: exit %d\n%s%s", code, out, errw)
+	} else if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if shown.Check != "guard" || shown.Renders == nil || shown.Renders.Seq == nil || *shown.Renders.Seq != shown.Seq-1 {
+		t.Fatalf("show -json of a guard-marked state: %+v", shown)
+	}
+	out := r.exits(exitCheck, "show")
+	if !strings.Contains(out, "status   not rendered: fails the guard check\n") ||
+		!strings.Contains(out, "renders  seq "+strconv.FormatUint(shown.Seq-1, 10)+", token ") ||
+		!strings.Contains(out, `  @ 300 CAA 0 issue "ca.example.org"`) || !strings.Contains(out, "bdns: the state at seq "+strconv.FormatUint(shown.Seq, 10)+" fails the guard check") || !strings.Contains(out, "it is the chain's latest state and is not rendered") {
+		t.Fatalf("show of a guard-marked state:\n%s", out)
+	}
+	lines := strings.Split(strings.TrimSpace(r.ok("log")), "\n")
+	var last string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "seq ") {
+			last = l
+		}
+	}
+	if !strings.HasPrefix(last, "seq "+strconv.FormatUint(shown.Seq, 10)+" ") || !strings.HasSuffix(last, "  not rendered: fails the guard check") {
+		t.Fatalf("log of a guard-marked state: %q\n%s", last, strings.Join(lines, "\n"))
+	}
+	if got := r.exits(exitCheck, "prove", "@", "CAA"); !strings.Contains(got, "fails the guard check") {
+		t.Fatalf("prove against a guard-marked state: %s", got)
+	}
 	// A state that changes nothing protected renders again.
 	r.hand("", "", func(leaves []*zonerec.Leaf) []*zonerec.Leaf {
 		for i, l := range leaves {
@@ -538,6 +604,28 @@ func TestRenderGuard(t *testing.T) {
 	}, nil)
 	if not, _ := both(t, a, b, "example.com"); len(not) != 0 || !strings.Contains(a.zone("example.com"), "www 300 IN A 192.0.2.80\n") {
 		t.Fatalf("after a good state: %v\n%s", not, a.zone("example.com"))
+	}
+	if out := r.ok("show"); strings.Contains(out, "not rendered") || strings.Contains(out, "renders") {
+		t.Fatalf("show of a state that renders:\n%s", out)
+	}
+}
+
+// A host that answers no lookup, as an overlay-bridge facade (it takes
+// submissions alone): a read names the host and says to ask an engine.
+func TestReadFacadeHost(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /submit", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	facade := httptest.NewServer(mux)
+	defer facade.Close()
+	zone := strings.Repeat("ab", 32)
+	for _, cmd := range []string{"show", "log"} {
+		got := r.exits(exitFailed, cmd, "-host", facade.URL, "-zone", zone)
+		if !strings.Contains(got, facade.URL+" does not answer lookups (status 404 at /lookup)") ||
+			!strings.Contains(got, "overlay-bridge facade") || !strings.Contains(got, "ask an overlay engine instead: -host URL") {
+			t.Fatalf("%s from a facade: %s", cmd, got)
+		}
 	}
 }
 

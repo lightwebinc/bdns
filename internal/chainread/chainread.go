@@ -69,6 +69,18 @@ func CheckNumber(label string) string {
 	return "C1"
 }
 
+// NoLookupError is a host that does not answer the lookup service: it
+// answers /lookup with 404 or 405, as an overlay-bridge facade does (it
+// takes submissions and answers no lookup).
+type NoLookupError struct {
+	Host   string
+	Status int
+}
+
+func (e *NoLookupError) Error() string {
+	return fmt.Sprintf("%s does not answer lookups (status %d at /lookup): an overlay-bridge facade takes submissions and answers no lookup, so a read needs an overlay engine that runs %s", e.Host, e.Status, zonerec.LookupService)
+}
+
 // Ask puts a question to ls_bdns on one host and returns the raw answer.
 func Ask(ctx context.Context, host string, q module.Query) (typ string, body []byte, err error) {
 	raw, err := json.Marshal(lookup.Question{Service: zonerec.LookupService, Query: q})
@@ -92,6 +104,9 @@ func Ask(ctx context.Context, host string, q module.Query) (typ string, body []b
 	for _, r := range results {
 		if r.Err != nil {
 			continue
+		}
+		if r.Status == http.StatusNotFound || r.Status == http.StatusMethodNotAllowed {
+			return "", nil, &NoLookupError{Host: host, Status: r.Status}
 		}
 		if r.Status != http.StatusOK {
 			s := strings.TrimSpace(string(r.Body))

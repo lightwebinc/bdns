@@ -71,6 +71,8 @@ type store struct {
 	// read made with that lock held would never return.
 	onFind func()
 	finds  int
+	// deleted are the rows DeleteOutput deleted, in order.
+	deleted []transaction.Outpoint
 }
 
 func (s *store) FindOutput(_ context.Context, op *transaction.Outpoint, topic string) (*bmodule.Output, error) {
@@ -86,6 +88,18 @@ func (s *store) FindOutput(_ context.Context, op *transaction.Outpoint, topic st
 	}
 	cp := *r
 	return &cp, nil
+}
+
+// DeleteOutput deletes a row, as the engine's restore storage does
+// (Deleter), and keeps what it deleted.
+func (s *store) DeleteOutput(_ context.Context, op *transaction.Outpoint, topic string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.rows[*op]; r != nil && r.Topic == topic {
+		delete(s.rows, *op)
+		s.deleted = append(s.deleted, *op)
+	}
+	return nil
 }
 
 // lockedHeaders is the rig's header source, taking the lookup service's

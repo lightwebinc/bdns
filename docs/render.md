@@ -384,6 +384,7 @@ file.
 {
   "members": {
     "ttl_seconds": 60,
+    "fresh_recheck": true,
     "last_good_seconds": 600,
     "allow_ranges": [],
     "challenge_port": 80,
@@ -396,7 +397,8 @@ file.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `ttl_seconds` | 60 | the lifetime of a member address set and of the records below, 1 to 60 (B7). A server is challenged again once a lifetime |
+| `ttl_seconds` | 60 | the lifetime of a member address set and of the records below, 1 to 60 (B7). A server is challenged again once a lifetime, or half of one with `fresh_recheck` |
+| `fresh_recheck` | true | a grant name's server whose last verdict is half a lifetime old is asked about again with `fresh=1`, so the checker's cache adds nothing to how long a removed server is answered (section 5.2). False asks once a lifetime and takes the verdict the checker holds |
 | `last_good_seconds` | 600 | how long a name answers its last good set when every admitted server fails (B2), 0 to 86400; 0 answers nothing then |
 | `allow_ranges` | none | address ranges (CIDR, either family) a member may name although the public-address rule refuses them |
 | `challenge_port` | 80 | the port a grant member's address is challenged on, over plain HTTP |
@@ -453,7 +455,9 @@ file.
    and written as addresses, never as a CNAME.
 6. **The challenge** (W7, B3). Every node runs its own, through the
    local checker beside it, never another node's word: a server is asked
-   about before its address is first answered, again once a lifetime, and
+   about before its address is first answered, again once its verdict is
+   half a lifetime old with `fresh=1` (`fresh_recheck`; once a lifetime,
+   taking the checker's cached verdict, without it), and
    with `fresh=1` at once when a new finding names its host (B5). A
    finding removes nothing by itself, and one whose fresh challenge could
    not be judged is acted on again at the next pass. A server that fails
@@ -494,8 +498,26 @@ A change of the answered set rewrites the zone file with the same SOA
 serial: the serial is the chains' (spec section 6), and the members are
 not on them. Knot DNS as configured in section 4 (`zonefile-load: whole`,
 `journal-content: none`) loads a changed file at the same serial (seen
-with 3.6.2). A secondary by zone transfer does not see it until the
+with 3.6.2 and 3.4.6). A secondary by zone transfer does not see it until the
 serial rises.
+
+**How long a removed server is answered** (B7, V3). Two caches stand
+between a server that stops passing and the resolvers: the checker keeps
+each verdict up to 60 s (section 5.4), and a resolver keeps the address
+for its TTL, `ttl_seconds`.
+
+| | In the zone file | At a resolver, end to end |
+| --- | --- | --- |
+| `fresh_recheck` true (the default) | until the verdict is half a lifetime old, then the next pass (`poll_ms`) and the fresh challenge: about 30 s at 60 s | about 1.5 lifetimes: about 90 s at 60 s |
+| `fresh_recheck` false | up to about two lifetimes: the renderer asks once a lifetime, and the checker may answer a verdict it took up to 60 s before (59 s was seen in the lab at 60 s, against one lifetime meant) | about three lifetimes |
+
+With `fresh_recheck` each address of a grant name is challenged about
+twice a lifetime instead of once, by every renderer. The first question
+about an address is not asked fresh: the checker's cached verdict, if any,
+stands for half a lifetime. An `advert` name's servers are asked for
+(`/v1/advertised`) once a lifetime and not fresh: an advertisement's own
+changes reach the checker through `ls_bweb`, and its servers' verdicts
+keep the checker's 60 s, so the row with `fresh_recheck` false is theirs.
 
 ### 5.3 Two renderers
 
@@ -529,7 +551,7 @@ checker cannot judge leaves its own addresses unjudged and the others'
 verdicts stand. The checker challenges each exact address at
 `http://<address>:<port>` and keeps each verdict up to 60 s, per site,
 address and port; `fresh=1` asks for a new challenge whatever it holds
-(a finding, B5).
+(a finding, B5, or a verdict half a lifetime old with `fresh_recheck`).
 
 **`GET /v1/advertised?site=<64 hex>[&fresh=1]`**, for an advert name. One
 entry for each live, verified advertisement of the site and each address
@@ -837,7 +859,7 @@ fails the addresses a test names, and an allowed range of `127.0.0.0/8`:
 | # | Shown by |
 | --- | --- |
 | V2 | a member of a key the grant does not list is never answered, never sent to the checker, and neither its CAA authority nor its challenge texts are written |
-| V3 | a server the checker fails is answered within its lifetime and gone at the first pass after it, and back once it passes; a finding against a good member asks for one fresh challenge of its address at once and removes nothing |
+| V3 | a server the checker fails is answered within its lifetime and gone at the first pass after it, and back once it passes; a verdict half a lifetime old is asked for again with `fresh=1` and a recent one is not asked for (`fresh_recheck`); a finding against a good member asks for one fresh challenge of its address at once and removes nothing |
 | V4 | a host record of loopback, private, link-local, multicast and documentation addresses in both families answers none of them and none reaches the checker; loopback addresses of the allowed range are answered; an advertised address in a refused range is not answered (`TestPublic` covers every range) |
 | V5 | every server stopped answers the last good set, then nothing past `last_good_seconds`, with `CAA 0 issue ";"` |
 | V6 | CAA names exactly the answered members' authorities, deduplicated; `_acme-challenge` only their texts |

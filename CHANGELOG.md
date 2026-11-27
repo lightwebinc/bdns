@@ -5,6 +5,29 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Added
+
+- Renderer `members.fresh_recheck` (default true): a grant name's server
+  whose last verdict is half a lifetime old is asked about again with
+  `fresh=1`, so the checker's 60 s cache no longer stretches how long a
+  removed server is answered (about two lifetimes in the zone before;
+  docs/render.md section 5.2 has the bounds).
+- `module` deletes the carriers of replaced and expired records from the
+  host's storage (`DeleteOutput`, as bsecret and bstore do), so a restore
+  no longer reads every carrier ever admitted. New counter
+  `bdns_carriers_deleted_total`.
+
+### Fixed
+
+- `bdns show`, `log`, `prove` and `follow` apply the guard check as the
+  renderer does. A state that fails it is marked (`not rendered: fails
+  the guard check`, `check` `guard`); `show` prints the state that renders
+  and exits 5, as for checks C2 to C7, and `prove` exits 5.
+- A read whose host answers no lookups (an overlay-bridge facade) says so
+  and names the host, and suggests `-host` an overlay engine.
+- docs/render.md: Knot DNS 3.4.6 also loads a changed zone at the same
+  serial.
+
 ## 0.3.0 - 2026-11-27
 
 ### Added

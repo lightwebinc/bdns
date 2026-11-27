@@ -57,6 +57,54 @@ func checkFailed(check *chainread.CheckError, what string) error {
 	return failf(exitCheck, "%v: %s", check, what)
 }
 
+// guarded is the guard check of the state at index i (spec section 5.1),
+// as the renderer applies it, from the leaves themselves: a
+// *chainread.GuardError when it marks the state. A state that fails one
+// of C2 to C7 is that check's to report, and is not marked here.
+func guarded(ctx context.Context, r *reader, i int) (*chainread.GuardError, error) {
+	err := r.Guard(ctx, i)
+	var ge *chainread.GuardError
+	if errors.As(err, &ge) {
+		return ge, nil
+	}
+	return nil, readErr(err)
+}
+
+// rendering is the index of the latest state at or before i that renders:
+// one that neither checks C2 to C7 nor the guard check mark. A renderer
+// that rendered it keeps the zone so until a state that passes. -1 when
+// there is none.
+func rendering(ctx context.Context, r *reader, i int) (int, error) {
+	for j := i; j >= 0; j-- {
+		_, check, err := opened(ctx, r, r.Chain[j])
+		if err != nil {
+			return 0, err
+		}
+		if check != nil {
+			continue
+		}
+		ge, err := guarded(ctx, r, j)
+		if err != nil {
+			return 0, err
+		}
+		if ge == nil {
+			return j, nil
+		}
+	}
+	return -1, nil
+}
+
+// guardLabel is the guard check's label (spec section 12.2, rule 17).
+var guardLabel = zonerec.Reason(zonerec.ErrGuard)
+
+// notRendered is how a line names why a state is not rendered.
+func notRendered(label string) string {
+	if label == guardLabel {
+		return "not rendered: fails the guard check"
+	}
+	return fmt.Sprintf("not rendered: fails check %s (%s)", chainread.CheckNumber(label), label)
+}
+
 // extend reads the chain's states from seq on (chainread.Reader.Extend).
 func extend(ctx context.Context, r *reader, from uint64) (int, error) {
 	first, err := r.Extend(ctx, from)
@@ -139,8 +187,9 @@ type event struct {
 	Txid  string `json:"txid"`
 	Mined bool   `json:"mined"`
 	change
-	// Check is the label of the check of C2 to C7 the state fails: the
-	// chain goes on through it, and it is not rendered.
+	// Check is the label of the check of C2 to C7 the state fails, or
+	// "guard" for the guard check: the chain goes on through it, and it is
+	// not rendered.
 	Check string `json:"check,omitempty"`
 }
 
@@ -165,6 +214,14 @@ func eventAt(ctx context.Context, r *reader, i int) (*event, error) {
 	ev := &event{Zone: hex.EncodeToString(r.Zone[:]), Seq: s.St.Seq(), Txid: s.Tx.TxID().String(), Mined: s.Mined, change: diff(prev, cur)}
 	if check != nil {
 		ev.Check = check.Label
+	} else {
+		ge, err := guarded(ctx, r, i)
+		if err != nil {
+			return nil, err
+		}
+		if ge != nil {
+			ev.Check = guardLabel
+		}
 	}
 	return ev, nil
 }
@@ -266,6 +323,10 @@ func (s *source) read(ctx context.Context) (*reader, error) {
 			if errors.As(err, &e) {
 				return nil, fmt.Errorf("%s: %w", host, err)
 			}
+			var nl *chainread.NoLookupError
+			if errors.As(err, &nl) {
+				err = fmt.Errorf("%w; ask an overlay engine instead: -host URL, or one in hosts in config.json (a host a read asks must answer the lookup service)", err)
+			}
 			errs = append(errs, err)
 			continue
 		}
@@ -283,7 +344,9 @@ const showSynopsis = `show [-zone ID | -origin ID] [-host URL] [-json]
 The chain's latest state and its records, as an overlay host answers
 them, verified here: every token from seq 0 (identifier, continuity, lock,
 signature, proof against the headers), then the leaves object against the
-state (checks C1 to C7).`
+state (checks C1 to C7) and the guard check. A latest state that fails
+one is marked not rendered, printed with the state that renders, and
+exits 5.`
 
 func (c *cli) cmdShow(ctx context.Context, args []string) error {
 	fs := c.readFlagSet("show", showSynopsis)
@@ -327,6 +390,9 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		Critical *uint64    `json:"critical,omitempty"`
 		Check    string     `json:"check,omitempty"`
 		Leaves   []leafView `json:"leaves"`
+		// Renders, when the latest state is not rendered, is the state that
+		// renders: the latest that passes every check.
+		Renders *rendersView `json:"renders,omitempty"`
 	}{Zone: hex.EncodeToString(r.Zone[:]), Chain: string(st.Chain), Topic: zonerec.Topic(r.Zone), Host: r.Host, Seq: st.Seq(),
 		Token: s.Outpoint().String(), Mined: s.Mined, Height: s.Height, Lapse: st.Lapse(), Genesis: hex.EncodeToString(st.Genesis()),
 		Owner: hex.EncodeToString(st.Owner()), Guard: hex.EncodeToString(st.Guard()), Count: st.Count(), Root: hex.EncodeToString(root[:]), Leaves: []leafView{}}
@@ -338,6 +404,7 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		view.Base, view.Serial = hex.EncodeToString(st.Origin.Base[:]), st.Origin.Serial
 	}
 	var check *chainread.CheckError
+	var guard *chainread.GuardError
 	if kind, critical := st.UnknownCritical(func(uint64) bool { return false }); critical {
 		view.Critical = &kind
 	} else {
@@ -348,14 +415,38 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		view.Leaves = viewLeaves(leaves)
 		if check != nil {
 			view.Check = check.Label
+		} else if guard, err = guarded(ctx, r, len(r.Chain)-1); err != nil {
+			return err
+		} else if guard != nil {
+			view.Check = guardLabel
+		}
+		if view.Check != "" {
+			j, err := rendering(ctx, r, len(r.Chain)-1)
+			if err != nil {
+				return err
+			}
+			view.Renders = &rendersView{Leaves: []leafView{}}
+			if j >= 0 {
+				rs := r.Chain[j]
+				l, _, err := opened(ctx, r, rs)
+				if err != nil {
+					return err
+				}
+				seq := rs.St.Seq()
+				view.Renders.Seq, view.Renders.Token, view.Renders.Leaves = &seq, rs.Outpoint().String(), viewLeaves(l)
+			}
 		}
 	}
-	// A latest state that fails a check is printed, and exits 5.
+	// A latest state that fails a check, the guard check included, is
+	// printed with the state that renders, and exits 5.
 	failed := func() error {
-		if check == nil {
-			return nil
+		switch {
+		case check != nil:
+			return checkFailed(check, "it is the chain's latest state and is not rendered")
+		case guard != nil:
+			return failf(exitCheck, "%v: it is the chain's latest state and is not rendered", guard)
 		}
-		return checkFailed(check, "it is the chain's latest state and is not rendered")
+		return nil
 	}
 	if *asJSON {
 		enc := json.NewEncoder(c.out)
@@ -386,6 +477,9 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		c.printf("%-8s %s", "base", view.Base)
 		c.printf("%-8s %d", "serial", view.Serial)
 	}
+	if view.Check != "" {
+		c.printf("%-8s %s", "status", notRendered(view.Check))
+	}
 	c.printf("%-8s %d leaves under root %s", "leaves", view.Count, view.Root)
 	if view.Critical != nil {
 		c.printf("the state has a critical extension of kind %d that this version does not know: its records are not read", *view.Critical)
@@ -396,7 +490,27 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 			c.printf("%s", line)
 		}
 	}
+	if rv := view.Renders; rv != nil {
+		if rv.Seq == nil {
+			c.printf("%-8s none: no state of the chain passes every check", "renders")
+		} else {
+			c.printf("%-8s seq %d, token %s: the latest state that passes every check, %d leaves", "renders", *rv.Seq, rv.Token, len(rv.Leaves))
+			for _, l := range rv.Leaves {
+				for _, line := range l.lines("  ") {
+					c.printf("%s", line)
+				}
+			}
+		}
+	}
 	return failed()
+}
+
+// rendersView is the state that renders, as show prints it when the
+// latest state does not: nil Seq when no state of the chain renders.
+type rendersView struct {
+	Seq    *uint64    `json:"seq,omitempty"`
+	Token  string     `json:"token,omitempty"`
+	Leaves []leafView `json:"leaves"`
 }
 
 const logSynopsis = `log [-zone ID | -origin ID] [-host URL] [-from SEQ] [-json]
@@ -451,7 +565,10 @@ func (c *cli) cmdLog(ctx context.Context, args []string) error {
 			mined = fmt.Sprintf("mined at %d", s.Height)
 		}
 		line := fmt.Sprintf("seq %d  %s  %s  owner %s  +%d -%d ~%d", ev.Seq, ev.Txid, mined, owner, len(ev.Added), len(ev.Removed), len(ev.Changed))
-		if ev.Check != "" {
+		switch {
+		case ev.Check == guardLabel:
+			line += "  " + notRendered(ev.Check)
+		case ev.Check != "":
 			line += fmt.Sprintf("  fails check %s (%s): not rendered", chainread.CheckNumber(ev.Check), ev.Check)
 		}
 		c.printf("%s", line)
@@ -681,6 +798,13 @@ func (c *cli) cmdProve(ctx context.Context, args []string) error {
 		}
 		if check != nil {
 			return checkFailed(check, fmt.Sprintf("it is the chain's latest state, and %s gives no proof against it", r.Host))
+		}
+		guard, err := guarded(ctx, r, len(r.Chain)-1)
+		if err != nil {
+			return err
+		}
+		if guard != nil {
+			return failf(exitCheck, "%v: it is the chain's latest state, it is not rendered, and %s gives no proof against it", guard, r.Host)
 		}
 		return verifyf("%s gives no proof against seq %d, whose leaves pass every check here", r.Host, tip.St.Seq())
 	}

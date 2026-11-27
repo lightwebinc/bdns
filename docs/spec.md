@@ -870,6 +870,14 @@ zone's owner removes a member on sight by its next state (section 4.1).
 Admission does not read the member rule: it is the record set's, which may
 be another topic, and the renderer applies it.
 
+A record's carrier is never spent, so a host's storage holds it as an
+unspent output until the host deletes it. A host deletes the carrier of a
+record replaced or past its `expiry` (the Go overlay engine's storage
+does, through `DeleteOutput`, within 10 s), and of one a restore leaves
+out: otherwise every carrier ever admitted is read again at each
+restore. A host whose storage cannot delete keeps them, answers none of
+them, and reads each at every restore.
+
 ## 13. Lookup
 
 `ls_bdns` answers every chain a host carries. A question is one JSON
