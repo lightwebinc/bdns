@@ -3,18 +3,14 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lightwebinc/bcommon/testchain"
-
-	"github.com/lightwebinc/bweb/siterec"
 )
 
 // fundIn builds a home's pool as fund does for the rig's home, with depth
@@ -213,16 +209,11 @@ func TestGrantToAnswer(t *testing.T) {
 		t.Fatalf("a challenge with no member: %d %s", code, errw)
 	}
 
-	port := webPort(t)
-	srv := &webServer{t: t, addr: net.JoinHostPort("127.0.0.2", strconv.Itoa(port))}
-	srv.start()
-	s3 := fakeS3(t, "site-bucket")
+	_, checkerURL := newFakeChecker(t, siteID, 8080)
 	n := r.node(filepath.Join(t.TempDir(), "a"), []zoneArg{com}, func(cfg map[string]any) {
 		cfg["members"] = map[string]any{"allow_ranges": []string{"127.0.0.0/8"}, "last_good_seconds": 0,
-			"store":     map[string]any{"endpoint": s3.URL, "access_key": "key", "secret": "secret"},
-			"challenge": map[string]any{"port": port, "samples": 3, "first_byte_ms": 5000, "budget_seconds": 10}}
+			"checker": checkerURL, "challenge_port": 8080}
 	})
-	n.r.Sites = &sites{site: &siterec.Site{Site: siteID, Bucket: "site-bucket", Hosts: []string{"www.example.com"}, Index: "index.html", Public: true}}
 	check := func(when string) {
 		t.Helper()
 		if not := n.pass(); len(not) != 0 {
