@@ -61,7 +61,7 @@ type Config struct {
 	// back longer.
 	ZoneTimeoutSeconds int `json:"zone_timeout_seconds,omitempty"`
 	// Members is how names with a member rule are answered (docs/render.md
-	// section 5). Optional: without a store, such a name answers no member.
+	// section 5). Optional: without a checker, such a name answers no member.
 	Members MembersConfig `json:"members,omitzero"`
 }
 
@@ -79,37 +79,20 @@ type MembersConfig struct {
 	// records hold no such list in this version, so the operator's
 	// configuration does.
 	AllowRanges []string `json:"allow_ranges,omitempty"`
-	// Challenge is the renderer's own serving challenge.
-	Challenge ChallengeConfig `json:"challenge,omitzero"`
-	// Store is the reference a challenge holds a server's answers to: the
-	// S3 endpoint of a bstore gateway that serves the site's bucket.
-	Store StoreConfig `json:"store,omitzero"`
-	// Workers is how many challenges run at once (default 8).
-	Workers int `json:"workers,omitempty"`
+	// Checker is the local checker's base URL on loopback, such as
+	// http://127.0.0.1:9180 (docs/render.md section 5.4). Without it, a
+	// member name answers no member.
+	Checker string `json:"checker,omitempty"`
+	// CheckerTokenFile holds a bearer token the checker is asked with.
+	CheckerTokenFile string `json:"checker_token_file,omitempty"`
+	// CheckerTimeoutSeconds bounds one question to the checker (default 30).
+	CheckerTimeoutSeconds int `json:"checker_timeout_seconds,omitempty"`
+	// ChallengePort is the port a grant member's address is challenged on,
+	// over plain HTTP (default 80).
+	ChallengePort int `json:"challenge_port,omitempty"`
 
 	allow []netip.Prefix
-}
-
-// ChallengeConfig is the serving challenge's bounds.
-type ChallengeConfig struct {
-	// Port is the port a grant member's address is challenged on, over
-	// plain HTTP (default 80).
-	Port int `json:"port,omitempty"`
-	// Samples is how many reads one challenge makes (default 5).
-	Samples int `json:"samples,omitempty"`
-	// FirstByteMS bounds a sample's first byte (default 2000).
-	FirstByteMS int `json:"first_byte_ms,omitempty"`
-	// BudgetSeconds bounds one server's whole challenge (default 20).
-	BudgetSeconds int `json:"budget_seconds,omitempty"`
-}
-
-// StoreConfig is a bstore gateway's S3 endpoint and the key it is read with.
-type StoreConfig struct {
-	Endpoint   string `json:"endpoint,omitempty"`
-	Region     string `json:"region,omitempty"`
-	AccessKey  string `json:"access_key,omitempty"`
-	Secret     string `json:"secret,omitempty"`
-	SecretFile string `json:"secret_file,omitempty"`
+	token string
 }
 
 // MaxMemberTTL is the longest lifetime of a member address set (B7).
@@ -137,51 +120,36 @@ func (m *MembersConfig) check() error {
 		}
 		m.allow = append(m.allow, p.Masked())
 	}
-	c := &m.Challenge
-	if c.Port == 0 {
-		c.Port = 80
+	if m.ChallengePort == 0 {
+		m.ChallengePort = 80
 	}
-	if c.Samples == 0 {
-		c.Samples = 5
+	if m.CheckerTimeoutSeconds == 0 {
+		m.CheckerTimeoutSeconds = 30
 	}
-	if c.FirstByteMS == 0 {
-		c.FirstByteMS = 2000
+	if m.ChallengePort < 1 || m.ChallengePort > 65535 || m.CheckerTimeoutSeconds < 1 || m.CheckerTimeoutSeconds > 600 {
+		return errors.New("members: challenge_port is from 1 to 65535, and checker_timeout_seconds from 1 to 600")
 	}
-	if c.BudgetSeconds == 0 {
-		c.BudgetSeconds = 20
-	}
-	if c.Port < 1 || c.Port > 65535 || c.Samples < 1 || c.Samples > 100 || c.FirstByteMS < 1 || c.FirstByteMS > 60000 || c.BudgetSeconds < 1 || c.BudgetSeconds > 300 {
-		return errors.New("members: challenge: port is from 1 to 65535, samples from 1 to 100, first_byte_ms from 1 to 60000, budget_seconds from 1 to 300")
-	}
-	if m.Workers == 0 {
-		m.Workers = 8
-	}
-	if m.Workers < 1 || m.Workers > 256 {
-		return errors.New("members: workers is from 1 to 256")
-	}
-	s := &m.Store
-	if s.SecretFile != "" {
-		if s.Secret != "" {
-			return errors.New("members: store: secret and secret_file are one or the other")
+	if m.Checker != "" {
+		u, err := url.Parse(m.Checker)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" && u.Path != "/" || u.RawQuery != "" {
+			return fmt.Errorf("members: checker %q is not an http URL with no path", m.Checker)
 		}
-		b, err := os.ReadFile(s.SecretFile)
+		ip, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !ip.IsLoopback() || u.Port() == "" {
+			return fmt.Errorf("members: checker %q is not a loopback address and port", m.Checker)
+		}
+	}
+	if m.CheckerTokenFile != "" {
+		if m.Checker == "" {
+			return errors.New("members: checker_token_file needs checker")
+		}
+		b, err := os.ReadFile(m.CheckerTokenFile)
 		if err != nil {
-			return fmt.Errorf("members: store: %w", err)
+			return fmt.Errorf("members: checker_token_file: %w", err)
 		}
-		s.Secret = strings.TrimSpace(string(b))
-	}
-	if s.Endpoint != "" {
-		if !httpURL(s.Endpoint) {
-			return fmt.Errorf("members: store: endpoint %q is not an http or https URL", s.Endpoint)
+		if m.token = strings.TrimSpace(string(b)); m.token == "" {
+			return errors.New("members: checker_token_file is empty")
 		}
-		if s.Region == "" {
-			s.Region = "us-east-1"
-		}
-		if s.AccessKey == "" || s.Secret == "" {
-			return errors.New("members: store: endpoint needs access_key and a secret")
-		}
-	} else if s.AccessKey != "" || s.Secret != "" {
-		return errors.New("members: store: access_key and secret need endpoint")
 	}
 	return nil
 }

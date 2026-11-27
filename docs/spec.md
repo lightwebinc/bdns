@@ -494,6 +494,17 @@ The bounds on expiry limit a writer that is lost: a removal is on sight
 anyway (by the zone's next state, or by a failed challenge at the
 renderer).
 
+**The renderer's own challenge** (build plan W7) is bweb's serving
+challenge, run on the renderer's host by a **local checker** on loopback
+(`bweb check`), never taken from another node. bdns owns the contract,
+stated in [render.md](render.md) section 5.4: `GET /v1/check` with the
+site and the admitted members' addresses that pass the public-address
+rule, for a `grant` name; `GET /v1/advertised` with the site, for an
+`advert` name, one verdict for each advertisement and address; `fresh=1`
+for a finding; `503` when the checker cannot judge, and the renderer then
+keeps its last verdicts, bounded. The checker, not the renderer, reads the
+site's record, its advertisements and its bucket.
+
 ## 10. Host record
 
 Magic `bdh` 0x01. Last key 9. A host record rides a carrier on the topic of

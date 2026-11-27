@@ -8,23 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/netip"
-	"net/url"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/miekg/dns"
-
-	"github.com/lightwebinc/bstore/storerec"
-	"github.com/lightwebinc/bweb/challenge"
-	"github.com/lightwebinc/bweb/siterec"
 
 	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"
@@ -38,15 +31,15 @@ const (
 	RefusedNotGranted = "not-granted" // the writer is not one of the grant's keys
 	RefusedNoHost     = "no-host"     // no live host record of the member's host
 	RefusedAddress    = "address"     // the address is in a refused range (B6)
-	RefusedChallenge  = "challenge"   // the renderer's own challenge failed
-	RefusedUnjudged   = "unjudged"    // not challenged yet, or the challenge could not be judged
+	RefusedChallenge  = "challenge"   // the local checker's challenge failed
+	RefusedUnjudged   = "unjudged"    // not challenged yet, or the checker could not judge
 	RefusedNoBinding  = "no-binding"  // the name has no _bweb binding to one site
-	RefusedNoSite     = "no-site"     // the bound site's record could not be read
-	RefusedNoStore    = "no-store"    // no reference store is configured
+	RefusedNoSite     = "no-site"     // the checker does not know the bound site
+	RefusedNoChecker  = "no-checker"  // no local checker is configured
 )
 
 // MemberRefusals are every value of the reason label.
-var MemberRefusals = []string{RefusedNotGranted, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoStore}
+var MemberRefusals = []string{RefusedNotGranted, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoChecker}
 
 // rule is one member rule the origin answers: a name and its rule.
 type rule struct {
@@ -157,34 +150,33 @@ type server struct {
 	// an advertisement's host (advert). host is a grant member's host key.
 	member, host []byte
 	addr         netip.Addr
-	// url is what the challenge reads, and private lets the challenge dial
-	// an address in an allowed range.
+	// url is the server's origin: http://<address>:<port> for a grant
+	// member, the advertisement's URL for an advert member.
 	url     string
-	private bool
-	// pin is a server whose URL names a host: its challenge dials addr
-	// itself, so the verdict is of this address and no other.
-	pin     bool
 	hostRec *zonerec.Host
 }
 
 func (s *server) key() string { return hex.EncodeToString(s.member) + "|" + s.addr.String() }
 
 // healthKey names the server's verdict for a site: its URL and the address
-// the challenge dialed.
+// the checker dialed.
 func (s *server) healthKey(site [32]byte) string {
 	return hex.EncodeToString(site[:]) + " " + s.url + " " + s.addr.String()
 }
 
-// health is the renderer's own verdict on one server for one site.
+// health is the last verdict on one server for one site, and when the
+// renderer received it.
 type health struct {
 	ok bool
 	at time.Time
 }
 
-// prepared is a site's challenge, its keys read from the reference.
-type prepared struct {
-	ch *challenge.Challenge
-	at time.Time
+// advertSet is an advert name's servers as the checker last answered them.
+type advertSet struct {
+	servers []*server
+	refused int // addresses B6 refused
+	urls    int // advertisements
+	at      time.Time
 }
 
 // memberState is what the renderer keeps of a zone's members between
@@ -195,6 +187,8 @@ type memberState struct {
 	// recordsAt is when the zone's records were last read (or the first
 	// pass, before any read).
 	recordsAt time.Time
+	// adverts are each advert name's servers, by name key.
+	adverts map[string]*advertSet
 }
 
 type lastGood struct {
@@ -301,7 +295,6 @@ type nameOutcome struct {
 type memberPass struct {
 	names   []*nameOutcome
 	digest  string
-	sites   map[string]string // site hex -> bucket name
 	reason  string
 	err     error
 	skipped []Skipped
@@ -321,7 +314,7 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 	if len(v.rules) == 0 {
 		return
 	}
-	mp := &memberPass{sites: map[string]string{}}
+	mp := &memberPass{}
 	v.members = mp
 	ids := [][32]byte{z.cfg.id}
 	if v.set != nil && v.set.tip != nil {
@@ -377,11 +370,6 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 			o = r.memberName(ctx, z.cfg.Domain, st, recs, v.answer, ru, triggered, unjudged, now)
 		}
 		mp.names = append(mp.names, o)
-		if site, ok := binding(v.answer, ru.name); ok {
-			if s := r.siteSeen(site); s != "" {
-				mp.sites[hex.EncodeToString(site[:])] = s
-			}
-		}
 		name := ru.name
 		acme := append(zonerec.Name{"_acme-challenge"}, name...)
 		drop = append(drop, func(l *zonerec.Leaf) bool {
@@ -417,14 +405,14 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 // own worker uses it in a pass.
 func (r *Renderer) memberStateOf(z *zone) *memberState {
 	if z.mstate == nil {
-		z.mstate = &memberState{good: map[string]*lastGood{}, findings: map[transaction.Outpoint]bool{}}
+		z.mstate = &memberState{good: map[string]*lastGood{}, findings: map[transaction.Outpoint]bool{}, adverts: map[string]*advertSet{}}
 	}
 	return z.mstate
 }
 
 // memberName decides one name: its servers by its rule and B6, each
-// challenged when due, the answered set, and the last good set when every
-// admitted server fails (B2).
+// judged by the local checker when due, the answered set, and the last
+// good set when every admitted server fails (B2).
 func (r *Renderer) memberName(ctx context.Context, domain string, st *memberState, recs *records, answer []*zonerec.Leaf, ru rule, triggered, unjudged map[string]bool, now time.Time) *nameOutcome {
 	o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
 	cfg := &r.cfg.Members
@@ -434,19 +422,12 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 		o.refused[RefusedNoBinding] += max(len(members), 1)
 		return o
 	}
-	o.topics++
-	if r.ref == nil {
-		o.refused[RefusedNoStore] += max(len(members), 1)
+	if r.checker == nil {
+		o.refused[RefusedNoChecker] += max(len(members), 1)
 		return o
 	}
-	s, err := r.Sites.Site(ctx, site)
-	if err != nil {
-		r.logOnce("site "+hex.EncodeToString(site[:]), fmt.Sprintf("site %x: %v", site, err))
-		o.refused[RefusedNoSite] += max(len(members), 1)
-		return o
-	}
-	r.noteSite(site, s.Bucket)
-	o.topics++
+	ttl := time.Duration(cfg.TTLSeconds) * time.Second
+	nk := string(ru.name.KeyPrefix())
 	var servers []*server
 	if o.grant {
 		for _, m := range members {
@@ -462,47 +443,111 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 			o.admitted++
 			for _, a := range h.Addresses {
 				addr, _ := netip.AddrFromSlice(a)
-				pub, allowed := Public(addr, cfg.allow)
-				if !pub {
+				if pub, _ := Public(addr, cfg.allow); !pub {
 					o.refused[RefusedAddress]++
 					continue
 				}
-				servers = append(servers, &server{member: m.Writer(), host: m.Names, addr: addr, hostRec: h, private: allowed,
-					url: "http://" + netip.AddrPortFrom(addr, uint16(cfg.Challenge.Port)).String()}) //nolint:gosec // 1 to 65535
+				servers = append(servers, &server{member: m.Writer(), host: m.Names, addr: addr, hostRec: h,
+					url: "http://" + netip.AddrPortFrom(addr, uint16(cfg.ChallengePort)).String()}) //nolint:gosec // 1 to 65535
+			}
+		}
+		// Ask for every server that is due: never judged, judged a lifetime
+		// ago, or named by a new finding, which asks for a fresh challenge.
+		trigger := func(sv *server) string { return nk + "|" + string(sv.host) }
+		var due []*server
+		fresh := false
+		for _, sv := range servers {
+			h, seen := r.healthOf(sv.healthKey(site))
+			if !seen || now.Sub(h.at) >= ttl || triggered[trigger(sv)] {
+				due = append(due, sv)
+				fresh = fresh || triggered[trigger(sv)]
+			}
+		}
+		if len(due) > 0 {
+			var addrs []netip.Addr
+			seen := map[netip.Addr]bool{}
+			for _, sv := range due {
+				if !seen[sv.addr] {
+					seen[sv.addr] = true
+					addrs = append(addrs, sv.addr)
+				}
+			}
+			start := time.Now()
+			a, err := r.checker.check(ctx, site, addrs, cfg.ChallengePort, fresh)
+			if r.judged(domain, site, a, err, time.Since(start), now, func(v Verdict) []*server {
+				addr, err := netip.ParseAddr(v.Address)
+				var out []*server
+				for _, sv := range due {
+					if err == nil && sv.addr == addr.Unmap() && v.Port == cfg.ChallengePort {
+						out = append(out, sv)
+					}
+				}
+				return out
+			}) && errors.Is(err, ErrUnknownSite) {
+				o.refused[RefusedNoSite] += max(o.admitted, 1)
+			}
+			for _, sv := range due {
+				if h, _ := r.healthOf(sv.healthKey(site)); triggered[trigger(sv)] && !h.at.Equal(now) {
+					unjudged[trigger(sv)] = true
+				}
 			}
 		}
 	} else {
-		ads, err := r.Sites.Ads(ctx, site, now.Unix())
-		if err != nil {
-			o.refused[RefusedNoSite]++
-			return o
+		// The advertisements are the checker's to read and challenge, one
+		// verdict for each advertisement and address; B6 is applied here.
+		fresh := false
+		for k := range triggered {
+			if strings.HasPrefix(k, nk+"|") {
+				fresh = true
+			}
 		}
-		for _, ad := range ads {
-			o.admitted++
-			servers = append(servers, r.adServers(ctx, ad, o)...)
+		set := st.adverts[nk]
+		if set == nil || now.Sub(set.at) >= ttl || fresh {
+			start := time.Now()
+			a, err := r.checker.advertised(ctx, site, fresh)
+			next := &advertSet{at: now}
+			urls := map[string]bool{}
+			if err == nil {
+				for _, v := range a.Servers {
+					addr, perr := netip.ParseAddr(v.Address)
+					if perr != nil {
+						continue
+					}
+					urls[v.URL] = true
+					if pub, _ := Public(addr, cfg.allow); !pub {
+						next.refused++
+						continue
+					}
+					next.servers = append(next.servers, &server{member: []byte(v.URL), addr: addr.Unmap(), url: v.URL})
+				}
+				next.urls = len(urls)
+				st.adverts[nk] = next
+			}
+			r.judged(domain, site, a, err, time.Since(start), now, func(v Verdict) []*server {
+				addr, perr := netip.ParseAddr(v.Address)
+				var out []*server
+				for _, sv := range next.servers {
+					if perr == nil && sv.addr == addr.Unmap() && sv.url == v.URL {
+						out = append(out, sv)
+					}
+				}
+				return out
+			})
+			if errors.Is(err, ErrUnknownSite) {
+				o.refused[RefusedNoSite]++
+				delete(st.adverts, nk)
+			}
+			if err != nil && fresh {
+				for k := range triggered {
+					if strings.HasPrefix(k, nk+"|") {
+						unjudged[k] = true
+					}
+				}
+			}
 		}
-	}
-	// Challenge every server that is due: never judged, judged a lifetime
-	// ago, or named by a new finding.
-	ttl := time.Duration(cfg.TTLSeconds) * time.Second
-	var due []*server
-	trigger := func(sv *server) string {
-		k := sv.host
-		if !o.grant {
-			k = sv.member
-		}
-		return string(ru.name.KeyPrefix()) + "|" + string(k)
-	}
-	for _, sv := range servers {
-		h, seen := r.healthOf(sv.healthKey(site))
-		if !seen || now.Sub(h.at) >= ttl || triggered[trigger(sv)] {
-			due = append(due, sv)
-		}
-	}
-	r.challengeAll(ctx, domain, site, s, due, now)
-	for _, sv := range due {
-		if h, _ := r.healthOf(sv.healthKey(site)); triggered[trigger(sv)] && !h.at.Equal(now) {
-			unjudged[trigger(sv)] = true
+		if set := st.adverts[nk]; set != nil {
+			servers, o.admitted = set.servers, set.urls
+			o.refused[RefusedAddress] += set.refused
 		}
 	}
 	var answered []*server
@@ -517,7 +562,6 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 			o.refused[RefusedUnjudged]++
 		}
 	}
-	nk := string(ru.name.KeyPrefix())
 	if len(answered) > 0 {
 		g := &lastGood{keys: map[string]bool{}, at: now}
 		for _, sv := range answered {
@@ -539,39 +583,34 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 	return o
 }
 
-// adServers are the servers of one advertisement: its URL's address, or
-// the addresses its host name resolves to, each held to B6. The URL is
-// what the challenge reads; it dials a private address only when the URL
-// names one an allowed range holds.
-func (r *Renderer) adServers(ctx context.Context, ad *siterec.Advertisement, o *nameOutcome) []*server {
-	u, err := url.Parse(ad.URL)
+// judged records what the checker answered: each verdict for the servers
+// match gives it, at the renderer's clock. An answer the checker could not
+// give changes nothing: a server is not blamed for it. It reports whether
+// the checker answered at all (an unknown site is an answer).
+func (r *Renderer) judged(domain string, site [32]byte, a *CheckAnswer, err error, took time.Duration, now time.Time, match func(Verdict) []*server) bool {
 	if err != nil {
-		return nil
+		r.Metrics.challenge(domain, "error", took)
+		r.logOnce("checker "+hex.EncodeToString(site[:]), fmt.Sprintf("site %x: the checker: %v", site, err))
+		return errors.Is(err, ErrUnknownSite)
 	}
-	host := u.Hostname()
-	var addrs []netip.Addr
-	literal := false
-	if a, err := netip.ParseAddr(host); err == nil {
-		addrs, literal = []netip.Addr{a}, true
-	} else {
-		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		got, err := r.Resolve(rctx, host)
-		cancel()
-		if err != nil {
-			return nil
+	r.logOnce("checker "+hex.EncodeToString(site[:]), "")
+	for _, v := range a.Servers {
+		result := "failed"
+		if v.Pass {
+			result = "passed"
 		}
-		addrs = got
-	}
-	var out []*server
-	for _, a := range addrs {
-		pub, allowed := Public(a, r.cfg.Members.allow)
-		if !pub {
-			o.refused[RefusedAddress]++
-			continue
+		for _, sv := range match(v) {
+			hk := sv.healthKey(site)
+			r.Metrics.challenge(domain, result, took)
+			r.setHealth(hk, health{ok: v.Pass, at: now})
+			line := fmt.Sprintf("site %x: %s at %s passed the challenge", site, sv.url, sv.addr)
+			if !v.Pass {
+				line = fmt.Sprintf("site %x: %s at %s FAILED the challenge (%d of %d samples passed): %s", site, sv.url, sv.addr, v.Passed, v.Samples, v.Reason)
+			}
+			r.logOnce("challenge "+hk, line)
 		}
-		out = append(out, &server{member: ad.Host, addr: a.Unmap(), url: ad.URL, private: literal && allowed, pin: !literal})
 	}
-	return out
+	return true
 }
 
 // healthOf is a server's last verdict for a site.
@@ -588,144 +627,16 @@ func (r *Renderer) setHealth(key string, h health) {
 	r.health[key] = h
 }
 
-// noteSite remembers a site's bucket, for the engine ask (B4).
-func (r *Renderer) noteSite(site [32]byte, bucket string) {
-	r.hmu.Lock()
-	defer r.hmu.Unlock()
-	r.siteBuckets[site] = bucket
-}
-
-func (r *Renderer) siteSeen(site [32]byte) string {
-	r.hmu.Lock()
-	defer r.hmu.Unlock()
-	return r.siteBuckets[site]
-}
-
-// logOnce logs a line for a key only when it changed.
+// logOnce logs a line for a key only when it changed; an empty line logs
+// nothing and lets the next line for the key through.
 func (r *Renderer) logOnce(key, line string) {
 	r.hmu.Lock()
 	same := r.logged[key] == line
 	r.logged[key] = line
 	r.hmu.Unlock()
-	if !same {
+	if !same && line != "" {
 		r.logf("%s", line)
 	}
-}
-
-// challengeOf is a site's prepared challenge for one server, made again
-// once a lifetime so its keys follow the bucket (the listing is read once a
-// lifetime for every challenge of the site, listCache). A server whose URL
-// names a host gets a challenge of its own whose client dials that
-// server's address alone; any other uses bweb's own client, which dials a
-// private address only when private (an allowed range) says it may.
-func (r *Renderer) challengeOf(ctx context.Context, site [32]byte, s *siterec.Site, sv *server, now time.Time) (*challenge.Challenge, error) {
-	key := hex.EncodeToString(site[:]) + " " + strconv.FormatBool(sv.private)
-	if sv.pin {
-		key += " " + sv.addr.String()
-	}
-	ttl := time.Duration(r.cfg.Members.TTLSeconds) * time.Second
-	r.hmu.Lock()
-	p := r.prepared[key]
-	r.hmu.Unlock()
-	if p != nil && now.Sub(p.at) < ttl {
-		return p.ch, nil
-	}
-	c := r.cfg.Members.Challenge
-	ch, err := challenge.New(r.ref, s, c.Samples, time.Duration(c.FirstByteMS)*time.Millisecond)
-	if err != nil {
-		return nil, err
-	}
-	ch.Private = sv.private
-	ch.Budget = time.Duration(c.BudgetSeconds) * time.Second
-	if sv.pin {
-		ch.Client = pinnedClient(sv.addr)
-	}
-	if err := ch.Prepare(ctx); err != nil {
-		return nil, err
-	}
-	r.hmu.Lock()
-	r.prepared[key] = &prepared{ch: ch, at: now}
-	r.hmu.Unlock()
-	return ch, nil
-}
-
-// pinnedClient is a challenge's HTTP client that dials addr whatever the
-// URL's host resolves to, at the URL's port: the address was held to B6
-// before, and is the one whose verdict is recorded. TLS still checks the
-// URL's host name. As bweb's own client, it reads a redirect as the answer
-// it is and bounds each step.
-func pinnedClient(addr netip.Addr) *http.Client {
-	dial := &net.Dialer{Timeout: 10 * time.Second}
-	return &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				_, port, err := net.SplitHostPort(address)
-				if err != nil {
-					return nil, err
-				}
-				return dial.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
-			},
-			MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
-			ResponseHeaderTimeout: 60 * time.Second, DisableCompression: true,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-}
-
-// challengeAll runs the challenge against each server, several at once,
-// and records each verdict. A challenge the renderer could not judge (its
-// store did not answer) changes nothing: the server is not blamed. Every
-// Run of one prepared challenge only reads it, so they run at once.
-func (r *Renderer) challengeAll(ctx context.Context, domain string, site [32]byte, s *siterec.Site, due []*server, now time.Time) {
-	if len(due) == 0 {
-		return
-	}
-	// One challenge per URL and address, whichever members name it.
-	byKey := map[string]*server{}
-	for _, sv := range due {
-		byKey[sv.healthKey(site)] = sv
-	}
-	slots := make(chan struct{}, r.cfg.Members.Workers)
-	var wg sync.WaitGroup
-	for hk, sv := range byKey {
-		ch, err := r.challengeOf(ctx, site, s, sv, now)
-		if err != nil {
-			r.Metrics.challenge(domain, "error", 0)
-			r.logOnce("prepare "+hex.EncodeToString(site[:]), fmt.Sprintf("site %x: preparing the challenge: %v", site, err))
-			continue
-		}
-		where := sv.url
-		if sv.pin {
-			where += " at " + sv.addr.String()
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			start := time.Now()
-			res, err := ch.Run(ctx, sv.url)
-			took := time.Since(start)
-			switch {
-			case err != nil:
-				r.Metrics.challenge(domain, "error", took)
-				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: the challenge of %s could not be judged: %v", site, where, err))
-			case res.Pass():
-				r.Metrics.challenge(domain, "passed", took)
-				r.setHealth(hk, health{ok: true, at: now})
-				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: %s passed the challenge", site, where))
-			default:
-				r.Metrics.challenge(domain, "failed", took)
-				r.setHealth(hk, health{ok: false, at: now})
-				why := ""
-				if len(res.Failures) > 0 {
-					why = ": " + res.Failures[0]
-				}
-				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: %s FAILED the challenge (%d of %d samples passed)%s", site, where, res.Passed, res.Samples, why))
-			}
-		}()
-	}
-	wg.Wait()
 }
 
 // memberLeaves are the records a name with a member rule answers: A and
@@ -865,13 +776,6 @@ func dedupe(in []string) []string {
 	return slices.Compact(out)
 }
 
-// bucketTopic is the records topic of a site's bucket: the bucket token
-// the site serves, as bstore names it.
-func bucketTopic(bucket string) (string, string) {
-	name, _, _ := strings.Cut(bucket, ":")
-	return storerec.RecordsTopic(name), name
-}
-
 // reportMembers sets the members' metrics of a pass and logs each change of
 // what a name answers.
 func (r *Renderer) reportMembers(domain string, mp *memberPass) {
@@ -904,8 +808,8 @@ func (r *Renderer) reportMembers(domain string, mp *memberPass) {
 	}
 }
 
-// pruneHealth forgets verdicts and prepared challenges no pass has used for
-// an hour past the longest they can count.
+// pruneHealth forgets verdicts no pass has used for an hour past the
+// longest they can count.
 func (r *Renderer) pruneHealth() {
 	ttl := time.Duration(r.cfg.Members.TTLSeconds) * time.Second
 	old := r.Now().Add(-3*ttl - time.Hour)
@@ -914,11 +818,6 @@ func (r *Renderer) pruneHealth() {
 	for k, h := range r.health {
 		if h.at.Before(old) {
 			delete(r.health, k)
-		}
-	}
-	for k, p := range r.prepared {
-		if p.at.Before(old) {
-			delete(r.prepared, k)
 		}
 	}
 	if len(r.logged) > 1<<16 {

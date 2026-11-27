@@ -5,13 +5,9 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -27,8 +23,6 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
 
 	"github.com/lightwebinc/bcommon/carrier"
-
-	"github.com/lightwebinc/bweb/siterec"
 
 	"github.com/lightwebinc/bdns/internal/render"
 	"github.com/lightwebinc/bdns/internal/zonetest"
@@ -154,155 +148,96 @@ func (f *faucet) record(zone [32]byte, rec any, writer zonetest.Party) transacti
 	return transaction.Outpoint{Txid: *tx.TxID(), Index: 0}
 }
 
-// object is one object of the test site.
-type object struct {
-	body []byte
-	etag string
+// fakeAd is one advertisement the fake checker knows, and the addresses
+// its URL's host name resolves to.
+type fakeAd struct {
+	url   string
+	addrs []string
 }
 
-// siteContent is the test site's bucket: an index and one more object.
-var siteContent = map[string]object{
-	"index.html": {body: []byte("<html>the site</html>"), etag: `"e-index"`},
-	"a.txt":      {body: []byte("an object of the site"), etag: `"e-a"`},
+// fakeChecker is the local checker of docs/render.md section 5.4, as far
+// as the renderer asks it: it knows one site, fails the addresses fail
+// names, answers 503 while down, and keeps every question it was asked.
+type fakeChecker struct {
+	t    *testing.T
+	site string
+	port int
+	mu   sync.Mutex
+	fail map[string]bool
+	down bool
+	ads  []fakeAd
+	asks []string
 }
 
-// fakeS3 is the reference store: a bstore gateway's S3 API, as far as a
-// challenge reads it. It refuses a request with no signature.
-func fakeS3(t *testing.T, bucket string) *httptest.Server {
+func newFakeChecker(t *testing.T, site [32]byte, port int) (*fakeChecker, string) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=key/") {
-			http.Error(w, "unsigned", http.StatusForbidden)
-			return
-		}
-		path := strings.TrimPrefix(r.URL.Path, "/")
-		if path == bucket && r.URL.Query().Get("list-type") == "2" {
-			keys := make([]string, 0, len(siteContent))
-			for k := range siteContent {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			var b strings.Builder
-			b.WriteString("<ListBucketResult><IsTruncated>false</IsTruncated>")
-			for _, k := range keys {
-				if after := r.URL.Query().Get("start-after"); after != "" && k <= after {
-					continue
-				}
-				fmt.Fprintf(&b, "<Contents><Key>%s</Key><ETag>%s</ETag><Size>%d</Size></Contents>", k, siteContent[k].etag, len(siteContent[k].body))
-			}
-			b.WriteString("</ListBucketResult>")
-			_, _ = io.WriteString(w, b.String())
-			return
-		}
-		key, ok := strings.CutPrefix(path, bucket+"/")
-		o, found := siteContent[key]
-		if !ok || !found {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("ETag", o.etag)
-		w.Header().Set("Content-Length", strconv.Itoa(len(o.body)))
-		if r.Method == http.MethodGet {
-			_, _ = w.Write(o.body)
-		}
-	}))
+	c := &fakeChecker{t: t, site: hex.EncodeToString(site[:]), port: port, fail: map[string]bool{}}
+	srv := httptest.NewServer(c)
 	t.Cleanup(srv.Close)
-	return srv
+	return c, srv.URL
 }
 
-// webServer is a member's server: the site's content at one loopback
-// address, or other bytes, or nothing once stopped.
-type webServer struct {
-	t     *testing.T
-	addr  string
-	mu    sync.Mutex
-	wrong bool
-	srv   *http.Server
+func (c *fakeChecker) setFail(addr string, fail bool) {
+	c.mu.Lock()
+	c.fail[addr] = fail
+	c.mu.Unlock()
 }
 
-func (s *webServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	wrong := s.wrong
-	s.mu.Unlock()
-	key := strings.TrimPrefix(r.URL.Path, "/")
-	if key == "" {
-		key = "index.html"
+func (c *fakeChecker) setDown(down bool) {
+	c.mu.Lock()
+	c.down = down
+	c.mu.Unlock()
+}
+
+// asked are the questions asked so far.
+func (c *fakeChecker) asked() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.asks...)
+}
+
+func (c *fakeChecker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.asks = append(c.asks, r.URL.Path+"?"+r.URL.RawQuery)
+	q := r.URL.Query()
+	if c.down {
+		http.Error(w, "the reference store does not answer", http.StatusServiceUnavailable)
+		return
 	}
-	o, ok := siteContent[key]
-	if !ok {
+	if q.Get("site") != c.site {
+		http.Error(w, "no such site", http.StatusNotFound)
+		return
+	}
+	verdict := func(addr, u string, port int) render.Verdict {
+		v := render.Verdict{Address: addr, Port: port, URL: u, Pass: !c.fail[addr], Checked: time.Now().UTC().Format(time.RFC3339), Samples: 3, Passed: 3}
+		if !v.Pass {
+			v.Passed, v.Reason = 1, "/a.txt: the bytes are not the object's"
+		}
+		return v
+	}
+	a := render.CheckAnswer{Site: c.site, Servers: []render.Verdict{}}
+	switch r.URL.Path {
+	case render.CheckPath:
+		port, err := strconv.Atoi(q.Get("port"))
+		if err != nil || port != c.port || len(q["addr"]) == 0 {
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
+		}
+		for _, addr := range q["addr"] {
+			a.Servers = append(a.Servers, verdict(addr, "http://"+net.JoinHostPort(addr, strconv.Itoa(port)), port))
+		}
+	case render.AdvertisedPath:
+		for _, ad := range c.ads {
+			for _, addr := range ad.addrs {
+				a.Servers = append(a.Servers, verdict(addr, ad.url, 80))
+			}
+		}
+	default:
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("ETag", o.etag)
-	if wrong {
-		_, _ = w.Write([]byte("other bytes"))
-		return
-	}
-	_, _ = w.Write(o.body)
-}
-
-func (s *webServer) start() {
-	s.t.Helper()
-	l, err := net.Listen("tcp", s.addr)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = s.srv.Serve(l) }()
-	s.t.Cleanup(func() { _ = s.srv.Close() })
-}
-
-func (s *webServer) stop() { _ = s.srv.Close() }
-
-func (s *webServer) setWrong(w bool) {
-	s.mu.Lock()
-	s.wrong = w
-	s.mu.Unlock()
-}
-
-// webPort is a port free on 127.0.0.2 to 127.0.0.5.
-func webPort(t *testing.T) int {
-	t.Helper()
-	for range 20 {
-		l, err := net.Listen("tcp", "127.0.0.2:0")
-		if err != nil {
-			t.Skipf("no second loopback address: %v", err)
-		}
-		port := l.Addr().(*net.TCPAddr).Port
-		l.Close()
-		free := true
-		for _, ip := range []string{"127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"} {
-			l, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
-			if err != nil {
-				free = false
-				break
-			}
-			l.Close()
-		}
-		if free {
-			return port
-		}
-	}
-	t.Fatal("no free port")
-	return 0
-}
-
-// sites is the test's bweb side: one site's record and its
-// advertisements.
-type sites struct {
-	site *siterec.Site
-	ads  []*siterec.Advertisement
-}
-
-func (s *sites) Site(_ context.Context, id [32]byte) (*siterec.Site, error) {
-	if s.site == nil || s.site.Site != id {
-		return nil, errors.New("no such site")
-	}
-	return s.site, nil
-}
-
-func (s *sites) Ads(context.Context, [32]byte, int64) ([]*siterec.Advertisement, error) {
-	return s.ads, nil
+	_ = json.NewEncoder(w).Encode(a)
 }
 
 // setID is the record set of an origin, as bdns show reads it.
@@ -415,7 +350,7 @@ func TestRenderMembers(t *testing.T) {
 	for _, m := range []struct{ w, h zonetest.Party }{{wA, hA}, {wB, hB}, {wC, hC}, {wD, hD}} {
 		f.record(set, memberRec(set, m.w, m.h, www, now+3000), m.w)
 	}
-	port := webPort(t)
+	const port = 8080
 	hostRec := func(h zonetest.Party, ips []string, ca, account string, methods ...string) *zonerec.Host {
 		return &zonerec.Host{Host: h.ID, Addresses: addrs(ips...), Port: 8443, Protocols: []string{"h2", "http/1.1"}, CA: ca, Account: account, Methods: methods, Expiry: now + 80000}
 	}
@@ -426,28 +361,25 @@ func TestRenderMembers(t *testing.T) {
 	f.record(set, challengeRec(set, wA, www, now+590, "tok-a1", "tok-a2"), wA)
 	f.record(set, challengeRec(set, wC, www, now+590, "tok-c"), wC)
 
-	servers := map[string]*webServer{}
-	for _, ip := range []string{"127.0.0.2", "127.0.0.3", "127.0.0.4"} {
-		s := &webServer{t: t, addr: net.JoinHostPort(ip, strconv.Itoa(port))}
-		s.start()
-		servers[ip] = s
-	}
-	s3 := fakeS3(t, "site-bucket")
-	src := &sites{site: &siterec.Site{Site: siteID, Bucket: "site-bucket", Hosts: []string{"www.example.com"}, Index: "index.html", Public: true}}
+	fc, checkerURL := newFakeChecker(t, siteID, port)
 	members := func(cfg map[string]any) {
 		cfg["members"] = map[string]any{"allow_ranges": []string{"127.0.0.0/8"}, "last_good_seconds": 120,
-			"store":     map[string]any{"endpoint": s3.URL, "access_key": "key", "secret": "secret"},
-			"challenge": map[string]any{"port": port, "samples": 3, "first_byte_ms": 5000, "budget_seconds": 10}}
+			"checker": checkerURL, "challenge_port": port}
 	}
 	base := t.TempDir()
 	a, b := r.node(filepath.Join(base, "a"), []zoneArg{com}, members), r.node(filepath.Join(base, "b"), []zoneArg{com}, members)
-	a.r.Sites, b.r.Sites = src, src
 	if not, _ := both(t, a, b, "example.com"); len(not) != 0 {
 		t.Fatalf("not rendered: %v\n%v", not, a.logs.lines())
 	}
 	file := a.zone("example.com")
-	// V2 and V4: A and B only. C's server passes the challenge and is never
-	// answered; D's addresses are all refused, in both families.
+	// V2 and V4: A and B only. C's server is never asked about, and would
+	// pass; D's addresses are all refused, in both families, and never
+	// reach the checker.
+	for _, q := range fc.asked() {
+		if strings.Contains(q, "127.0.0.4") || strings.Contains(q, "10.0.0.1") || !strings.Contains(q, "port=8080") {
+			t.Fatalf("the checker was asked %s", q)
+		}
+	}
 	if got := answered(file); strings.Join(got, " ") != "127.0.0.2 127.0.0.3" || strings.Contains(file, "127.0.0.4") || strings.Contains(file, "AAAA") {
 		t.Fatalf("V2/V4: www answers %v:\n%s\n%v", got, file, a.logs.lines())
 	}
@@ -458,7 +390,7 @@ func TestRenderMembers(t *testing.T) {
 		`bdns_render_members{name="www",state="admitted",zone="example.com"}`:             3,
 		`bdns_render_members{name="www",state="answered",zone="example.com"}`:             2,
 		`bdns_render_challenges_total{result="passed",zone="example.com"}`:                2,
-		`bdns_render_name_topics{name="www",zone="example.com"}`:                          4,
+		`bdns_render_name_topics{name="www",zone="example.com"}`:                          2,
 	} {
 		if got := metric(m, series); got != want {
 			t.Fatalf("%s is %v, want %v", series, got, want)
@@ -495,7 +427,7 @@ func TestRenderMembers(t *testing.T) {
 
 	// V3: a server stopped stays answered until its lifetime ends, and is
 	// gone at the first pass after it.
-	servers["127.0.0.3"].stop()
+	fc.setFail("127.0.0.3", true)
 	both(t, a, b, "example.com")
 	if got := answered(a.zone("example.com")); len(got) != 2 {
 		t.Fatalf("V3: within the lifetime: %v", got)
@@ -506,15 +438,13 @@ func TestRenderMembers(t *testing.T) {
 	if got := answered(file); strings.Join(got, " ") != "127.0.0.2" || strings.Contains(file, "ca.example.net") || strings.Contains(file, "127.0.0.3") {
 		t.Fatalf("V3: after a lifetime: %v\n%s", got, file)
 	}
-	// A server that serves other bytes is not answered either.
-	servers["127.0.0.3"].start()
-	servers["127.0.0.3"].setWrong(true)
+	// Failing again a lifetime later, it stays out; passing, it is back.
 	r.now = r.now.Add(61 * time.Second)
 	both(t, a, b, "example.com")
 	if got := answered(a.zone("example.com")); strings.Join(got, " ") != "127.0.0.2" {
-		t.Fatalf("V3: a server of other bytes is answered: %v", got)
+		t.Fatalf("V3: a failing server is answered: %v", got)
 	}
-	servers["127.0.0.3"].setWrong(false)
+	fc.setFail("127.0.0.3", false)
 	r.now = r.now.Add(61 * time.Second)
 	both(t, a, b, "example.com")
 	if got := answered(a.zone("example.com")); len(got) != 2 {
@@ -523,10 +453,15 @@ func TestRenderMembers(t *testing.T) {
 	// A finding against A, a good server: challenged at once, within the
 	// lifetime, and still answered.
 	passed := metric(a.metrics(), `bdns_render_challenges_total{result="passed",zone="example.com"}`)
+	before := len(fc.asked())
 	f.record(set, findingRec(set, wC, hA, www, uint64(r.now.Unix())+600), wC) //nolint:gosec // a test clock
 	both(t, a, b, "example.com")
 	if got := metric(a.metrics(), `bdns_render_challenges_total{result="passed",zone="example.com"}`); got != passed+1 {
 		t.Fatalf("V3: a finding ran %v challenges, want 1", got-passed)
+	}
+	// Each renderer asked for a fresh challenge of A's address alone.
+	if q := fc.asked()[before:]; len(q) != 2 || q[0] != q[1] || q[0] != "/v1/check?addr=127.0.0.2&fresh=1&port=8080&site="+hex.EncodeToString(siteID[:]) {
+		t.Fatalf("V3: a finding asked %v", q)
 	}
 	if got := answered(a.zone("example.com")); len(got) != 2 {
 		t.Fatalf("V3: a finding removed a member: %v", got)
@@ -534,8 +469,8 @@ func TestRenderMembers(t *testing.T) {
 
 	// V5: every server stopped: the last good set, within its bound, then
 	// nothing, and a CAA that forbids issuance.
-	servers["127.0.0.2"].stop()
-	servers["127.0.0.3"].stop()
+	fc.setFail("127.0.0.2", true)
+	fc.setFail("127.0.0.3", true)
 	r.now = r.now.Add(61 * time.Second)
 	both(t, a, b, "example.com")
 	file = a.zone("example.com")
@@ -606,9 +541,11 @@ func TestRenderGuard(t *testing.T) {
 	}
 }
 
-// An advert name whose advertisement names a host: each address the host
-// name resolves to is challenged on its own, dialed at that address, and
-// only the one that passes is answered. Then the zone's record host stops
+// An advert name whose advertisement names a host: the checker answers a
+// verdict for each address the host name resolves to, the renderer holds
+// each address to B6, and only the one that passes both is answered. A
+// checker that cannot judge leaves the last verdicts. Then the zone's
+// record host stops
 // answering records questions: the zone stays as it was for
 // last_good_seconds, and past that its member names answer no member.
 func TestRenderAdvertPinned(t *testing.T) {
@@ -633,37 +570,37 @@ func TestRenderAdvertPinned(t *testing.T) {
 		}
 		return append(leaves, adv, grant)
 	}, nil)
-	port := webPort(t)
-	good := &webServer{t: t, addr: net.JoinHostPort("127.0.0.2", strconv.Itoa(port))}
-	bad := &webServer{t: t, addr: net.JoinHostPort("127.0.0.5", strconv.Itoa(port))}
-	good.start()
-	bad.start()
-	bad.setWrong(true)
-	s3 := fakeS3(t, "site-bucket")
-	src := &sites{site: &siterec.Site{Site: siteID, Bucket: "site-bucket", Hosts: []string{"shop.example.com"}, Index: "index.html", Public: true},
-		ads: []*siterec.Advertisement{{Host: zonetest.NewParty(t, 0x41).ID, Site: siteID, URL: "http://shop.test:" + strconv.Itoa(port)}}}
+	fc, checkerURL := newFakeChecker(t, siteID, 80)
+	fc.ads = []fakeAd{{url: "http://shop.test", addrs: []string{"127.0.0.2", "127.0.0.5", "10.0.0.1"}}}
+	fc.setFail("127.0.0.5", true)
 	n := r.node(filepath.Join(t.TempDir(), "a"), []zoneArg{com}, func(cfg map[string]any) {
-		cfg["members"] = map[string]any{"allow_ranges": []string{"127.0.0.0/8"}, "last_good_seconds": 120,
-			"store":     map[string]any{"endpoint": s3.URL, "access_key": "key", "secret": "secret"},
-			"challenge": map[string]any{"port": port, "samples": 3, "first_byte_ms": 5000, "budget_seconds": 10}}
+		cfg["members"] = map[string]any{"allow_ranges": []string{"127.0.0.0/8"}, "last_good_seconds": 120, "checker": checkerURL}
 	})
-	n.r.Sites = src
-	n.r.Resolve = func(_ context.Context, host string) ([]netip.Addr, error) {
-		if host != "shop.test" {
-			return nil, errors.New("no such host")
-		}
-		return []netip.Addr{netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("127.0.0.5")}, nil
-	}
 	if not := n.pass(); len(not) != 0 {
 		t.Fatalf("not rendered: %v\n%v", not, n.logs.lines())
 	}
 	file := n.zone("example.com")
-	if !strings.Contains(file, "shop 60 IN A 127.0.0.2\n") || strings.Contains(file, "127.0.0.5") {
+	if !strings.Contains(file, "shop 60 IN A 127.0.0.2\n") || strings.Contains(file, "127.0.0.5") || strings.Contains(file, "10.0.0.1") {
 		t.Fatalf("the advert name answers an address whose own challenge failed:\n%s\n%v", file, n.logs.lines())
 	}
 	if m := n.metrics(); metric(m, `bdns_render_challenges_total{result="passed",zone="example.com"}`) != 1 ||
-		metric(m, `bdns_render_challenges_total{result="failed",zone="example.com"}`) != 1 {
-		t.Fatalf("one challenge for each address:\n%v", n.logs.lines())
+		metric(m, `bdns_render_challenges_total{result="failed",zone="example.com"}`) != 1 ||
+		metric(m, `bdns_render_members_refused{name="shop",reason="address",zone="example.com"}`) != 1 {
+		t.Fatalf("one verdict for each address, B6 applied here:\n%s\n%v", m, n.logs.lines())
+	}
+
+	// A checker that cannot judge (503): the last verdicts stand, for three
+	// lifetimes at most.
+	fc.setDown(true)
+	r.now = r.now.Add(61 * time.Second)
+	if not := n.pass(); len(not) != 0 || n.zone("example.com") != file ||
+		metric(n.metrics(), `bdns_render_challenges_total{result="error",zone="example.com"}`) < 1 {
+		t.Fatalf("a checker that cannot judge: %v\n%s", not, n.zone("example.com"))
+	}
+	fc.setDown(false)
+	r.now = r.now.Add(61 * time.Second)
+	if not := n.pass(); len(not) != 0 || n.zone("example.com") != file {
+		t.Fatalf("the checker back: %v\n%s", not, n.zone("example.com"))
 	}
 
 	// The record host stops answering records questions.

@@ -7,12 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
-	"net/netip"
-	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,9 +19,6 @@ import (
 	"github.com/lightwebinc/bcommon/engineask"
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/nodeapi"
-
-	"github.com/lightwebinc/bweb/challenge"
-	"github.com/lightwebinc/bweb/siterec"
 
 	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"
@@ -79,21 +72,13 @@ type Renderer struct {
 	// returns when it has stopped itself. Nil sends each ask once.
 	keep func(ctx context.Context, a *engineask.Asker, after <-chan struct{}) <-chan struct{}
 
-	// Sites reads a bound site's record and advertisements: ls_bweb on the
-	// configured hosts unless a test sets another before Start.
-	Sites SiteSource
-	// Resolve gives the addresses of an advertisement's host name: the
-	// system resolver unless a test sets another before Start.
-	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
-	// ref is the challenge's reference store, nil when none is configured.
-	ref challenge.Reference
-	// hmu guards health, prepared, siteBuckets and logged: zones are judged
-	// several at once.
-	hmu         sync.Mutex
-	health      map[string]health
-	prepared    map[string]*prepared
-	siteBuckets map[[32]byte]string
-	logged      map[string]string
+	// checker is the local checker (members.go), nil when none is
+	// configured.
+	checker *checker
+	// hmu guards health and logged: zones are judged several at once.
+	hmu    sync.Mutex
+	health map[string]health
+	logged map[string]string
 }
 
 // zone is one configured zone and what the last pass made of it.
@@ -112,9 +97,6 @@ type zone struct {
 	asked   string
 	stop    context.CancelFunc
 	stopped <-chan struct{}
-	// sites are the bound sites of the zone's member names and their
-	// buckets, by site id in hex: their topics are asked for too (B4).
-	sites map[string]string
 	// mstate is what the members phase keeps between passes.
 	mstate *memberState
 }
@@ -130,17 +112,9 @@ func New(c *Config) (*Renderer, error) {
 		hc.Network = c.Network
 	}
 	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, flushed: map[string]string{}, Now: time.Now,
-		health: map[string]health{}, prepared: map[string]*prepared{}, siteBuckets: map[[32]byte]string{}, logged: map[string]string{}}
-	r.Sites = &lsBweb{hosts: c.Hosts, headers: hc}
-	r.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
-		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	}
-	if c.Members.Store.Endpoint != "" {
-		ref, err := NewS3Ref(c.Members.Store)
-		if err != nil {
-			return nil, err
-		}
-		r.ref = ref
+		health: map[string]health{}, logged: map[string]string{}}
+	if c.Members.Checker != "" {
+		r.checker = newChecker(&c.Members)
 	}
 	if c.Chain != "" {
 		view, err := nodeapi.ParseChain(c.Chain, nodeapi.ChainOptions{Headers: hc})
@@ -340,26 +314,6 @@ func (r *Renderer) askFor(ctx context.Context, z *zone) bool {
 		id, _ := hex.DecodeString(z.base)
 		settings["OVERLAY_TOPICS"] = append(settings["OVERLAY_TOPICS"], zonerec.Topic([32]byte(id)))
 		settings["BDNS_ZONES"] = append(settings["BDNS_ZONES"], z.base)
-	}
-	// The sites the zone's member names are bound to, and their buckets'
-	// records topics: the renderer reads the site and its advertisements,
-	// and the bucket token a read is held to (B4).
-	sites := make([]string, 0, len(z.sites))
-	for s := range z.sites {
-		sites = append(sites, s)
-	}
-	sort.Strings(sites)
-	for _, s := range sites {
-		id, _ := hex.DecodeString(s)
-		settings["OVERLAY_TOPICS"] = append(settings["OVERLAY_TOPICS"], siterec.Topic([32]byte(id)))
-		settings["BWEB_SITES"] = append(settings["BWEB_SITES"], s)
-		if b := z.sites[s]; b != "" {
-			topic, name := bucketTopic(b)
-			if !slices.Contains(settings["OVERLAY_TOPICS"], topic) {
-				settings["OVERLAY_TOPICS"] = append(settings["OVERLAY_TOPICS"], topic)
-				settings["BSTORE_BUCKETS"] = append(settings["BSTORE_BUCKETS"], name)
-			}
-		}
 	}
 	key := fmt.Sprint(settings)
 	if key == z.asked {
@@ -717,7 +671,7 @@ func (r *Renderer) Pass(ctx context.Context) (asked bool) {
 			if v.reason == "" && len(v.rules) > 0 {
 				// The members phase: its records read under the zone's bound,
 				// its challenges under their own on top of it.
-				mctx, cancel := context.WithTimeout(ctx, limit+time.Duration(r.cfg.Members.Challenge.BudgetSeconds+5)*time.Second)
+				mctx, cancel := context.WithTimeout(ctx, limit+time.Duration(r.cfg.Members.CheckerTimeoutSeconds+5)*time.Second)
 				r.members(mctx, z, v)
 				cancel()
 				if m := v.members; m != nil && m.reason != "" {
@@ -736,10 +690,6 @@ func (r *Renderer) Pass(ctx context.Context) (asked bool) {
 		if v.base != "" {
 			// The record set's topic, once the origin named it.
 			z.base = v.base
-			asked = r.askFor(ctx, z) || asked
-		}
-		if v.members != nil && len(v.members.sites) > 0 && !maps.Equal(v.members.sites, z.sites) {
-			z.sites = v.members.sites
 			asked = r.askFor(ctx, z) || asked
 		}
 		r.apply(z, v)

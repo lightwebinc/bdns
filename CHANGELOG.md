@@ -44,10 +44,13 @@ until 1.0, a minor release may change the configuration.
   key; `advert`: a live bweb advertisement for the bound site); refuses
   addresses in loopback, private, link-local, multicast, documentation,
   unspecified and reserved ranges in both families unless
-  `members.allow_ranges` lists one; and runs bweb's serving challenge
-  itself, against a bstore gateway's S3 endpoint as the reference, before
-  an address is answered, once a lifetime after, and at once on a new
-  finding, which removes nothing by itself. Lifetimes are at most 60 s.
+  `members.allow_ranges` lists one; and asks the **local checker** on
+  loopback (`members.checker`, the contract in `docs/render.md` section
+  5.4, implemented by `bweb check`) for each server's serving challenge,
+  before an address is answered, once a lifetime after, and fresh at once
+  on a new finding, which removes nothing by itself. A checker that
+  cannot judge (503) leaves the last verdicts, three lifetimes at most.
+  bdns imports no bweb code. Lifetimes are at most 60 s.
   When every admitted server fails, a name answers its last good set for
   at most `last_good_seconds`, then nothing. Written: A and AAAA; for a
   grant name CAA (`issue "<ca>; accounturi=...; validationmethods=..."`,
@@ -56,15 +59,13 @@ until 1.0, a minor release may change the configuration.
   leaves are never written. The dnsmasq back end takes the addresses.
 - The renderer applies the guard check (spec section 5.1) from the
   leaves: a marked state is not rendered (`check`), on every node alike.
-- The engine ask carries a member name's site topic and its bucket's
-  records topic (`BWEB_SITES`, `BSTORE_BUCKETS`).
 - The host record's protocols are ALPN identifiers of letters, digits and
   `-._/`, and its account URI characters without `;` (spec section 10):
   a renderer writes both into HTTPS and CAA records. The renderer builds
   those records from the DNS library's types, never from text, and a
   grant name that cannot build its CAA forbids issuance.
-- An advertisement whose URL names a host: each resolved address is
-  challenged and answered on its own. A record host that does not answer
+- An advert name answers, of the checker's verdicts for each
+  advertisement and resolved address, those that passed and pass B6. A record host that does not answer
   holds the zone for at most `last_good_seconds`; then its member names
   answer no member.
 - Renderer metrics: `bdns_render_members`, `bdns_render_members_refused`,
@@ -78,7 +79,6 @@ until 1.0, a minor release may change the configuration.
 
 ### Changed
 
-- Depends on bweb v0.6.0 (`challenge`, `siterec`) and bstore v0.36.0.
 - `docs/render.md`: sections 5 to 10 are now 6 to 11. A refused zone gets
   no Extended DNS Error of the blocked kind (B23): Knot DNS 3.6.2 has no
   setting for one, and answers a withdrawn zone `REFUSED` with EDE 20.

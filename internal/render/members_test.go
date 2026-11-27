@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -73,51 +73,51 @@ func TestBinding(t *testing.T) {
 	}
 }
 
-// The reference signs every request and reads a listing and an object.
-func TestS3Ref(t *testing.T) {
-	var auth []string
+// The checker client: the question it sends, its token, and what each
+// status means.
+func TestChecker(t *testing.T) {
+	site := [32]byte{0xab}
+	status := http.StatusOK
+	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth = append(auth, r.Header.Get("Authorization"))
-		switch {
-		case r.URL.Path == "/site-bucket" && r.URL.RawQuery == "list-type=2&start-after=a%2Fb":
-			_, _ = io.WriteString(w, `<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>a/c</Key><ETag>"e1"</ETag><Size>3</Size></Contents></ListBucketResult>`)
-		case r.URL.Path == "/site-bucket/a/c":
-			w.Header().Set("ETag", `"e1"`)
-			_, _ = io.WriteString(w, "abc")
-		default:
-			http.NotFound(w, r)
+		got = append(got, r.URL.Path+"?"+r.URL.RawQuery+" "+r.Header.Get("Authorization"))
+		if status != http.StatusOK {
+			http.Error(w, "busy", status)
+			return
 		}
+		_ = json.NewEncoder(w).Encode(CheckAnswer{Site: r.URL.Query().Get("site"), Servers: []Verdict{{Address: "192.0.2.10", Port: 80, URL: "http://192.0.2.10:80", Pass: true, Samples: 3, Passed: 3}}})
 	}))
 	defer srv.Close()
-	ref, err := NewS3Ref(StoreConfig{Endpoint: srv.URL, Region: "us-east-1", AccessKey: "key", Secret: "secret"})
-	if err != nil {
-		t.Fatal(err)
+	c := &checker{base: srv.URL, token: "tok", client: srv.Client()}
+	a, err := c.check(context.Background(), site, []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::1")}, 80, true)
+	if err != nil || len(a.Servers) != 1 || !a.Servers[0].Pass {
+		t.Fatalf("%v %+v", err, a)
 	}
-	objs, more, err := ref.List(context.Background(), "site-bucket", "a/b")
-	if err != nil || !more || len(objs) != 1 || objs[0].Key != "a/c" || objs[0].ETag != `"e1"` || objs[0].Size != 3 {
-		t.Fatalf("list: %v %v %+v", err, more, objs)
+	hexSite := "ab" + strings.Repeat("00", 31)
+	if want := "/v1/check?addr=192.0.2.10&addr=2001%3Adb8%3A%3A1&fresh=1&port=80&site=" + hexSite + " Bearer tok"; got[0] != want {
+		t.Fatalf("asked %s\nwant  %s", got[0], want)
 	}
-	a, err := ref.Read(context.Background(), "site-bucket", "a/c", false, http.Header{})
-	if err != nil {
-		t.Fatal(err)
+	if _, err := c.advertised(context.Background(), site, false); err != nil || got[1] != "/v1/advertised?site="+hexSite+" Bearer tok" {
+		t.Fatalf("%v %s", err, got[1])
 	}
-	body, _ := io.ReadAll(a.Body)
-	a.Body.Close()
-	if a.Status != http.StatusOK || string(body) != "abc" || a.Header.Get("ETag") != `"e1"` {
-		t.Fatalf("read: %d %q %v", a.Status, body, a.Header)
-	}
-	if a, err := ref.Read(context.Background(), "site-bucket", "absent", true, http.Header{}); err != nil || a.Status != http.StatusNotFound {
-		t.Fatalf("absent: %v %v", err, a)
-	}
-	for _, h := range auth {
-		if !strings.HasPrefix(h, "AWS4-HMAC-SHA256 Credential=key/") || !strings.Contains(h, "/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=") {
-			t.Fatalf("unsigned: %q", h)
+	for st, want := range map[int]error{http.StatusServiceUnavailable: ErrUnjudged, http.StatusNotFound: ErrUnknownSite} {
+		status = st
+		if _, err := c.check(context.Background(), site, nil, 80, false); !errors.Is(err, want) {
+			t.Fatalf("%d: %v", st, err)
 		}
+	}
+	status = http.StatusBadRequest
+	if _, err := c.check(context.Background(), site, nil, 80, false); err == nil || errors.Is(err, ErrUnjudged) {
+		t.Fatalf("400: %v", err)
+	}
+	srv.Close()
+	if _, err := c.check(context.Background(), site, nil, 80, false); !errors.Is(err, ErrUnjudged) {
+		t.Fatalf("no checker: %v", err)
 	}
 }
 
 // The members block docs/render.md shows is a configuration this version
-// reads, its secret file aside.
+// reads, its token file aside.
 func TestDocumentedMembers(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "render.md"))
 	if err != nil {
@@ -135,8 +135,8 @@ func TestDocumentedMembers(t *testing.T) {
 	if err := dec.Decode(&c); err != nil {
 		t.Fatal(err)
 	}
-	c.Members.Store.SecretFile, c.Members.Store.Secret = "", "secret"
-	if err := c.Members.check(); err != nil || c.Members.TTLSeconds != 60 || c.Members.Challenge.Samples != 5 {
+	c.Members.CheckerTokenFile = ""
+	if err := c.Members.check(); err != nil || c.Members.TTLSeconds != 60 || c.Members.ChallengePort != 80 || c.Members.Checker == "" {
 		t.Fatalf("%v %+v", err, c.Members)
 	}
 }
@@ -144,19 +144,20 @@ func TestDocumentedMembers(t *testing.T) {
 // The members block's defaults and bounds.
 func TestMembersConfig(t *testing.T) {
 	var m MembersConfig
-	if err := m.check(); err != nil || m.TTLSeconds != 60 || *m.LastGoodSeconds != 600 || m.Challenge.Port != 80 || m.Challenge.Samples != 5 {
+	if err := m.check(); err != nil || m.TTLSeconds != 60 || *m.LastGoodSeconds != 600 || m.ChallengePort != 80 || m.CheckerTimeoutSeconds != 30 {
 		t.Fatalf("defaults: %v %+v", err, m)
 	}
 	zero := 0
 	for _, bad := range []MembersConfig{
-		{TTLSeconds: 61}, {AllowRanges: []string{"10.0.0.1"}}, {Challenge: ChallengeConfig{Port: 70000}},
-		{Store: StoreConfig{Endpoint: "http://127.0.0.1:9000"}}, {Store: StoreConfig{AccessKey: "k"}},
+		{TTLSeconds: 61}, {AllowRanges: []string{"10.0.0.1"}}, {ChallengePort: 70000},
+		{Checker: "http://192.0.2.1:9180"}, {Checker: "http://127.0.0.1"}, {Checker: "http://localhost:9180"},
+		{Checker: "http://127.0.0.1:9180/x"}, {CheckerTokenFile: "/nonexistent"}, {Checker: "http://127.0.0.1:9180", CheckerTokenFile: "/nonexistent"},
 	} {
 		if err := bad.check(); err == nil {
 			t.Fatalf("%+v passed", bad)
 		}
 	}
-	ok := MembersConfig{LastGoodSeconds: &zero, AllowRanges: []string{"10.0.0.0/8"}}
+	ok := MembersConfig{LastGoodSeconds: &zero, AllowRanges: []string{"10.0.0.0/8"}, Checker: "http://[::1]:9180"}
 	if err := ok.check(); err != nil || *ok.LastGoodSeconds != 0 || len(ok.allow) != 1 {
 		t.Fatalf("%v %+v", err, ok)
 	}
