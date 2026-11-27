@@ -464,41 +464,61 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 		// With fresh_recheck, a verdict is due at half a lifetime and asked
 		// for fresh: the checker's cache (up to 60 s) then adds nothing, and
 		// a removed server is answered half a lifetime at most past a pass.
+		// A server is asked fresh for staleness at most once a half lifetime
+		// (an address the checker keeps leaving unjudged is stale at every
+		// pass), and freshness is each address's own: a fresh and a plain
+		// request are sent apart.
 		trigger := func(sv *server) string { return nk + "|" + string(sv.host) }
 		after, recheck := ttl, cfg.FreshRecheck == nil || *cfg.FreshRecheck
 		if recheck {
 			after = ttl / 2
 		}
 		var due []*server
-		fresh := false
+		freshAddr := map[netip.Addr]bool{}
 		for _, sv := range servers {
 			h, seen := r.healthOf(sv.healthKey(site))
 			stale := seen && now.Sub(h.at) >= after
 			if !seen || stale || triggered[trigger(sv)] {
 				due = append(due, sv)
-				fresh = fresh || triggered[trigger(sv)] || (recheck && stale)
+				if triggered[trigger(sv)] || (recheck && stale && r.freshDue(sv.healthKey(site), now, after)) {
+					freshAddr[sv.addr] = true
+				}
 			}
 		}
-		if len(due) > 0 {
+		var batches [2][]*server // plain, fresh
+		for _, sv := range due {
+			if freshAddr[sv.addr] {
+				batches[1] = append(batches[1], sv)
+				r.setFreshAt(sv.healthKey(site), now)
+			} else {
+				batches[0] = append(batches[0], sv)
+			}
+		}
+		noSite := false
+		for i, batch := range batches {
+			if len(batch) == 0 {
+				continue
+			}
 			var addrs []netip.Addr
 			seen := map[netip.Addr]bool{}
-			for _, sv := range due {
+			for _, sv := range batch {
 				if !seen[sv.addr] {
 					seen[sv.addr] = true
 					addrs = append(addrs, sv.addr)
 				}
 			}
 			start := time.Now()
-			a, err := r.checker.check(ctx, site, addrs, cfg.ChallengePort, fresh)
+			a, err := r.checker.check(ctx, site, addrs, cfg.ChallengePort, i == 1)
 			// A verdict is matched by its parsed address, never by its text.
-			got := r.judged(domain, site, a, err, time.Since(start), due, func(v Verdict) (verdictKey, bool) {
+			got := r.judged(domain, site, a, err, time.Since(start), batch, func(v Verdict) (verdictKey, bool) {
 				addr, perr := netip.ParseAddr(v.Address)
 				return verdictKey{addr: addr.Unmap()}, perr == nil && v.Port == cfg.ChallengePort
 			}, func(sv *server) verdictKey { return verdictKey{addr: sv.addr} })
-			if errors.Is(err, ErrUnknownSite) {
+			if errors.Is(err, ErrUnknownSite) && !noSite {
+				noSite = true
 				o.refused[RefusedNoSite] += max(o.admitted, 1)
 			}
-			for _, sv := range due {
+			for _, sv := range batch {
 				if triggered[trigger(sv)] && !got[sv] {
 					unjudged[trigger(sv)] = true
 				}
@@ -693,6 +713,24 @@ func (r *Renderer) setHealth(key string, h health) {
 	r.health[key] = h
 }
 
+// freshDue reports whether a server was last asked about fresh at least
+// after ago, or never.
+func (r *Renderer) freshDue(key string, now time.Time, after time.Duration) bool {
+	r.hmu.Lock()
+	defer r.hmu.Unlock()
+	at, ok := r.freshAt[key]
+	return !ok || now.Sub(at) >= after
+}
+
+func (r *Renderer) setFreshAt(key string, at time.Time) {
+	r.hmu.Lock()
+	defer r.hmu.Unlock()
+	if r.freshAt == nil {
+		r.freshAt = map[string]time.Time{}
+	}
+	r.freshAt[key] = at
+}
+
 // logOnce logs a line for a key only when it changed; an empty line logs
 // nothing and lets the next line for the key through.
 func (r *Renderer) logOnce(key, line string) {
@@ -884,6 +922,11 @@ func (r *Renderer) pruneHealth() {
 	for k, h := range r.health {
 		if h.at.Before(old) {
 			delete(r.health, k)
+		}
+	}
+	for k, at := range r.freshAt {
+		if at.Before(old) {
+			delete(r.freshAt, k)
 		}
 	}
 	if len(r.logged) > 1<<16 {

@@ -78,7 +78,7 @@ type NoLookupError struct {
 }
 
 func (e *NoLookupError) Error() string {
-	return fmt.Sprintf("%s does not answer lookups (status %d at /lookup): an overlay-bridge facade takes submissions and answers no lookup, so a read needs an overlay engine that runs %s", e.Host, e.Status, zonerec.LookupService)
+	return fmt.Sprintf("%s answered status %d at /lookup: this host answers no %s lookup (an overlay-bridge facade, or an engine without the bdns module), so a read needs an overlay engine that runs %s", e.Host, e.Status, zonerec.LookupService, zonerec.LookupService)
 }
 
 // Ask puts a question to ls_bdns on one host and returns the raw answer.

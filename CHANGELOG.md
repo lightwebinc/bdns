@@ -11,20 +11,28 @@ until 1.0, a minor release may change the configuration.
   whose last verdict is half a lifetime old is asked about again with
   `fresh=1`, so the checker's 60 s cache no longer stretches how long a
   removed server is answered (about two lifetimes in the zone before;
-  docs/render.md section 5.2 has the bounds).
+  docs/render.md section 5.2 has the bounds). Freshness is per address,
+  and an address is asked fresh at most once a half lifetime.
 - `module` deletes the carriers of replaced and expired records from the
   host's storage (`DeleteOutput`, as bsecret and bstore do), so a restore
-  no longer reads every carrier ever admitted. New counter
-  `bdns_carriers_deleted_total`.
+  no longer reads every carrier ever admitted. Each delete is bounded to
+  5 s, at most 1,024 failed ones are kept to retry, and a carrier the
+  index keeps is never deleted. New counter `bdns_carriers_deleted_total`.
 
 ### Fixed
 
 - `bdns show`, `log`, `prove` and `follow` apply the guard check as the
   renderer does. A state that fails it is marked (`not rendered: fails
   the guard check`, `check` `guard`); `show` prints the state that renders
-  and exits 5, as for checks C2 to C7, and `prove` exits 5.
-- A read whose host answers no lookups (an overlay-bridge facade) says so
-  and names the host, and suggests `-host` an overlay engine.
+  and exits 5, as for checks C2 to C7, and `prove` exits 5. `show` also
+  marks a latest state after one with an unknown critical extension, which
+  the renderer does not render either (`stopped_by`).
+- Two records in one place with the same expiry: the lower txid is kept,
+  on admission and at a restore alike (spec section 12.7, rule 9). Before,
+  admission kept the first seen and a restore the lower txid.
+- A read whose host answers no ls_bdns lookup (an overlay-bridge facade,
+  or an engine without the bdns module) says so and names the host, and
+  suggests `-host` an overlay engine.
 - docs/render.md: Knot DNS 3.4.6 also loads a changed zone at the same
   serial.
 

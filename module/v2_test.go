@@ -58,6 +58,28 @@ func (n *node) refuse(label string, rec any, writer zonetest.Party) {
 	n.refused(label, s.Tx, s.BEEF)
 }
 
+// carrierAbove builds carriers of rec until one's txid, in display form,
+// is above (or with below, under) have's.
+func (n *node) carrierAbove(rec any, writer zonetest.Party, have zonetest.Submission, below bool) zonetest.Submission {
+	n.t.Helper()
+	for range 64 {
+		s := n.rec(rec, writer)
+		if (s.Tx.TxID().String() > have.Tx.TxID().String()) != below {
+			return s
+		}
+	}
+	n.t.Fatal("no carrier on that side of the txid")
+	return zonetest.Submission{}
+}
+
+// heldEqual has a carrier of rec, as late as have and of a higher txid,
+// refused as held.
+func (n *node) heldEqual(rec any, writer zonetest.Party, have zonetest.Submission) {
+	n.t.Helper()
+	s := n.carrierAbove(rec, writer, have, false)
+	n.refused("held", s.Tx, s.BEEF)
+}
+
 // recs asks a records question and returns the outpoints answered.
 func (n *node) recs(q Query) []transaction.Outpoint {
 	n.t.Helper()
@@ -79,7 +101,8 @@ func (n *node) wantRecs(q Query, subs ...zonetest.Submission) {
 
 // Members, host records, findings and challenges on a zone's topic, for
 // both chains: admitted on sight, each refusal of spec section 12.7, kept
-// by writer, kind and name, replaced only by a later expiry, answered while
+// by writer, kind and name, replaced only by a later expiry (or the same
+// one and a lower txid), answered while
 // live, dropped at expiry, and rebuilt at a restore.
 func TestRecords(t *testing.T) {
 	for _, kind := range zonerec.Chains {
@@ -108,9 +131,9 @@ func TestRecords(t *testing.T) {
 
 		// One live record for a writer, kind and name: as late is held, later
 		// replaces.
-		n.refuse("held", member(r.Zone, web, host, www, exp), web)
+		n.heldEqual(member(r.Zone, web, host, www, exp), web, m1)
 		n.refuse("held", member(r.Zone, web, host, www, exp-1), web)
-		n.refuse("held", hostRec(host, 9, exp), host)
+		n.heldEqual(hostRec(host, 9, exp), host, h1)
 		m2 := n.admit(member(r.Zone, web, host, www, exp+60), web)
 		h2 := n.admit(hostRec(host, 3, exp+60), host)
 		mo := n.admit(member(r.Zone, other, other, www, exp), other)
@@ -246,6 +269,40 @@ func TestCarriersDeleted(t *testing.T) {
 	if _, held := early.st.rows[op(e1)]; held {
 		t.Fatal("the replaced carrier is still stored")
 	}
+}
+
+// Two carriers of one place with one expiry: the lower txid is kept,
+// whichever came first, on a live host and after a restart; the other's
+// carrier is deleted, and the kept one never is.
+func TestEqualExpiry(t *testing.T) {
+	r := zonetest.NewRig(t, zonerec.ChainRecordSet)
+	web, host := zonetest.NewParty(t, 21), zonetest.NewParty(t, 22)
+	www := zonerec.Name{"www"}
+	exp := uint64(now + 600)
+	n := newNode(t, r, nil, true)
+	hi := n.admit(member(r.Zone, web, host, www, exp), web)
+	lo := n.carrierAbove(member(r.Zone, web, host, www, exp), web, hi, true)
+	n.must(lo.Tx, lo.BEEF)
+	n.wantRecs(Query{Kind: KindMembers}, lo)
+	// The other order: the higher txid is held.
+	n.refused("held", hi.Tx, hi.BEEF)
+	n.wantRecs(Query{Kind: KindMembers}, lo)
+	// A restart with both carriers stored keeps the same one.
+	again := newNode(t, r, n.st, true)
+	again.wantRecs(Query{Kind: KindMembers}, lo)
+	n.m.LS.Prune()
+	again.m.LS.Prune()
+	hiOp, loOp := transaction.Outpoint{Txid: *hi.Tx.TxID()}, transaction.Outpoint{Txid: *lo.Tx.TxID()}
+	for _, d := range n.st.deleted {
+		if d == loOp {
+			t.Fatal("the kept carrier was deleted")
+		}
+	}
+	if len(n.st.deleted) != 1 || n.st.deleted[0] != hiOp {
+		t.Fatalf("deleted %v, want %s", n.st.deleted, hiOp.String())
+	}
+	late := newNode(t, r, n.st, true)
+	late.wantRecs(Query{Kind: KindMembers}, lo)
 }
 
 // A writer has at most 16 live findings on a topic; renewing one of them

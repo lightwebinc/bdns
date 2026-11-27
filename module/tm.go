@@ -129,7 +129,7 @@ func (t *TopicManager) GetDocumentation() string {
 		"successors of one state the first seen is kept, and a mined one replaces an unmined rival.",
 		"A state that changes a protected name without its guard's signature is kept and not rendered.",
 		"Members, findings, challenges and host records ride carriers too, honored on sight until their",
-		"expiry: one live record for each writer, kind and name, replaced only by a later expiry.",
+		"expiry: one live record for each writer, kind and name, replaced only by a later expiry (or the same one and a lower txid).",
 		"Every refusal is raised.",
 	}, "\n")
 }

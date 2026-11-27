@@ -70,11 +70,26 @@ func guarded(ctx context.Context, r *reader, i int) (*chainread.GuardError, erro
 	return nil, readErr(err)
 }
 
+// stoppedAt is the index of the first state at or before i with a critical
+// extension this version does not know, and its kind; -1 when none has
+// one. The renderer renders no state at or after it.
+func stoppedAt(r *reader, i int) (int, uint64) {
+	for k := 0; k <= i && k < len(r.Chain); k++ {
+		if kind, ok := r.Chain[k].St.UnknownCritical(func(uint64) bool { return false }); ok {
+			return k, kind
+		}
+	}
+	return -1, 0
+}
+
 // rendering is the index of the latest state at or before i that renders:
-// one that neither checks C2 to C7 nor the guard check mark. A renderer
-// that rendered it keeps the zone so until a state that passes. -1 when
-// there is none.
+// one before any state with an unknown critical extension, that neither
+// checks C2 to C7 nor the guard check mark. A renderer that rendered it
+// keeps the zone so until a state that passes. -1 when there is none.
 func rendering(ctx context.Context, r *reader, i int) (int, error) {
+	if k, _ := stoppedAt(r, i); k >= 0 {
+		i = k - 1
+	}
 	for j := i; j >= 0; j-- {
 		_, check, err := opened(ctx, r, r.Chain[j])
 		if err != nil {
@@ -393,6 +408,9 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		// Renders, when the latest state is not rendered, is the state that
 		// renders: the latest that passes every check.
 		Renders *rendersView `json:"renders,omitempty"`
+		// StoppedBy is an earlier state with a critical extension this
+		// version does not know: no state at or after it renders.
+		StoppedBy *stoppedView `json:"stopped_by,omitempty"`
 	}{Zone: hex.EncodeToString(r.Zone[:]), Chain: string(st.Chain), Topic: zonerec.Topic(r.Zone), Host: r.Host, Seq: st.Seq(),
 		Token: s.Outpoint().String(), Mined: s.Mined, Height: s.Height, Lapse: st.Lapse(), Genesis: hex.EncodeToString(st.Genesis()),
 		Owner: hex.EncodeToString(st.Owner()), Guard: hex.EncodeToString(st.Guard()), Count: st.Count(), Root: hex.EncodeToString(root[:]), Leaves: []leafView{}}
@@ -420,7 +438,12 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		} else if guard != nil {
 			view.Check = guardLabel
 		}
-		if view.Check != "" {
+		// An earlier state with an unknown critical extension stops the
+		// chain for the renderer: this one is not rendered either.
+		if k, kind := stoppedAt(r, len(r.Chain)-1); k >= 0 {
+			view.StoppedBy = &stoppedView{Seq: r.Chain[k].St.Seq(), Kind: kind}
+		}
+		if view.Check != "" || view.StoppedBy != nil {
 			j, err := rendering(ctx, r, len(r.Chain)-1)
 			if err != nil {
 				return err
@@ -477,8 +500,11 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		c.printf("%-8s %s", "base", view.Base)
 		c.printf("%-8s %d", "serial", view.Serial)
 	}
-	if view.Check != "" {
+	switch {
+	case view.Check != "":
 		c.printf("%-8s %s", "status", notRendered(view.Check))
+	case view.StoppedBy != nil:
+		c.printf("%-8s not rendered: the state at seq %d has a critical extension of kind %d that this version does not know", "status", view.StoppedBy.Seq, view.StoppedBy.Kind)
 	}
 	c.printf("%-8s %d leaves under root %s", "leaves", view.Count, view.Root)
 	if view.Critical != nil {
@@ -503,6 +529,13 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		}
 	}
 	return failed()
+}
+
+// stoppedView is the state with an unknown critical extension that stops
+// the chain for the renderer, and the extension's kind.
+type stoppedView struct {
+	Seq  uint64 `json:"seq"`
+	Kind uint64 `json:"kind"`
 }
 
 // rendersView is the state that renders, as show prints it when the

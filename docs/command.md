@@ -541,7 +541,7 @@ host's mark:
 | Command | A state that fails one of C2 to C7, or the guard check |
 | --- | --- |
 | `log` | prints it with `fails check C4 (cname): not rendered`, or `not rendered: fails the guard check`, after its line, and goes on. The next state's change is against its leaves |
-| `show` | when it is the latest state: prints it and its leaves with `status not rendered: ...`, then the state that renders (`renders`: the latest that passes every check, with its leaves, or none), and exits 5. `-json` adds a `check` member with the label (`guard` for the guard check) and a `renders` member: `seq`, `token` and `leaves`, with no `seq` when no state renders |
+| `show` | when it is the latest state: prints it and its leaves with `status not rendered: ...`, then the state that renders (`renders`: the latest that passes every check, with its leaves, or none), and exits 5. `-json` adds a `check` member with the label (`guard` for the guard check) and a `renders` member: `seq`, `token` and `leaves`, with no `seq` when no state renders. A latest state after one with a critical extension this version does not know is printed with `status not rendered: the state at seq N has a critical extension ...` and the state that renders before it (`-json`: `stopped_by` with `seq` and `kind`), and exits 0 as for that state itself |
 | `prove` | when it is the latest state: a host gives no proof against it; prints the check and exits 5 |
 | `follow` | adds a `check` member to its line ([follow.md](follow.md)) |
 

@@ -858,8 +858,12 @@ The rules, in order:
    naming the finding's host; a host record, when it keeps no live member
    on the topic naming its `host`.
 9. `held`: the host keeps a live record of the same writer, kind and
-   `name` (of the same `host`, for a host record) whose `expiry` is not
-   less than this one's. Otherwise this one replaces it.
+   `name` (of the same `host`, for a host record) that this one does not
+   supersede. This one supersedes it with a later `expiry`, or with the
+   same `expiry` and a lower txid (compared as written in hex, its display
+   form). Otherwise this one replaces it. A host that restores its records
+   from storage applies the same rule, so every host keeps the same record
+   whatever order it saw the carriers in.
 10. `full`: a finding, when the host keeps 16 live findings of its writer on
     the topic, not counting the one this finding replaces: a writer at the
     bound still renews the findings it has.

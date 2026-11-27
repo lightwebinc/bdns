@@ -622,8 +622,7 @@ func TestReadFacadeHost(t *testing.T) {
 	zone := strings.Repeat("ab", 32)
 	for _, cmd := range []string{"show", "log"} {
 		got := r.exits(exitFailed, cmd, "-host", facade.URL, "-zone", zone)
-		if !strings.Contains(got, facade.URL+" does not answer lookups (status 404 at /lookup)") ||
-			!strings.Contains(got, "overlay-bridge facade") || !strings.Contains(got, "ask an overlay engine instead: -host URL") {
+		if !strings.Contains(got, facade.URL+" answered status 404 at /lookup: this host answers no ls_bdns lookup (an overlay-bridge facade, or an engine without the bdns module)") || !strings.Contains(got, "ask an overlay engine instead: -host URL") {
 			t.Fatalf("%s from a facade: %s", cmd, got)
 		}
 	}

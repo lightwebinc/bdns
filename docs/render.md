@@ -512,7 +512,12 @@ for its TTL, `ttl_seconds`.
 | `fresh_recheck` false | up to about two lifetimes: the renderer asks once a lifetime, and the checker may answer a verdict it took up to 60 s before (59 s was seen in the lab at 60 s, against one lifetime meant) | about three lifetimes |
 
 With `fresh_recheck` each address of a grant name is challenged about
-twice a lifetime instead of once, by every renderer. The first question
+twice a lifetime instead of once, by every renderer. Freshness is each
+address's own: in one pass the stale addresses are asked in a request
+with `fresh=1` and the others in one without, each at most 16 addresses.
+An address is asked fresh for staleness at most once a half lifetime,
+so one the checker keeps leaving unjudged (its verdict stays old) costs
+one fresh challenge a half lifetime, not one a pass. The first question
 about an address is not asked fresh: the checker's cached verdict, if any,
 stands for half a lifetime. An `advert` name's servers are asked for
 (`/v1/advertised`) once a lifetime and not fresh: an advertisement's own

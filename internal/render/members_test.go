@@ -331,6 +331,78 @@ func TestMemberNameChecker(t *testing.T) {
 	}
 }
 
+// fresh_recheck: a server whose verdict is half a lifetime old is asked
+// fresh, once a half lifetime at most however long the checker leaves it
+// unjudged; freshness is each address's own, so a new server asked in the
+// same pass is asked plain, in a request of its own.
+func TestFreshRecheck(t *testing.T) {
+	site := [32]byte{0xf1}
+	hexSite := fmt.Sprintf("%x", site)
+	type ask struct {
+		addrs string
+		fresh bool
+	}
+	var asks []ask
+	unjudged := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		asks = append(asks, ask{strings.Join(q["addr"], " "), q.Get("fresh") == "1"})
+		a := CheckAnswer{Site: q.Get("site")}
+		for _, s := range q["addr"] {
+			a.Servers = append(a.Servers, Verdict{Address: s, Port: 80, Pass: !unjudged[s], Unjudged: unjudged[s]})
+		}
+		_ = json.NewEncoder(w).Encode(a)
+	}))
+	defer srv.Close()
+	clock := time.Unix(10000, 0)
+	cfg := &Config{Members: MembersConfig{Checker: srv.URL, AllowRanges: []string{"198.51.100.0/24"}}}
+	if err := cfg.Members.check(); err != nil {
+		t.Fatal(err)
+	}
+	r := &Renderer{cfg: cfg, health: map[string]health{}, logged: map[string]string{}, Now: func() time.Time { return clock }}
+	r.checker = newChecker(&cfg.Members, func() time.Time { return r.Now() })
+	www := zonerec.Name{"www"}
+	answer := []*zonerec.Leaf{txtLeaf(t, "_bweb.www", `"v=bweb1 site=`+hexSite+`"`)}
+	recs := &records{hosts: map[string]*zonerec.Host{}}
+	mr := &zonerec.MemberRule{Rule: zonerec.RuleGrant}
+	add := func(i byte) {
+		writer, host := []byte{0x02, i}, []byte{0x03, i}
+		mr.Keys = append(mr.Keys, writer)
+		recs.members = append(recs.members, &zonerec.Kept{Names: host,
+			Attached: &zonerec.Attached{Kind: zonerec.KindMember, Writer: writer, Name: www, Expiry: 1 << 40}})
+		recs.hosts[string(host)] = &zonerec.Host{Host: host, Addresses: [][]byte{{198, 51, 100, i}}, Port: 443}
+	}
+	add(1)
+	add(2)
+	st := &memberState{good: map[string]*lastGood{}, adverts: map[string]*advertSet{}}
+	pass := func(at time.Duration) []ask {
+		clock = time.Unix(10000, 0).Add(at)
+		asks = nil
+		r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: mr}, map[string]bool{}, map[string]bool{}, clock)
+		return asks
+	}
+	if got := pass(0); len(got) != 1 || got[0] != (ask{"198.51.100.1 198.51.100.2", false}) {
+		t.Fatalf("first pass: %v", got)
+	}
+	// .1 is left unjudged from now on; .3 is a new server.
+	unjudged["198.51.100.1"] = true
+	add(3)
+	got := pass(31 * time.Second)
+	if len(got) != 2 || got[0] != (ask{"198.51.100.3", false}) || got[1] != (ask{"198.51.100.1 198.51.100.2", true}) {
+		t.Fatalf("half a lifetime on, a stale pair and a new server: %v", got)
+	}
+	// .1 stays stale at every pass; it is asked, and not fresh, until a
+	// half lifetime after its fresh ask.
+	for _, at := range []time.Duration{33, 45, 60} {
+		if got := pass(at * time.Second); len(got) != 1 || got[0] != (ask{"198.51.100.1", false}) {
+			t.Fatalf("at %d s: %v", at, got)
+		}
+	}
+	if got := pass(61 * time.Second); len(got) != 1 || got[0] != (ask{"198.51.100.1 198.51.100.2 198.51.100.3", true}) {
+		t.Fatalf("a half lifetime after the fresh ask: %v", got)
+	}
+}
+
 // judged: an entry marked unjudged keeps the last verdict; verdicts on one
 // address that disagree fail; ones that agree count once; an address is
 // matched parsed, an IPv4-mapped or uncanonical spelling included; and a

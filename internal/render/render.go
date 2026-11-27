@@ -75,10 +75,13 @@ type Renderer struct {
 	// checker is the local checker (members.go), nil when none is
 	// configured.
 	checker *checker
-	// hmu guards health and logged: zones are judged several at once.
+	// hmu guards health, freshAt and logged: zones are judged several at
+	// once.
 	hmu    sync.Mutex
 	health map[string]health
-	logged map[string]string
+	// freshAt is when each server was last asked about with fresh=1.
+	freshAt map[string]time.Time
+	logged  map[string]string
 }
 
 // zone is one configured zone and what the last pass made of it.
@@ -112,7 +115,7 @@ func New(c *Config) (*Renderer, error) {
 		hc.Network = c.Network
 	}
 	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, flushed: map[string]string{}, Now: time.Now,
-		health: map[string]health{}, logged: map[string]string{}}
+		health: map[string]health{}, freshAt: map[string]time.Time{}, logged: map[string]string{}}
 	if c.Members.Checker != "" {
 		r.checker = newChecker(&c.Members, func() time.Time { return r.Now() })
 	}

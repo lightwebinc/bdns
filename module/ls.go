@@ -106,9 +106,21 @@ type chain struct {
 	records map[recKey]*zonerec.Kept
 	// drops are the carriers of records replaced, or dropped at expiry,
 	// that the host's storage still holds: deleted from it at the next
-	// Prune, so a restore does not read them again.
-	drops map[transaction.Outpoint]bool
+	// Prune, so a restore does not read them again. Each is numbered in the
+	// order it was first queued (dropSeq).
+	drops map[transaction.Outpoint]uint64
 }
+
+// dropSeq numbers the carriers queued for deletion, oldest lowest.
+var dropSeq atomic.Uint64
+
+// Bounds on deleting carriers: one delete's time, and the deletes kept for
+// a later Prune after they failed (the oldest beyond it are given up, and
+// the carrier is then read again at the next restore and queued again).
+const (
+	deleteTimeout = 5 * time.Second
+	maxRetries    = 1024
+)
 
 // Deleter is a storage that can delete an output: what dropping a record's
 // carrier needs beyond the contract's RestoreStorage. The Go overlay
@@ -120,7 +132,11 @@ type Deleter interface {
 
 // drop queues a record's carrier for deletion. The caller holds s.mu, or
 // owns c (a restore).
-func (c *chain) drop(op transaction.Outpoint) { c.drops[op] = true }
+func (c *chain) drop(op transaction.Outpoint) {
+	if _, ok := c.drops[op]; !ok {
+		c.drops[op] = dropSeq.Add(1)
+	}
+}
 
 // recKey is the place of a record: its kind, its writer and its name (none
 // for a host record).
@@ -176,7 +192,7 @@ func NewService(host bmodule.Host, headers chaintracker.ChainTracker, now func()
 func newChain(s *Service, zone [32]byte) *chain {
 	return &chain{s: s, zone: zone, topic: zonerec.Topic(zone), displaced: map[chainhash.Hash]bool{},
 		pieces: map[objKey]map[uint64]*pieceRow{}, named: map[objKey]int{}, checked: map[transaction.Outpoint]string{},
-		records: map[recKey]*zonerec.Kept{}, drops: map[transaction.Outpoint]bool{}}
+		records: map[recKey]*zonerec.Kept{}, drops: map[transaction.Outpoint]uint64{}}
 }
 
 // admitted notes the check verdict the topic's manager reached on a token
@@ -245,9 +261,13 @@ func (s *Service) Records(kind zonerec.Kind) int {
 // Prune drops every record past its expiry, counting each (spec section
 // 12.7: a host keeps a record until its expiry), then deletes from the
 // host's storage the carriers of the records dropped or replaced since the
-// last Prune. The deletes run with no lock held. Before a restore there is
-// no storage to delete from, and nothing is queued: the restore finds the
-// same carriers and queues them itself.
+// last Prune, oldest first. The deletes run with no lock held, each bounded
+// by deleteTimeout; after one times out the rest wait for the next Prune,
+// so a storage that hangs holds up no pruning. At most maxRetries deletes
+// are kept to try again. A carrier of a record the index keeps is never
+// deleted. Before a restore there is no storage to delete from, and
+// nothing is queued: the restore finds the same carriers and queues them
+// itself.
 func (s *Service) Prune() {
 	s.mu.Lock()
 	for _, c := range s.chains {
@@ -256,13 +276,20 @@ func (s *Service) Prune() {
 	type drop struct {
 		op    transaction.Outpoint
 		topic string
+		seq   uint64
 	}
 	var drops []drop
 	del, ok := s.storage.(Deleter)
 	for _, c := range s.chains {
 		if ok {
-			for op := range c.drops {
-				drops = append(drops, drop{op, c.topic})
+			kept := map[transaction.Outpoint]bool{}
+			for _, k := range c.records {
+				kept[k.Outpoint] = true
+			}
+			for op, seq := range c.drops {
+				if !kept[op] {
+					drops = append(drops, drop{op, c.topic, seq})
+				}
 			}
 		}
 		clear(c.drops)
@@ -272,20 +299,16 @@ func (s *Service) Prune() {
 		s.host.Log("ls_bdns cannot delete the carriers of replaced and expired records: the storage has no DeleteOutput", nil)
 	}
 	s.mu.Unlock()
-	sort.Slice(drops, func(i, j int) bool {
-		return bytes.Compare(drops[i].op.Txid[:], drops[j].op.Txid[:]) < 0 || drops[i].op.Txid == drops[j].op.Txid && drops[i].op.Index < drops[j].op.Index
-	})
-	for _, d := range drops {
+	sort.Slice(drops, func(i, j int) bool { return drops[i].seq < drops[j].seq })
+	var retry []drop
+	for i, d := range drops {
+		ctx, cancel := context.WithTimeout(context.Background(), deleteTimeout)
+		err := del.DeleteOutput(ctx, &d.op, d.topic)
+		cancel()
 		result := "ok"
-		err := del.DeleteOutput(context.Background(), &d.op, d.topic)
 		if err != nil {
 			result = "error"
-			// Tried again at the next Prune.
-			s.mu.Lock()
-			if c := s.byTopic[d.topic]; c != nil {
-				c.drop(d.op)
-			}
-			s.mu.Unlock()
+			retry = append(retry, d)
 		}
 		if s.host != nil {
 			if err != nil {
@@ -293,6 +316,45 @@ func (s *Service) Prune() {
 			}
 			s.host.Metrics().Inc("bdns_carriers_deleted_total", map[string]string{"result": result}, 1)
 		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			retry = append(retry, drops[i+1:]...)
+			break
+		}
+	}
+	if len(retry) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The retries and what was queued meanwhile, at most maxRetries of them:
+	// the oldest beyond it are given up.
+	for _, d := range retry {
+		if c := s.byTopic[d.topic]; c != nil {
+			if _, ok := c.drops[d.op]; !ok {
+				c.drops[d.op] = d.seq
+			}
+		}
+	}
+	total := 0
+	for _, c := range s.chains {
+		total += len(c.drops)
+	}
+	if total <= maxRetries {
+		return
+	}
+	var all []drop
+	for _, c := range s.chains {
+		for op, seq := range c.drops {
+			all = append(all, drop{op, c.topic, seq})
+		}
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].seq < all[j].seq })
+	gone := all[:total-maxRetries]
+	for _, d := range gone {
+		delete(s.byTopic[d.topic].drops, d.op)
+	}
+	if s.host != nil {
+		s.host.Log("ls_bdns gave up deleting record carriers: too many deletes failed", map[string]any{"given_up": len(gone), "kept": maxRetries})
 	}
 }
 
@@ -735,11 +797,11 @@ func (s *Service) index(op transaction.Outpoint, topic string, beef []byte) erro
 }
 
 // addRecord files an attached or host record in its place, its writer's,
-// kind's and name's, replacing a record there that expires earlier, as its
-// manager admitted it (spec section 12.7). At a restore, where the order of
-// admission is not known, a record past its expiry is left out, and of two
-// in one place the later expiry is kept, else the lowest txid. The caller
-// holds s.mu.
+// kind's and name's, replacing a record there it supersedes (a later
+// expiry, else the lower txid), as its manager admitted it (spec section
+// 12.7). A restore applies the same rule, so the order of admission does
+// not matter, and leaves out a record past its expiry. The caller holds
+// s.mu.
 func (c *chain) addRecord(tx *transaction.Transaction, op transaction.Outpoint, restoring bool, now int64) error {
 	if *tx.TxID() != op.Txid || int(op.Index) >= len(tx.Outputs) {
 		return errors.New("the BEEF's subject is not the outpoint's transaction")
@@ -765,14 +827,14 @@ func (c *chain) addRecord(tx *transaction.Transaction, op transaction.Outpoint, 
 	}
 	key := keyOfKept(k)
 	have := c.records[key]
-	if have != nil && have.Outpoint != op && have.Live(now) {
-		switch {
-		case !restoring && have.Expiry() >= k.Expiry():
-			return fmt.Errorf("a record as late as %s in its place", have.Outpoint.String())
-		case restoring && (have.Expiry() > k.Expiry() || have.Expiry() == k.Expiry() && bytes.Compare(have.Outpoint.Txid[:], op.Txid[:]) <= 0):
-			c.drop(op)
-			return nil
+	// One rule for admission and a restore (zonerec.Supersedes): the later
+	// expiry, else the lower txid, whatever order the carriers came in.
+	if have != nil && have.Outpoint != op && have.Live(now) && !zonerec.Supersedes(k, have) {
+		if !restoring {
+			return fmt.Errorf("a record that %s supersedes in its place", have.Outpoint.String())
 		}
+		c.drop(op)
+		return nil
 	}
 	if have != nil && have.Outpoint != op {
 		c.drop(have.Outpoint)
@@ -941,6 +1003,11 @@ func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage
 			c.displaced, c.pieces, c.records = f.displaced, f.pieces, f.records
 			for op := range f.drops {
 				c.drop(op)
+			}
+			// A carrier queued before the restore that the restored index
+			// keeps is never deleted.
+			for _, k := range c.records {
+				delete(c.drops, k.Outpoint)
 			}
 			c.keep(f.states)
 		}

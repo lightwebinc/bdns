@@ -110,6 +110,23 @@ func (k *Kept) Expiry() uint64 {
 // at or before its expiry.
 func (k *Kept) Live(now int64) bool { return now <= 0 || uint64(now) <= k.Expiry() }
 
+// Supersedes reports whether record k takes the place of have, another
+// carrier in the same place (spec section 12.7, rule 9): a strictly later
+// expiry, or the same expiry and the lower txid, compared in its display
+// form (hex as written), then the lower output index. Admission and a
+// restore decide alike by it, so every host keeps the same record
+// whatever order it saw them in.
+func Supersedes(k, have *Kept) bool {
+	if k.Expiry() != have.Expiry() {
+		return k.Expiry() > have.Expiry()
+	}
+	a, b := k.Outpoint.Txid.String(), have.Outpoint.Txid.String()
+	if a != b {
+		return a < b
+	}
+	return k.Outpoint.Index < have.Outpoint.Index
+}
+
 // checkRecord is an attached or host record's rules, in the order of spec
 // section 12.7: the carrier's shape and BEEF, the record's own rules, the
 // zone, the kind, the carrier's rules under the record's key, the expiry
@@ -161,7 +178,7 @@ func (a *Admission) checkRecord(w *chaintoken.Wire, tx *transaction.Transaction,
 			a.Kind, a.Record, a.Outputs, a.Funding = kind, have, []int{0}, funding
 			return nil
 		}
-		if have.Expiry() >= k.Expiry() {
+		if !Supersedes(k, have) {
 			return fmt.Errorf("%w: a record expiring at %d", ErrHeld, have.Expiry())
 		}
 	}
