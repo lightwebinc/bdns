@@ -13,6 +13,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/miekg/dns"
 
 	"github.com/lightwebinc/bdns/internal/present"
 	"github.com/lightwebinc/bdns/zonerec"
@@ -156,5 +159,57 @@ func TestMembersConfig(t *testing.T) {
 	ok := MembersConfig{LastGoodSeconds: &zero, AllowRanges: []string{"10.0.0.0/8"}}
 	if err := ok.check(); err != nil || *ok.LastGoodSeconds != 0 || len(ok.allow) != 1 {
 		t.Fatalf("%v %+v", err, ok)
+	}
+}
+
+// A host record's texts cannot add fields or records: an ALPN identifier
+// or an account that the codec would refuse, built around it, is written
+// as data of its own field, and a grant name always keeps a CAA record.
+func TestMemberLeavesNoInjection(t *testing.T) {
+	h := &zonerec.Host{Addresses: [][]byte{{198, 51, 100, 7}}, Port: 8443, Protocols: []string{"h2 ipv4hint=203.0.113.9"},
+		CA: "ca.example.org", Account: `https://ca.example.org/a" 0 issue "rogue.example.com`, Methods: []string{"dns-01"}}
+	o := &nameOutcome{name: zonerec.Name{"www"}, grant: true, refused: map[string]int{},
+		answered: []*server{{member: []byte{1}, host: []byte{2}, addr: netip.MustParseAddr("198.51.100.7"), hostRec: h}}}
+	leaves := (&Renderer{}).memberLeaves(o, &records{}, 60, time.Unix(0, 0))
+	kept, skipped := Fit(leaves, "example.com")
+	if len(skipped) != 0 {
+		t.Fatalf("left out: %+v", skipped)
+	}
+	byType := map[uint16]*zonerec.Leaf{}
+	for _, l := range kept {
+		byType[l.Type] = l
+	}
+	caa, https := byType[zonerec.TypeCAA], byType[zonerec.TypeHTTPS]
+	if caa == nil || len(caa.Data) != 1 || https == nil || len(https.Data) != 1 {
+		t.Fatalf("CAA %v, HTTPS %v", caa, https)
+	}
+	// Each as the zone file writes it, read back as a server reads it.
+	line := func(l *zonerec.Leaf) dns.RR {
+		typ, text, ok := present.Master(l.Type, l.Data[0], []string{"example.com"})
+		if !ok {
+			t.Fatalf("type %d: no master line", l.Type)
+		}
+		rr, err := dns.NewRR("www.example.com. 60 IN " + typ + " " + text)
+		if err != nil {
+			t.Fatalf("%s %s: %v", typ, text, err)
+		}
+		return rr
+	}
+	c, ok := line(caa).(*dns.CAA)
+	// The library keeps a value's escapes as written: one record, the quote
+	// escaped inside its value.
+	if !ok || c.Tag != "issue" || strings.ReplaceAll(c.Value, `\"`, `"`) != "ca.example.org; accounturi="+h.Account+"; validationmethods=dns-01" {
+		t.Fatalf("CAA: %v", line(caa))
+	}
+	hs, ok := line(https).(*dns.HTTPS)
+	if !ok {
+		t.Fatalf("HTTPS: %v", line(https))
+	}
+	var keys []string
+	for _, kv := range hs.Value {
+		keys = append(keys, kv.Key().String()+"="+kv.String())
+	}
+	if len(hs.Value) != 3 || hs.Value[0].(*dns.SVCBAlpn).Alpn[0] != h.Protocols[0] || hs.Value[2].(*dns.SVCBIPv4Hint).Hint[0].String() != "198.51.100.7" {
+		t.Fatalf("HTTPS keys: %v", keys)
 	}
 }

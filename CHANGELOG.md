@@ -58,6 +58,15 @@ until 1.0, a minor release may change the configuration.
   leaves: a marked state is not rendered (`check`), on every node alike.
 - The engine ask carries a member name's site topic and its bucket's
   records topic (`BWEB_SITES`, `BSTORE_BUCKETS`).
+- The host record's protocols are ALPN identifiers of letters, digits and
+  `-._/`, and its account URI characters without `;` (spec section 10):
+  a renderer writes both into HTTPS and CAA records. The renderer builds
+  those records from the DNS library's types, never from text, and a
+  grant name that cannot build its CAA forbids issuance.
+- An advertisement whose URL names a host: each resolved address is
+  challenged and answered on its own. A record host that does not answer
+  holds the zone for at most `last_good_seconds`; then its member names
+  answer no member.
 - Renderer metrics: `bdns_render_members`, `bdns_render_members_refused`,
   `bdns_render_challenges_total`, `bdns_render_challenge_seconds`,
   `bdns_render_last_good_total`, `bdns_render_name_last_good`,

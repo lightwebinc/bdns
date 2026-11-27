@@ -424,7 +424,14 @@ file.
    `hosts` question without a `name` can answer a host record whose member
    has expired; the renderer counts a host record only while a live
    member on its own chain names its host. A host that does not answer
-   leaves the zone as it was last rendered (`unreachable`).
+   leaves the zone as it was last rendered (`unreachable`), for at most
+   `last_good_seconds` since the records were last read (or since start);
+   past that, the zone is rendered with its member names answering no
+   member, and a `grant` name carries `CAA 0 issue ";"`. **The record host
+   is trusted for removal, not for admission.** Each record's signature
+   and expiry are checked here and the rule is read from the state, so a
+   host cannot add an address the records do not admit; it can withhold a
+   record, and the member it carries is then not answered by this node.
 2. **The binding.** `_bweb.<name> TXT "v=bweb1 site=<id>"` names the site
    (spec section 11). A name with no binding, or one whose texts name two
    sites, answers no member (`no-binding`): there is nothing to challenge
@@ -441,10 +448,14 @@ file.
    `advert`, the members are the site's live serving advertisements
    (from `ls_bweb`, each held to its host's key, its site, its expiry and
    its proof); a server is the advertisement's URL, its address the URL's
-   or what its host name resolves to. Member records at an `advert` name
-   are not read.
+   or what its host name resolves to. Each address a host name resolves to
+   is a server of its own: it is challenged on its own, dialed at that
+   address with the URL's host name for TLS and the site's host name as
+   `Host`, and answered only when its own challenge passed. Member records
+   at an `advert` name are not read.
 5. **The public-address rule** (B6). An address that is loopback,
-   private, link-local, multicast, documentation, unspecified, shared
+   private, link-local, multicast, documentation, unspecified, 6to4,
+   Teredo, IPv4-compatible, the discard prefix, the 6to4 relay, shared
    (RFC 6598), reserved, an IETF protocol assignment, benchmarking or
    in the NAT64 prefix, in either family, is not answered and not
    challenged (`address`), unless `allow_ranges` holds it. The spec has
@@ -518,11 +529,28 @@ One gateway can serve every site a renderer challenges, as long as it
 serves their buckets. A node that runs the bstore gateway in process
 already can name it on loopback.
 
-The challenge is bweb's (`challenge.New`, `Prepare`, `Run`, `Result.Pass`)
-with its own HTTP client: the renderer sets no client of its own, so
-bweb's private-address guard stays on. It dials a private address only
-for an address an `allow_ranges` entry holds, never for a host name an
-advertisement names.
+The challenge is bweb's (`challenge.New`, `Prepare`, `Run`, `Result.Pass`).
+For an address (a grant member's, or an advertisement URL that names one)
+it runs with bweb's own HTTP client, so bweb's private-address guard stays
+on; it dials a private address only for an address an `allow_ranges` entry
+holds. For an advertisement URL that names a host, the renderer's own
+client dials exactly the resolved address that passed B6, one challenge
+for each address; it has bweb's bounds and reads a redirect as the answer
+it is, as bweb's does.
+
+bweb v0.6.0, read for this: `Run` only reads a prepared challenge (its
+keys, its client, `Private`), so one challenge runs against many servers
+at once; the renderer prepares a new challenge rather than calling
+`Prepare` again. `Private` changes only which addresses the dialer
+refuses: redirects are never followed either way. `Run` reads
+`<scheme>://<host>` of the URL it is given, with the site's first host
+name as `Host`. The bucket's listing is read once a lifetime for all the
+challenges of a site.
+
+**The challenge proves the address, not the HTTPS port.** It reads over
+plain HTTP on `challenge.port`; the host record's port and protocols are
+written to the HTTPS record as the host says, unchallenged. A server that
+answers the site on port 80 and nothing on its HTTPS port passes.
 
 **Why plain HTTP for a grant member.** A host record holds addresses, not
 a name. A new member holds no certificate for the front-door name before

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/miekg/dns"
 
 	"github.com/lightwebinc/bstore/storerec"
 	"github.com/lightwebinc/bweb/challenge"
@@ -113,12 +115,14 @@ func txtString(wire []byte) string {
 
 // refusedRanges are the ranges the public-address rule refuses (B6) beyond
 // what netip names itself: documentation, shared address space, the IETF
-// protocol assignments, benchmarking, reserved IPv4, "this network", and
-// the NAT64 prefix, which maps onto IPv4 addresses of any kind.
+// protocol assignments, benchmarking, reserved IPv4, "this network", the
+// 6to4 relay anycast, IPv4-compatible IPv6, the discard prefix, Teredo,
+// 6to4, and the NAT64 prefixes, which map onto IPv4 addresses of any kind.
 var refusedRanges = func() []netip.Prefix {
 	var out []netip.Prefix
-	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24",
-		"203.0.113.0/24", "240.0.0.0/4", "64:ff9b::/96", "2001:db8::/32", "3fff::/20"} {
+	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15",
+		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "::/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/32",
+		"2001:db8::/32", "2002::/16", "3fff::/20"} {
 		out = append(out, netip.MustParsePrefix(s))
 	}
 	return out
@@ -157,10 +161,19 @@ type server struct {
 	// an address in an allowed range.
 	url     string
 	private bool
+	// pin is a server whose URL names a host: its challenge dials addr
+	// itself, so the verdict is of this address and no other.
+	pin     bool
 	hostRec *zonerec.Host
 }
 
 func (s *server) key() string { return hex.EncodeToString(s.member) + "|" + s.addr.String() }
+
+// healthKey names the server's verdict for a site: its URL and the address
+// the challenge dialed.
+func (s *server) healthKey(site [32]byte) string {
+	return hex.EncodeToString(site[:]) + " " + s.url + " " + s.addr.String()
+}
 
 // health is the renderer's own verdict on one server for one site.
 type health struct {
@@ -179,6 +192,9 @@ type prepared struct {
 type memberState struct {
 	good     map[string]*lastGood
 	findings map[transaction.Outpoint]bool
+	// recordsAt is when the zone's records were last read (or the first
+	// pass, before any read).
+	recordsAt time.Time
 }
 
 type lastGood struct {
@@ -290,6 +306,9 @@ type memberPass struct {
 	err     error
 	skipped []Skipped
 	bad     int
+	// stale is a pass whose records could not be read past the bound: its
+	// member names answer no member.
+	stale bool
 }
 
 // members answers the names of a zone that carry a member rule: it reads
@@ -308,32 +327,55 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 	if v.set != nil && v.set.tip != nil {
 		ids = append(ids, v.set.tip.St.ID())
 	}
+	now := r.Now()
+	st := r.memberStateOf(z)
+	if st.recordsAt.IsZero() {
+		st.recordsAt = now // a start counts as a read: the files hold the last
+	}
 	recs, err := r.readRecords(ctx, ids...)
 	if err != nil {
 		// Admission is a function of the records: without them the zone stays
-		// as it was last rendered.
-		mp.reason, mp.err = ReasonUnreachable, fmt.Errorf("the zone's members: %w", err)
-		return
+		// as it was last rendered, for at most last_good_seconds since they
+		// were last read. Past that, its member names answer no member.
+		bound := time.Duration(*r.cfg.Members.LastGoodSeconds) * time.Second
+		if now.Sub(st.recordsAt) <= bound {
+			mp.reason, mp.err = ReasonUnreachable, fmt.Errorf("the zone's members: %w", err)
+			return
+		}
+		r.logOnce("records "+z.cfg.Domain, fmt.Sprintf("zone %s: its member records have not been read for %s, past last_good_seconds: its member names answer no member (%v)", z.cfg.Domain, now.Sub(st.recordsAt).Round(time.Second), firstLine(err)))
+		recs, mp.stale = &records{hosts: map[string]*zonerec.Host{}}, true
+	} else {
+		st.recordsAt = now
+		r.logOnce("records "+z.cfg.Domain, "")
 	}
 	mp.bad = recs.bad
-	now := r.Now()
-	st := r.memberStateOf(z)
-	// Findings: each new one makes its host's servers due at once (B5).
+	// Findings: each new one makes its host's servers due at once (B5). One
+	// whose challenge could not be judged is acted on again next pass.
 	triggered := map[string]bool{}
-	live := map[transaction.Outpoint]bool{}
+	unjudged := map[string]bool{}
 	for _, f := range recs.findings {
-		live[f.Outpoint] = true
 		if !st.findings[f.Outpoint] {
 			triggered[string(f.Name().KeyPrefix())+"|"+string(f.Names)] = true
 		}
 	}
-	st.findings = live
+	defer func() {
+		live := map[transaction.Outpoint]bool{}
+		for _, f := range recs.findings {
+			if !unjudged[string(f.Name().KeyPrefix())+"|"+string(f.Names)] {
+				live[f.Outpoint] = true
+			}
+		}
+		st.findings = live
+	}()
 
 	var drop []func(l *zonerec.Leaf) bool
 	var add []*zonerec.Leaf
 	ttl := uint32(r.cfg.Members.TTLSeconds) //nolint:gosec // 1 to 60
 	for _, ru := range v.rules {
-		o := r.memberName(ctx, z.cfg.Domain, st, recs, v.answer, ru, triggered, now)
+		o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
+		if !mp.stale {
+			o = r.memberName(ctx, z.cfg.Domain, st, recs, v.answer, ru, triggered, unjudged, now)
+		}
 		mp.names = append(mp.names, o)
 		if site, ok := binding(v.answer, ru.name); ok {
 			if s := r.siteSeen(site); s != "" {
@@ -383,7 +425,7 @@ func (r *Renderer) memberStateOf(z *zone) *memberState {
 // memberName decides one name: its servers by its rule and B6, each
 // challenged when due, the answered set, and the last good set when every
 // admitted server fails (B2).
-func (r *Renderer) memberName(ctx context.Context, domain string, st *memberState, recs *records, answer []*zonerec.Leaf, ru rule, triggered map[string]bool, now time.Time) *nameOutcome {
+func (r *Renderer) memberName(ctx context.Context, domain string, st *memberState, recs *records, answer []*zonerec.Leaf, ru rule, triggered, unjudged map[string]bool, now time.Time) *nameOutcome {
 	o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
 	cfg := &r.cfg.Members
 	site, ok := binding(answer, ru.name)
@@ -444,17 +486,28 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 	// ago, or named by a new finding.
 	ttl := time.Duration(cfg.TTLSeconds) * time.Second
 	var due []*server
+	trigger := func(sv *server) string {
+		k := sv.host
+		if !o.grant {
+			k = sv.member
+		}
+		return string(ru.name.KeyPrefix()) + "|" + string(k)
+	}
 	for _, sv := range servers {
-		hk := hex.EncodeToString(site[:]) + " " + sv.url
-		h, seen := r.healthOf(hk)
-		if !seen || now.Sub(h.at) >= ttl || triggered[string(ru.name.KeyPrefix())+"|"+string(sv.host)] || !o.grant && triggered[string(ru.name.KeyPrefix())+"|"+string(sv.member)] {
+		h, seen := r.healthOf(sv.healthKey(site))
+		if !seen || now.Sub(h.at) >= ttl || triggered[trigger(sv)] {
 			due = append(due, sv)
 		}
 	}
 	r.challengeAll(ctx, domain, site, s, due, now)
+	for _, sv := range due {
+		if h, _ := r.healthOf(sv.healthKey(site)); triggered[trigger(sv)] && !h.at.Equal(now) {
+			unjudged[trigger(sv)] = true
+		}
+	}
 	var answered []*server
 	for _, sv := range servers {
-		h, seen := r.healthOf(hex.EncodeToString(site[:]) + " " + sv.url)
+		h, seen := r.healthOf(sv.healthKey(site))
 		switch {
 		case seen && h.ok && now.Sub(h.at) < 3*ttl:
 			answered = append(answered, sv)
@@ -502,7 +555,7 @@ func (r *Renderer) adServers(ctx context.Context, ad *siterec.Advertisement, o *
 		addrs, literal = []netip.Addr{a}, true
 	} else {
 		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		got, err := net.DefaultResolver.LookupNetIP(rctx, "ip", host)
+		got, err := r.Resolve(rctx, host)
 		cancel()
 		if err != nil {
 			return nil
@@ -516,7 +569,7 @@ func (r *Renderer) adServers(ctx context.Context, ad *siterec.Advertisement, o *
 			o.refused[RefusedAddress]++
 			continue
 		}
-		out = append(out, &server{member: ad.Host, addr: a.Unmap(), url: ad.URL, private: literal && allowed})
+		out = append(out, &server{member: ad.Host, addr: a.Unmap(), url: ad.URL, private: literal && allowed, pin: !literal})
 	}
 	return out
 }
@@ -559,11 +612,17 @@ func (r *Renderer) logOnce(key, line string) {
 	}
 }
 
-// challengeOf is a site's prepared challenge, read again once a lifetime
-// so its keys follow the bucket. private has it dial an address in an
-// allowed range.
-func (r *Renderer) challengeOf(ctx context.Context, site [32]byte, s *siterec.Site, private bool, now time.Time) (*challenge.Challenge, error) {
-	key := hex.EncodeToString(site[:]) + " " + strconv.FormatBool(private)
+// challengeOf is a site's prepared challenge for one server, made again
+// once a lifetime so its keys follow the bucket (the listing is read once a
+// lifetime for every challenge of the site, listCache). A server whose URL
+// names a host gets a challenge of its own whose client dials that
+// server's address alone; any other uses bweb's own client, which dials a
+// private address only when private (an allowed range) says it may.
+func (r *Renderer) challengeOf(ctx context.Context, site [32]byte, s *siterec.Site, sv *server, now time.Time) (*challenge.Challenge, error) {
+	key := hex.EncodeToString(site[:]) + " " + strconv.FormatBool(sv.private)
+	if sv.pin {
+		key += " " + sv.addr.String()
+	}
 	ttl := time.Duration(r.cfg.Members.TTLSeconds) * time.Second
 	r.hmu.Lock()
 	p := r.prepared[key]
@@ -576,8 +635,11 @@ func (r *Renderer) challengeOf(ctx context.Context, site [32]byte, s *siterec.Si
 	if err != nil {
 		return nil, err
 	}
-	ch.Private = private
+	ch.Private = sv.private
 	ch.Budget = time.Duration(c.BudgetSeconds) * time.Second
+	if sv.pin {
+		ch.Client = pinnedClient(sv.addr)
+	}
 	if err := ch.Prepare(ctx); err != nil {
 		return nil, err
 	}
@@ -587,26 +649,54 @@ func (r *Renderer) challengeOf(ctx context.Context, site [32]byte, s *siterec.Si
 	return ch, nil
 }
 
+// pinnedClient is a challenge's HTTP client that dials addr whatever the
+// URL's host resolves to, at the URL's port: the address was held to B6
+// before, and is the one whose verdict is recorded. TLS still checks the
+// URL's host name. As bweb's own client, it reads a redirect as the answer
+// it is and bounds each step.
+func pinnedClient(addr netip.Addr) *http.Client {
+	dial := &net.Dialer{Timeout: 10 * time.Second}
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				_, port, err := net.SplitHostPort(address)
+				if err != nil {
+					return nil, err
+				}
+				return dial.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
+			},
+			MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
+			ResponseHeaderTimeout: 60 * time.Second, DisableCompression: true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 // challengeAll runs the challenge against each server, several at once,
 // and records each verdict. A challenge the renderer could not judge (its
-// store did not answer) changes nothing: the server is not blamed.
+// store did not answer) changes nothing: the server is not blamed. Every
+// Run of one prepared challenge only reads it, so they run at once.
 func (r *Renderer) challengeAll(ctx context.Context, domain string, site [32]byte, s *siterec.Site, due []*server, now time.Time) {
 	if len(due) == 0 {
 		return
 	}
-	// One challenge per URL, whichever members name it.
-	urls := map[string]*server{}
+	// One challenge per URL and address, whichever members name it.
+	byKey := map[string]*server{}
 	for _, sv := range due {
-		urls[sv.url] = sv
+		byKey[sv.healthKey(site)] = sv
 	}
 	slots := make(chan struct{}, r.cfg.Members.Workers)
 	var wg sync.WaitGroup
-	for u, sv := range urls {
-		ch, err := r.challengeOf(ctx, site, s, sv.private, now)
+	for hk, sv := range byKey {
+		ch, err := r.challengeOf(ctx, site, s, sv, now)
 		if err != nil {
 			r.Metrics.challenge(domain, "error", 0)
 			r.logOnce("prepare "+hex.EncodeToString(site[:]), fmt.Sprintf("site %x: preparing the challenge: %v", site, err))
 			continue
+		}
+		where := sv.url
+		if sv.pin {
+			where += " at " + sv.addr.String()
 		}
 		wg.Add(1)
 		go func() {
@@ -614,17 +704,16 @@ func (r *Renderer) challengeAll(ctx context.Context, domain string, site [32]byt
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			start := time.Now()
-			res, err := ch.Run(ctx, u)
+			res, err := ch.Run(ctx, sv.url)
 			took := time.Since(start)
-			hk := hex.EncodeToString(site[:]) + " " + u
 			switch {
 			case err != nil:
 				r.Metrics.challenge(domain, "error", took)
-				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: the challenge of %s could not be judged: %v", site, u, err))
+				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: the challenge of %s could not be judged: %v", site, where, err))
 			case res.Pass():
 				r.Metrics.challenge(domain, "passed", took)
 				r.setHealth(hk, health{ok: true, at: now})
-				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: %s passed the challenge", site, u))
+				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: %s passed the challenge", site, where))
 			default:
 				r.Metrics.challenge(domain, "failed", took)
 				r.setHealth(hk, health{ok: false, at: now})
@@ -632,7 +721,7 @@ func (r *Renderer) challengeAll(ctx context.Context, domain string, site [32]byt
 				if len(res.Failures) > 0 {
 					why = ": " + res.Failures[0]
 				}
-				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: %s FAILED the challenge (%d of %d samples passed)%s", site, u, res.Passed, res.Samples, why))
+				r.logOnce("challenge "+hk, fmt.Sprintf("site %x: %s FAILED the challenge (%d of %d samples passed)%s", site, where, res.Passed, res.Samples, why))
 			}
 		}()
 	}
@@ -642,33 +731,34 @@ func (r *Renderer) challengeAll(ctx context.Context, domain string, site [32]byt
 // memberLeaves are the records a name with a member rule answers: A and
 // AAAA from its answered servers; for a grant name also CAA from their
 // host records (or one that forbids issuance), HTTPS from their ports and
-// protocols, and _acme-challenge texts of the members answered.
+// protocols, and _acme-challenge texts of the members answered. Each is
+// built from the DNS library's records, never from text a writer chose,
+// so no value can become another field or record.
 func (r *Renderer) memberLeaves(o *nameOutcome, recs *records, ttl uint32, now time.Time) []*zonerec.Leaf {
-	t := strconv.FormatUint(uint64(ttl), 10)
 	var out []*zonerec.Leaf
-	leaf := func(name zonerec.Name, typ string, records []string) {
-		if len(records) == 0 {
-			return
+	leaf := func(name zonerec.Name, rrs []dns.RR) error {
+		if len(rrs) == 0 {
+			return nil
 		}
-		records = dedupe(records)
-		l, err := present.Leaf("@", t, typ, records, "")
+		l, err := present.RecordSet(name, ttl, rrs)
 		if err != nil {
-			r.logf("%s %s: %v", name, typ, err)
-			return
+			r.logf("%s %s: %v", name, present.TypeName(rrs[0].Header().Rrtype), err)
+			return err
 		}
-		l.Name = append(zonerec.Name(nil), name...)
 		out = append(out, l)
+		return nil
 	}
-	var v4, v6 []string
+	hdr := func(t uint16) dns.RR_Header { return dns.RR_Header{Rrtype: t, Class: dns.ClassINET} }
+	var as, aaaas []dns.RR
 	for _, sv := range o.answered {
 		if sv.addr.Is4() {
-			v4 = append(v4, sv.addr.String())
+			as = append(as, &dns.A{Hdr: hdr(dns.TypeA), A: sv.addr.AsSlice()})
 		} else {
-			v6 = append(v6, sv.addr.String())
+			aaaas = append(aaaas, &dns.AAAA{Hdr: hdr(dns.TypeAAAA), AAAA: sv.addr.AsSlice()})
 		}
 	}
-	leaf(o.name, "A", v4)
-	leaf(o.name, "AAAA", v6)
+	_ = leaf(o.name, as)
+	_ = leaf(o.name, aaaas)
 	if !o.grant {
 		return out
 	}
@@ -684,7 +774,8 @@ func (r *Renderer) memberLeaves(o *nameOutcome, recs *records, ttl uint32, now t
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	var caa []string
+	forbid := []dns.RR{&dns.CAA{Hdr: hdr(dns.TypeCAA), Tag: "issue", Value: ";"}}
+	var caa []dns.RR
 	for _, k := range keys {
 		h := hosts[k]
 		if h.CA == "" {
@@ -697,54 +788,61 @@ func (r *Renderer) memberLeaves(o *nameOutcome, recs *records, ttl uint32, now t
 		if len(h.Methods) > 0 {
 			v += "; validationmethods=" + strings.Join(h.Methods, ",")
 		}
-		caa = append(caa, `0 issue "`+v+`"`)
+		caa = append(caa, &dns.CAA{Hdr: hdr(dns.TypeCAA), Tag: "issue", Value: v})
 	}
 	if len(caa) == 0 {
-		caa = []string{`0 issue ";"`}
+		caa = forbid
 	}
-	leaf(o.name, "CAA", caa)
+	// A name with members never goes without CAA: whatever fails to build
+	// forbids issuance instead.
+	if leaf(o.name, caa) != nil {
+		_ = leaf(o.name, forbid)
+	}
 	// HTTPS: one record for each port and protocols, with the addresses of
 	// the servers that offer them as hints.
 	type group struct {
 		port   uint16
-		protos string
-		v4, v6 []string
+		protos []string
+		v4, v6 []net.IP
 	}
 	groups := map[string]*group{}
+	var order []string
 	for _, sv := range o.answered {
 		h := sv.hostRec
-		k := strconv.Itoa(int(h.Port)) + " " + strings.Join(h.Protocols, ",")
+		k := strconv.Itoa(int(h.Port)) + " " + strings.Join(h.Protocols, "\x00")
 		g := groups[k]
 		if g == nil {
-			g = &group{port: h.Port, protos: strings.Join(h.Protocols, ",")}
+			g = &group{port: h.Port, protos: h.Protocols}
 			groups[k] = g
+			order = append(order, k)
 		}
 		if sv.addr.Is4() {
-			g.v4 = append(g.v4, sv.addr.String())
+			g.v4 = append(g.v4, sv.addr.AsSlice())
 		} else {
-			g.v6 = append(g.v6, sv.addr.String())
+			g.v6 = append(g.v6, sv.addr.AsSlice())
 		}
 	}
-	var https []string
-	for _, g := range groups {
-		rec := "1 ."
-		if g.protos != "" {
-			rec += " alpn=" + g.protos
+	var https []dns.RR
+	for _, k := range order {
+		g := groups[k]
+		var kv []dns.SVCBKeyValue
+		if len(g.protos) > 0 {
+			kv = append(kv, &dns.SVCBAlpn{Alpn: append([]string(nil), g.protos...)})
 		}
 		if g.port != 443 {
-			rec += " port=" + strconv.Itoa(int(g.port))
+			kv = append(kv, &dns.SVCBPort{Port: g.port})
 		}
 		if len(g.v4) > 0 {
-			rec += " ipv4hint=" + strings.Join(dedupe(g.v4), ",")
+			kv = append(kv, &dns.SVCBIPv4Hint{Hint: g.v4})
 		}
 		if len(g.v6) > 0 {
-			rec += " ipv6hint=" + strings.Join(dedupe(g.v6), ",")
+			kv = append(kv, &dns.SVCBIPv6Hint{Hint: g.v6})
 		}
-		https = append(https, rec)
+		https = append(https, &dns.HTTPS{SVCB: dns.SVCB{Hdr: hdr(dns.TypeHTTPS), Priority: 1, Target: ".", Value: kv}})
 	}
-	leaf(o.name, "HTTPS", https)
+	_ = leaf(o.name, https)
 	// _acme-challenge: the live texts of members answered at the name.
-	var texts []string
+	var texts []dns.RR
 	for _, c := range recs.challenges {
 		if c.Attached == nil || !c.Name().Equal(o.name) || !answered[string(c.Writer())] || !c.Live(now.Unix()) {
 			continue
@@ -754,10 +852,10 @@ func (r *Renderer) memberLeaves(o *nameOutcome, recs *records, ttl uint32, now t
 			continue
 		}
 		for _, tx := range ch.Texts {
-			texts = append(texts, `"`+tx+`"`)
+			texts = append(texts, &dns.TXT{Hdr: hdr(dns.TypeTXT), Txt: []string{tx}})
 		}
 	}
-	leaf(append(zonerec.Name{"_acme-challenge"}, o.name...), "TXT", texts)
+	_ = leaf(append(zonerec.Name{"_acme-challenge"}, o.name...), texts)
 	return out
 }
 

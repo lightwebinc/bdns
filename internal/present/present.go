@@ -564,3 +564,42 @@ func Records(l *zonerec.Leaf) []string {
 	}
 	return out
 }
+
+// RecordSet is one record set at name built from records as the DNS library
+// holds them, not from text: each record's data is packed to the wire and
+// read into parts, so nothing a value holds can become another field or
+// record. The records' own owner names and TTLs are not read; duplicates
+// are dropped.
+func RecordSet(name zonerec.Name, ttl uint32, rrs []dns.RR) (*zonerec.Leaf, error) {
+	if len(rrs) == 0 {
+		return nil, errors.New("a record set needs at least one record")
+	}
+	leaf := &zonerec.Leaf{Name: append(zonerec.Name(nil), name...), Type: rrs[0].Header().Rrtype, TTL: ttl}
+	seen := map[string]bool{}
+	for i, rr := range rrs {
+		h := rr.Header()
+		if h.Rrtype != leaf.Type {
+			return nil, fmt.Errorf("record %d is a %s in a %s record set", i+1, TypeName(h.Rrtype), TypeName(leaf.Type))
+		}
+		h.Name, h.Class, h.Ttl = relative, dns.ClassINET, ttl
+		d, err := data(rr, relative)
+		if err != nil {
+			return nil, fmt.Errorf("record %d: %w", i+1, err)
+		}
+		b, err := d.Encode()
+		if err != nil {
+			return nil, fmt.Errorf("record %d: %w", i+1, err)
+		}
+		if !seen[string(b)] {
+			seen[string(b)] = true
+			leaf.Data = append(leaf.Data, d)
+		}
+	}
+	if err := leaf.SortData(); err != nil {
+		return nil, err
+	}
+	if _, err := leaf.Encode(); err != nil {
+		return nil, err
+	}
+	return leaf, nil
+}

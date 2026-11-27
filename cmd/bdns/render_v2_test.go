@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -286,9 +287,12 @@ func webPort(t *testing.T) int {
 	return 0
 }
 
-// sites is the test's bweb side: one site's record. Its advertisements
-// are none: every name here is a grant name.
-type sites struct{ site *siterec.Site }
+// sites is the test's bweb side: one site's record and its
+// advertisements.
+type sites struct {
+	site *siterec.Site
+	ads  []*siterec.Advertisement
+}
 
 func (s *sites) Site(_ context.Context, id [32]byte) (*siterec.Site, error) {
 	if s.site == nil || s.site.Site != id {
@@ -298,7 +302,7 @@ func (s *sites) Site(_ context.Context, id [32]byte) (*siterec.Site, error) {
 }
 
 func (s *sites) Ads(context.Context, [32]byte, int64) ([]*siterec.Advertisement, error) {
-	return nil, nil
+	return s.ads, nil
 }
 
 // setID is the record set of an origin, as bdns show reads it.
@@ -599,5 +603,83 @@ func TestRenderGuard(t *testing.T) {
 	}, nil)
 	if not, _ := both(t, a, b, "example.com"); len(not) != 0 || !strings.Contains(a.zone("example.com"), "www 300 IN A 192.0.2.80\n") {
 		t.Fatalf("after a good state: %v\n%s", not, a.zone("example.com"))
+	}
+}
+
+// An advert name whose advertisement names a host: each address the host
+// name resolves to is challenged on its own, dialed at that address, and
+// only the one that passes is answered. Then the zone's record host stops
+// answering records questions: the zone stays as it was for
+// last_good_seconds, and past that its member names answer no member.
+func TestRenderAdvertPinned(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	r.fund()
+	com := created(t, "example.com", r.ok("create", "-domain", "example.com"))
+	r.ok("set", "@", "3600", "NS", "ns1")
+	r.ok("set", "ns1", "300", "A", "192.0.2.53")
+	siteID := [32]byte{0xb3, 0x0c}
+	binding := `"v=bweb1 site=` + hex.EncodeToString(siteID[:]) + `"`
+	r.ok("set", "_bweb.shop", "300", "TXT", binding)
+	r.ok("set", "_bweb.www", "300", "TXT", binding)
+	r.hand("", "", func(leaves []*zonerec.Leaf) []*zonerec.Leaf {
+		adv, err := (&zonerec.MemberRule{Rule: zonerec.RuleAdvert}).Leaf(zonerec.Name{"shop"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant, err := (&zonerec.MemberRule{Rule: zonerec.RuleGrant, Keys: [][]byte{zonetest.NewParty(t, 0x21).ID}}).Leaf(zonerec.Name{"www"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(leaves, adv, grant)
+	}, nil)
+	port := webPort(t)
+	good := &webServer{t: t, addr: net.JoinHostPort("127.0.0.2", strconv.Itoa(port))}
+	bad := &webServer{t: t, addr: net.JoinHostPort("127.0.0.5", strconv.Itoa(port))}
+	good.start()
+	bad.start()
+	bad.setWrong(true)
+	s3 := fakeS3(t, "site-bucket")
+	src := &sites{site: &siterec.Site{Site: siteID, Bucket: "site-bucket", Hosts: []string{"shop.example.com"}, Index: "index.html", Public: true},
+		ads: []*siterec.Advertisement{{Host: zonetest.NewParty(t, 0x41).ID, Site: siteID, URL: "http://shop.test:" + strconv.Itoa(port)}}}
+	n := r.node(filepath.Join(t.TempDir(), "a"), []zoneArg{com}, func(cfg map[string]any) {
+		cfg["members"] = map[string]any{"allow_ranges": []string{"127.0.0.0/8"}, "last_good_seconds": 120,
+			"store":     map[string]any{"endpoint": s3.URL, "access_key": "key", "secret": "secret"},
+			"challenge": map[string]any{"port": port, "samples": 3, "first_byte_ms": 5000, "budget_seconds": 10}}
+	})
+	n.r.Sites = src
+	n.r.Resolve = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host != "shop.test" {
+			return nil, errors.New("no such host")
+		}
+		return []netip.Addr{netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("127.0.0.5")}, nil
+	}
+	if not := n.pass(); len(not) != 0 {
+		t.Fatalf("not rendered: %v\n%v", not, n.logs.lines())
+	}
+	file := n.zone("example.com")
+	if !strings.Contains(file, "shop 60 IN A 127.0.0.2\n") || strings.Contains(file, "127.0.0.5") {
+		t.Fatalf("the advert name answers an address whose own challenge failed:\n%s\n%v", file, n.logs.lines())
+	}
+	if m := n.metrics(); metric(m, `bdns_render_challenges_total{result="passed",zone="example.com"}`) != 1 ||
+		metric(m, `bdns_render_challenges_total{result="failed",zone="example.com"}`) != 1 {
+		t.Fatalf("one challenge for each address:\n%v", n.logs.lines())
+	}
+
+	// The record host stops answering records questions.
+	r.eng.mu.Lock()
+	r.eng.lookupFail = func(q []byte) bool { return bytes.Contains(q, []byte(`"kind":"members"`)) }
+	r.eng.mu.Unlock()
+	r.now = r.now.Add(61 * time.Second)
+	if not := n.pass(); not["example.com"] != render.ReasonUnreachable || n.zone("example.com") != file {
+		t.Fatalf("within the bound: %v\n%s", not, n.zone("example.com"))
+	}
+	r.now = r.now.Add(70 * time.Second)
+	if not := n.pass(); len(not) != 0 {
+		t.Fatalf("past the bound: %v", not)
+	}
+	file = n.zone("example.com")
+	if strings.Contains(file, "shop 60 IN A") || !strings.Contains(file, `www 60 IN CAA 0 issue ";"`+"\n") {
+		t.Fatalf("past the bound, a member name answers a member, or a grant name lacks its CAA:\n%s", file)
 	}
 }

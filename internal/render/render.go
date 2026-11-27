@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sort"
 	"strings"
@@ -81,6 +82,9 @@ type Renderer struct {
 	// Sites reads a bound site's record and advertisements: ls_bweb on the
 	// configured hosts unless a test sets another before Start.
 	Sites SiteSource
+	// Resolve gives the addresses of an advertisement's host name: the
+	// system resolver unless a test sets another before Start.
+	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	// ref is the challenge's reference store, nil when none is configured.
 	ref challenge.Reference
 	// hmu guards health, prepared, siteBuckets and logged: zones are judged
@@ -128,6 +132,9 @@ func New(c *Config) (*Renderer, error) {
 	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, flushed: map[string]string{}, Now: time.Now,
 		health: map[string]health{}, prepared: map[string]*prepared{}, siteBuckets: map[[32]byte]string{}, logged: map[string]string{}}
 	r.Sites = &lsBweb{hosts: c.Hosts, headers: hc}
+	r.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
 	if c.Members.Store.Endpoint != "" {
 		ref, err := NewS3Ref(c.Members.Store)
 		if err != nil {

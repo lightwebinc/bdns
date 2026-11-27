@@ -43,6 +43,8 @@ type engine struct {
 	fail func(tx *transaction.Transaction) bool
 	// strip, when set, rewrites the BEEF a lookup answers an output with.
 	strip func(beef []byte) []byte
+	// lookupFail, when set, answers 503 to a lookup whose raw query it names.
+	lookupFail func(query []byte) bool
 
 	rmu   sync.Mutex
 	rows  map[transaction.Outpoint]*bmodule.Output
@@ -201,6 +203,10 @@ func (e *engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.Unmarshal(body, &q); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if e.lookupFail != nil && e.lookupFail(q.Query) {
+			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
 		}
 		ans, err := e.ls.Lookup(r.Context(), &lookup.LookupQuestion{Service: q.Service, Query: q.Query})
