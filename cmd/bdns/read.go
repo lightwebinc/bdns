@@ -318,6 +318,7 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		Lapse    uint64     `json:"lapse"`
 		Genesis  string     `json:"genesis"`
 		Owner    string     `json:"owner"`
+		Guard    string     `json:"guard,omitempty"`
 		Count    uint64     `json:"count"`
 		Root     string     `json:"root"`
 		Accepts  []string   `json:"accepts,omitempty"`
@@ -328,7 +329,7 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		Leaves   []leafView `json:"leaves"`
 	}{Zone: hex.EncodeToString(r.Zone[:]), Chain: string(st.Chain), Topic: zonerec.Topic(r.Zone), Host: r.Host, Seq: st.Seq(),
 		Token: s.Outpoint().String(), Mined: s.Mined, Height: s.Height, Lapse: st.Lapse(), Genesis: hex.EncodeToString(st.Genesis()),
-		Owner: hex.EncodeToString(st.Owner()), Count: st.Count(), Root: hex.EncodeToString(root[:]), Leaves: []leafView{}}
+		Owner: hex.EncodeToString(st.Owner()), Guard: hex.EncodeToString(st.Guard()), Count: st.Count(), Root: hex.EncodeToString(root[:]), Leaves: []leafView{}}
 	if st.Set != nil {
 		for _, a := range st.Set.Accepts {
 			view.Accepts = append(view.Accepts, hex.EncodeToString(a[:]))
@@ -376,6 +377,9 @@ func (c *cli) cmdShow(ctx context.Context, args []string) error {
 		c.printf("%-8s no: believed until %s", "mined", time.Unix(int64(view.Lapse), 0).UTC().Format(time.RFC3339)) //nolint:gosec // at most 2^53 - 1
 	}
 	c.printf("%-8s %s", "owner", view.Owner)
+	if view.Guard != "" {
+		c.printf("%-8s %s", "guard", view.Guard)
+	}
 	if st.Set != nil {
 		c.printf("%-8s %s", "accepts", strings.Join(view.Accepts, " "))
 	} else {

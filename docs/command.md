@@ -24,9 +24,10 @@ take no lock.
 | --- | --- |
 | `config.json` | the chain view, the settlement leg, the header source, the overlay hosts, the pool's depths |
 | `wallet/` | the identity (`identity.json`) and its coin (`wallet.json`) |
-| `state.json` | the pool of ready outputs and the chains this home writes |
+| `state.json` | the pool of ready outputs, the chains this home writes, and a web host's host record and the records it renews |
 | `objects/` | each state's leaves object, named by its SHA-256 |
 | `pieces/` | the carriers of the latest two states' leaves pieces |
+| `records/` | a web host's: the latest carrier of each record it renews |
 | `lock` | held by the process that has the home open |
 
 Back up the home. The wallet is the identity that every chain it mints is
@@ -42,6 +43,7 @@ An unknown key is refused.
 | `arcade_key` | the bearer token of an arcade or ARC leg | none |
 | `chain` | the chain view: `woc:main`, `woc:test` or `asset:URL` (a node) | `woc:<network>` |
 | `fee` | the miner fee policy, as bcommon's fee block | 100 satoshis per 1,000 bytes |
+| `guard` | where the guard key is when `-guard` names none: a key file or a wallet URL (section 4, guard). Kept here, the guard is on the home's machine: it then guards against a theft of the wallet alone | none |
 | `headers` | the header source that proofs are checked against | `woc:<network>` |
 | `hosts` | the overlay hosts: every state is submitted to each, and a read asks the first that answers | none |
 | `lapse_seconds` | how long a state is believed before it mines (spec section 5, `lapse`) | 21600 |
@@ -113,22 +115,29 @@ it needs, the command stops at once with exit code 4 and the depths.
 | record set leaves output | key id `leaves`, record set protocol | the carrier of one leaves piece (one for each 128 KiB of a state's leaves object) | 16 |
 | origin leaves output | key id `leaves`, origin protocol | the carrier of one leaves piece | 16 |
 | fee coin | the wallet's own key | every token after a chain's first | 8 |
+| attach output | key id `attach`, protocol `[1, "bdns member"]` | the carrier of one member, finding or challenge a web host writes or renews (section 5) | 0 |
+| host output | key id `host`, protocol `[1, "bdns member"]` | the carrier of one host record | 0 |
 
 `bdns fund` makes them all in one transaction, a **split**, paid for by the
 wallet's largest coin. The outputs are ready once the split has a block:
 `bdns fund`, `bdns pool` and every publishing command ask for its proof
 once and take it. A chain output
 holds `pool.chain_sats` satoshis (default 1000), a fee coin `pool.fee_sats`
-(default 1000) and a leaves output 1.
+(default 1000), and a leaves, attach or host output 1.
+
+A publisher's home needs no attach or host output; a web host's sets
+`pool.attach` and `pool.host` (section 5).
 
 The `pool` block of `config.json`:
 
 ```json
 {
   "pool": {
+    "attach": 0,
     "chain_sats": 1000,
     "fee_sats": 1000,
     "fees": 8,
+    "host": 0,
     "leaves_origin": 16,
     "leaves_record_set": 16,
     "origins": 2,
@@ -180,7 +189,7 @@ making a key file.
 ```text
 bdns fund [-txid TXID | -beef FILE | -blocks N | -from H [-to H]] [-wait D]
           [-no-split] [-record-sets N] [-origins N] [-leaves-record-set N]
-          [-leaves-origin N] [-fees N]
+          [-leaves-origin N] [-fees N] [-attach N] [-host N]
 ```
 
 Takes a payment to the fund address into the wallet, then tops the pool up
@@ -212,6 +221,7 @@ a block. With `-json`, one object:
 ```json
 {"record_sets":{"ready":1,"pending":0},"origins":{"ready":2,"pending":0},
  "leaves_record_set":{"ready":16,"pending":0},"leaves_origin":{"ready":16,"pending":0},
+ "attach":{"ready":0,"pending":0},"host":{"ready":0,"pending":0},
  "fees":{"ready":9,"pending":0},"wallet":{"outputs":9,"satoshis":9999996753}}
 ```
 
@@ -265,8 +275,8 @@ line among them.
 ### set, delete
 
 ```text
-bdns set    [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] NAME TTL TYPE RECORD...
-bdns delete [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] NAME [TYPE]
+bdns set    [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME TTL TYPE RECORD...
+bdns delete [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME [TYPE]
 ```
 
 `set` writes one record set in zone file form, one argument for each
@@ -312,12 +322,13 @@ Names are read in lower case.
 section 8 (C1 to C7), and then to C3 to C7 over what each origin of this
 home would answer with it (section 6). A state a check refuses is not
 signed: the command prints the check and its label, takes nothing from
-the pool, and exits with code 5.
+the pool, and exits with code 5. So is a protected change of a chain with
+a guard that the guard does not sign (guard, below).
 
 ### import
 
 ```text
-bdns import [-zone ID | -origin ID] [-scope ORIGIN] [-domain NAME] [-wait D] ZONEFILE
+bdns import [-zone ID | -origin ID] [-scope ORIGIN] [-domain NAME] [-wait D] [-guard KEY] ZONEFILE
 ```
 
 Reads an RFC 1035 master file for the domain into one new state. It
@@ -328,6 +339,104 @@ SOA, RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY records are
 left out, with a note for each type: a renderer writes them. NS records
 at the apex are kept. `$INCLUDE` is not followed, and the records of one
 name and type must share one TTL.
+
+### grant, advert
+
+```text
+bdns grant  [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME KEY...
+bdns grant  -drop [flags] NAME [KEY...]
+bdns advert [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME
+```
+
+A name with a **member rule** (spec section 4.1) answers its members'
+addresses, decided by the renderer at every pass ([render.md](render.md)
+section 5), and has no A, AAAA or CNAME record of its own: delete those
+first, or check C7 refuses the state.
+
+| Command | Member rule at NAME |
+| --- | --- |
+| `grant NAME KEY...` | `grant`: the keys are added to the ones NAME grants. The renderer answers members whose writer is a listed key |
+| `grant -drop NAME KEY...` | the keys are taken off the grant; with none left, the rule is removed |
+| `grant -drop NAME` | the rule is removed, `grant` or `advert`: NAME answers no member |
+| `advert NAME` | `advert`: the live bweb servers that advertise the site NAME is bound to |
+
+A key is 66 hexadecimal digits: a web host's writer key, which its home
+prints as `writer` (section 5). The flags place the rule as `set` does, so
+one origin may grant other keys than its siblings (`-scope`, or `-origin`).
+
+**`advert` is the unprotected mode** (B1), and the command says so every
+time, in these words:
+
+```text
+warning: shop.example.com is an advert name, the unprotected mode. It answers any
+bweb server that advertises the site bound at _bweb.shop.example.com and passes the
+renderer's challenge: servers you did not choose, whose operators you do
+not know. A reader that cannot verify what it is served may reach them.
+Its CAA is yours alone to set, and no CAA allows any authority. A grant
+name (bdns grant) answers only the writers you list.
+```
+
+### bind
+
+```text
+bdns bind [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] [-ttl N] NAME SITE
+bdns bind -drop [flags] NAME
+```
+
+Writes the binding of NAME to a bweb site, `_bweb.<NAME> TXT "v=bweb1
+site=<SITE>"` (spec section 11), SITE the site's identifier in 64
+hexadecimal digits, TTL 300 unless `-ttl`. It replaces NAME's binding.
+`-drop` removes it, and a member name with no binding answers no member.
+
+### guard
+
+```text
+bdns guard new  FILE
+bdns guard set  [-zone ID | -origin ID] [-guard KEY] [-wait D] NEWKEY
+bdns guard drop [-zone ID | -origin ID] [-guard KEY] [-wait D]
+```
+
+The **guard** (spec section 5.1) is a second key. Once a chain names one,
+a state that changes a protected name needs the guard's signature as well
+as the owner's: a thief of the home alone cannot move a name to his own
+site or servers. The protected names are every `_bweb` name, CAA, member
+rules, the NS at the apex and a TXT at a wildcard name; the guard itself
+is protected too, so changing or dropping it needs it.
+
+The home never holds the guard. `-guard KEY` (or `guard` in
+`config.json`) names where it is, read for the one signature a command
+needs:
+
+| KEY | The guard is |
+| --- | --- |
+| a file | a private key, 64 hexadecimal digits on one line, mode 0600 or tighter (`bdns guard new` makes one). Kept on a removable disk or another machine, it is on this one only while a protected change is signed |
+| `http://127.0.0.1:PORT` | a BRC-100 wallet on this machine, a desktop wallet say: the guard is its identity key, and it is asked for the signature |
+
+`guard new FILE` makes a key file, never over an existing one, and prints
+its public key. `guard set NEWKEY` names a guard on the record set (or
+with `-origin`, on an origin). NEWKEY is a public key, a key file or a
+wallet URL. An origin's own leaves win over its record set's (spec
+section 6), so a publisher that protects a name guards the record set and
+each origin. `guard drop` removes it.
+
+**A protected change without the guard is refused, by name.** Every
+command that writes a state (`set`, `delete`, `import`, `grant`,
+`advert`, `bind`, `guard`) compares the protected leaves and the guard of
+the new state with the latest state's. When the chain names a guard and
+they differ, the command reads the guard key, checks that it is the
+chain's guard, signs, and holds the state to the guard check before
+anything is sent. With no guard key, or another key, it exits with code
+5, signs nothing, and names what the change touches:
+
+```text
+bdns: refused: record set 5d1c7f0a9b3e has a guard, and this changes a protected name:
+_bweb.www.example.com TXT. The guard key must sign it too: -guard FILE or -guard URL;
+nothing was signed
+```
+
+A change of an unprotected name needs no guard. `bdns show` prints the
+chain's guard. A lost guard key cannot change a protected name again, nor
+the guard: back it up as the wallet is.
 
 ### confirm
 
@@ -465,3 +574,133 @@ keeps for it, as `set -scope` does.
 state token's BEEF. `prove -verify` holds a kept proof to the state record
 a kept BEEF carries; it needs no home, and does not check the state's
 place in its chain.
+
+## 5. A web host
+
+A web host serves a site under its publisher's name: the publisher grants
+the host's key (`bdns grant`), and the host's own home writes where its
+server answers and offers it for the name. A host's home is a home like
+any other (`bdns init`, `bdns fund`), and holds no chain.
+
+### The writer key and the funding
+
+**The writer is the home's publisher key** (section 1): it signs each
+member, finding and challenge, and the host record names it as the host.
+So the key a publisher grants is that key, one home serves one host, and
+the identity appears in no record. Every command of this section prints
+it as `writer`.
+
+Each record rides a **carrier** (spec section 12.7), as a leaves piece
+does: a transaction that is never mined, spending one output of the
+home's pool, an attach output for a member, finding or challenge, a host
+output for a host record. Those outputs are made and mined ahead of time
+by `bdns fund` like every other (section 3): a record never makes its
+funding and never waits for a block (B36). A web host's `config.json`
+sets their depths:
+
+```json
+{"pool": {"attach": 64, "host": 8}}
+```
+
+A member is written again about every 30 minutes, so one name takes about
+48 attach outputs a day, and a host record 2 host outputs a day for each
+zone. A carrier's BEEF holds the split it spends, and a split holds at
+most 1,000 outputs.
+
+### host
+
+```text
+bdns host [-addr IP,...] [-port N] [-alpn LIST] [-ca DOMAIN] [-account URI]
+          [-methods LIST] [-location IATA]
+bdns host -drop
+```
+
+Sets this home's **host record** (spec section 10): the server's
+addresses, its HTTPS port (443 unless `-port`), ALPN protocols, the
+certificate authority's CAA domain, the account URI there, the ACME
+validation methods (RFC 8657) and an IATA metro code. The first needs
+`-addr`; later ones change only the fields their flags name. The record
+is held to the spec's rules before it is kept.
+
+A host record goes on the topic of a zone whose member names its host,
+after the member: a host refuses it before (`unnamed`). So `host` writes
+it on each zone where a member of this home names this host, and
+`member` writes it on a new zone after the member. `-drop` stops renewing
+it.
+
+### member
+
+```text
+bdns member [-host KEY] ZONE NAME
+bdns member -drop ZONE NAME
+```
+
+Writes a **member** of NAME (spec section 9): this home offers its host's
+addresses for NAME of ZONE, the identifier of the record set (or the
+origin) whose member rule grants NAME; `bdns create` prints both. NAME is
+relative to the zone's origin, `@` its apex. `-host KEY` names another
+host's key, whose own home writes the host record. A renderer answers the
+member's addresses only when its writer is granted, the host record is
+live, and its own challenge of the server passes ([render.md](render.md)
+section 5).
+
+`-drop` stops renewing the member, its challenges, and the host record on
+that zone when no other member of this home names it: each lapses at its
+expiry, within the hour. The publisher removes a member on sight with the
+next state (`bdns grant -drop`).
+
+### challenge
+
+```text
+bdns challenge ZONE NAME TEXT...
+bdns challenge -drop ZONE NAME
+```
+
+Writes 1 to 4 texts for `_acme-challenge.<NAME>` (spec section 9, kind
+challenge), each up to 255 base64url characters: the values an ACME
+`dns-01` validation asks for. A renderer answers them only while this
+home's member at NAME is answered, so the home must keep that member. A
+challenge lasts 10 minutes, and `bdns keep` renews it until `-drop`. An
+ACME client's hook runs `challenge` before the validation and
+`challenge -drop` after it.
+
+### finding
+
+```text
+bdns finding ZONE NAME HOST
+```
+
+Says that HOST, a host key behind NAME, fails (spec section 9). A
+renderer challenges that host at once; a finding removes nothing by
+itself. It is written once, lasts an hour, and is not renewed. A host
+keeps at most 16 live findings of one writer.
+
+### keep
+
+```text
+bdns keep [-interval D] [-once]
+```
+
+Keeps the home's records alive without a person: a daemon. Each pass,
+every 30 seconds unless `-interval`:
+
+1. tops the pool up, without waiting for the split's block, when the
+   attach or host outputs fall under half of `pool.attach` or
+   `pool.host`;
+2. writes again each member, host record and challenge with half its
+   lifetime or less left, members first, each with an expiry a minute
+   short of its bound (30 seconds for a challenge), so a host whose clock is a little behind still
+   admits it;
+3. sends each record's latest carrier to every host that has not taken
+   it.
+
+| Record | Expiry at most | Written again when less than this is left |
+| --- | --- | --- |
+| member | 1 hour | 30 minutes |
+| challenge | 10 minutes | 5 minutes |
+| host record | 1 day | 12 hours |
+
+The home is open only during a pass, so `member`, `host` and `challenge`
+run between passes. `-once` runs one pass, and exits with code 7 when a
+host did not take a record. Run it under the service manager beside the
+web server.

@@ -300,21 +300,49 @@ func (h *home) place(zone, origin, scope string) (*place, error) {
 	return p, nil
 }
 
+// target is the flags every write takes: the place it goes to, how long it
+// waits for the latest state to mine, and where the guard key is.
+type target struct {
+	home                *string
+	zone, origin, scope *string
+	wait                *time.Duration
+	guard               *string
+}
+
+// targetFlags adds the write flags to fs. A chain-wide write (the guard)
+// takes no -scope.
+func targetFlags(fs *flags, scoped bool) *target {
+	t := &target{home: fs.home, scope: new(string)}
+	t.zone = fs.String("zone", "", "the record set: its identifier, or an origin's domain")
+	t.origin = fs.String("origin", "", "an origin's own leaves: its identifier or its domain")
+	if scoped {
+		t.scope = fs.String("scope", "", "the leaves scoped to one origin: its identifier or its domain")
+	}
+	t.wait = fs.Duration("wait", 0, "wait this long for the latest state to mine (default: do not wait)")
+	t.guard = fs.String("guard", "", "the guard key, for a protected change: a key file or a wallet URL (default config.json guard)")
+	return t
+}
+
+// guardChange is a write's change of the chain's guard: key nil drops it.
+type guardChange struct{ key []byte }
+
 // write publishes the place's chain with its leaves changed by edit, which
-// reports whether anything changed.
-func (c *cli) write(ctx context.Context, home, zone, origin, scope string, wait time.Duration,
+// reports whether anything changed, and its guard changed by g when g is
+// not nil. A protected change of a chain that has a guard is signed by the
+// guard too, or refused before anything is signed (guard.go).
+func (c *cli) write(ctx context.Context, t *target, g *guardChange,
 	edit func(h *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error)) error {
-	h, err := c.open(ctx, home)
+	h, err := c.open(ctx, *t.home)
 	if err != nil {
 		return err
 	}
 	defer h.close()
 	h.ready(ctx)
-	p, err := h.place(zone, origin, scope)
+	p, err := h.place(*t.zone, *t.origin, *t.scope)
 	if err != nil {
 		return err
 	}
-	if err := h.settled(ctx, p.id, p.c, wait); err != nil {
+	if err := h.settled(ctx, p.id, p.c, *t.wait); err != nil {
 		return err
 	}
 	if p.c = h.st.Chains[p.id]; p.c == nil {
@@ -324,9 +352,21 @@ func (c *cli) write(ctx context.Context, home, zone, origin, scope string, wait 
 	if err != nil {
 		return err
 	}
-	leaves, changed, err := edit(h, p, leaves)
+	before := append([]*zonerec.Leaf(nil), leaves...)
+	tip, _, err := h.tipState(p.c)
 	if err != nil {
 		return err
+	}
+	changed := false
+	if edit != nil {
+		if leaves, changed, err = edit(h, p, leaves); err != nil {
+			return err
+		}
+	}
+	guard := tip.Guard()
+	if g != nil {
+		changed = changed || !bytes.Equal(guard, g.key)
+		guard = g.key
 	}
 	if !changed {
 		c.printf("no change: the latest state holds exactly this")
@@ -336,8 +376,22 @@ func (c *cli) write(ctx context.Context, home, zone, origin, scope string, wait 
 	if err != nil {
 		return err
 	}
+	if d.set != nil {
+		d.set.Guard = guard
+	} else {
+		d.origin.Guard = guard
+	}
+	signer, err := h.guardFor(ctx, p, *t.guard, tip.Guard(), before, guard, leaves)
+	if err != nil {
+		return err
+	}
 	if err := h.prepare(d); err != nil {
 		return err
+	}
+	if signer != nil {
+		if err := h.guardSign(ctx, d, signer, tip, before); err != nil {
+			return err
+		}
 	}
 	return h.publish(ctx, []*draft{d})
 }
@@ -348,7 +402,7 @@ func sameLeaf(a, b *zonerec.Leaf) bool {
 	return err1 == nil && err2 == nil && bytes.Equal(x, y)
 }
 
-const setSynopsis = `set [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] NAME TTL TYPE RECORD...
+const setSynopsis = `set [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME TTL TYPE RECORD...
 
 Write one record set in zone file form, one argument for each record:
 
@@ -363,10 +417,7 @@ answers.`
 
 func (c *cli) cmdSet(ctx context.Context, args []string) error {
 	fs := c.flagSet("set", setSynopsis)
-	zone := fs.String("zone", "", "the record set: its identifier, or an origin's domain")
-	origin := fs.String("origin", "", "write an origin's own leaves: its identifier or its domain")
-	scope := fs.String("scope", "", "scope the leaf to one origin: its identifier or its domain")
-	wait := fs.Duration("wait", 0, "wait this long for the latest state to mine (default: do not wait)")
+	t := targetFlags(fs, true)
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -374,7 +425,7 @@ func (c *cli) cmdSet(ctx context.Context, args []string) error {
 	if len(rest) < 4 {
 		return usagef("set NAME TTL TYPE RECORD...")
 	}
-	return c.write(ctx, *fs.home, *zone, *origin, *scope, *wait, func(_ *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error) {
+	return c.write(ctx, t, nil, func(_ *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error) {
 		leaf, err := present.Leaf(rest[0], rest[1], rest[2], rest[3:], p.domain)
 		if err != nil {
 			return nil, false, usagef("%v", err)
@@ -394,17 +445,14 @@ func (c *cli) cmdSet(ctx context.Context, args []string) error {
 	})
 }
 
-const deleteSynopsis = `delete [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] NAME [TYPE]
+const deleteSynopsis = `delete [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME [TYPE]
 
 Remove the record set of a name and type, or with no type every record
 set of the name, in the place the flags name (as bdns set).`
 
 func (c *cli) cmdDelete(ctx context.Context, args []string) error {
 	fs := c.flagSet("delete", deleteSynopsis)
-	zone := fs.String("zone", "", "the record set: its identifier, or an origin's domain")
-	origin := fs.String("origin", "", "an origin's own leaves: its identifier or its domain")
-	scope := fs.String("scope", "", "the leaves scoped to one origin: its identifier or its domain")
-	wait := fs.Duration("wait", 0, "wait this long for the latest state to mine (default: do not wait)")
+	t := targetFlags(fs, true)
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -412,7 +460,7 @@ func (c *cli) cmdDelete(ctx context.Context, args []string) error {
 	if len(rest) < 1 || len(rest) > 2 {
 		return usagef("delete NAME [TYPE]")
 	}
-	return c.write(ctx, *fs.home, *zone, *origin, *scope, *wait, func(_ *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error) {
+	return c.write(ctx, t, nil, func(_ *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error) {
 		name, err := present.Owner(rest[0], p.domain)
 		if err != nil {
 			return nil, false, usagef("%v", err)
@@ -437,7 +485,7 @@ func (c *cli) cmdDelete(ctx context.Context, args []string) error {
 	})
 }
 
-const importSynopsis = `import [-zone ID | -origin ID] [-scope ORIGIN] [-domain NAME] [-wait D] ZONEFILE
+const importSynopsis = `import [-zone ID | -origin ID] [-scope ORIGIN] [-domain NAME] [-wait D] [-guard KEY] ZONEFILE
 
 Read an RFC 1035 master file for the domain into one new state. It
 replaces every leaf of the place the flags name (as bdns set) and leaves
@@ -447,11 +495,8 @@ origin.`
 
 func (c *cli) cmdImport(ctx context.Context, args []string) error {
 	fs := c.flagSet("import", importSynopsis)
-	zone := fs.String("zone", "", "the record set: its identifier, or an origin's domain")
-	origin := fs.String("origin", "", "an origin's own leaves: its identifier or its domain")
-	scope := fs.String("scope", "", "the leaves scoped to one origin: its identifier or its domain")
+	t := targetFlags(fs, true)
 	domain := fs.String("domain", "", "the domain the file is for (default: the one the home keeps)")
-	wait := fs.Duration("wait", 0, "wait this long for the latest state to mine (default: do not wait)")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -463,7 +508,7 @@ func (c *cli) cmdImport(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return c.write(ctx, *fs.home, *zone, *origin, *scope, *wait, func(_ *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error) {
+	return c.write(ctx, t, nil, func(_ *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error) {
 		if dom == "" {
 			dom = p.domain
 		}

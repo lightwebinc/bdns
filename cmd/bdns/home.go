@@ -67,6 +67,9 @@ type Config struct {
 	Chain string `json:"chain,omitempty"`
 	// Fee is the miner fee policy; absent is 100 satoshis per 1,000 bytes.
 	Fee *feepolicy.Config `json:"fee,omitempty"`
+	// Guard is where the guard key is when -guard names none: a key file
+	// or a BRC-100 wallet's URL (guard.go). Empty: -guard names it.
+	Guard string `json:"guard,omitempty"`
 	// Headers is the header source proofs are checked against; empty is
 	// woc:<network>.
 	Headers string `json:"headers,omitempty"`
@@ -261,6 +264,10 @@ type State struct {
 	// Spent are outputs a dropped transaction took that the network shows
 	// spent by another: they are handed out to nothing again.
 	Spent []SpentElsewhere `json:"spent,omitempty"`
+	// Web is this home's host record, a web host's (webhost.go); Records
+	// are the attached and host records it writes and renews.
+	Web     *HostSpec `json:"web_host,omitempty"`
+	Records []*Rec    `json:"records,omitempty"`
 }
 
 // home is an opened home. It holds the directory until close.
