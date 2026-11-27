@@ -5,6 +5,15 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Fixed
+
+- Organization grants (`members.org`): an allow kept through a failed read
+  stands only while no later organization token is verified, so hosts
+  that withhold a revoking token's policy set cannot keep a revoked
+  writer; no host answering a writer's grants is a failed read, not a
+  cached deny; a view never goes back to an earlier token; the caches are
+  bounded; `last_good_seconds` 0 keeps no allow at all.
+
 ### Added
 
 - A grant may name a borg organization (spec section 4.1, member rule byte

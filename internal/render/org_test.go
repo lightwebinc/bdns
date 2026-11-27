@@ -159,7 +159,7 @@ func TestOrgReaderOutage(t *testing.T) {
 	}
 	// A view read 11 s ago: kept for a writer with an allow, read again
 	// for a writer denied, so a writer just granted waits deny_seconds.
-	o.views[hall+"|"+fmt.Sprintf("%x", org)] = &orgView{view: &reader.OrgView{Token: &borgrec.Org{Seq: 4}}, at: clock.Add(-11 * time.Second)}
+	o.views[hall+"|"+fmt.Sprintf("%x", org)] = &orgView{view: &reader.OrgView{ChainView: &reader.ChainView{Hall: hall, Org: org}, Token: &borgrec.Org{Seq: 4}}, at: clock.Add(-11 * time.Second)}
 	o.failed = map[string]orgFailure{}
 	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0206|"+perm] = orgAnswer{allow: true, seq: 4, at: clock.Add(-11 * time.Second)}
 	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0205|"+perm] = orgAnswer{allow: false, seq: 4, at: clock.Add(-11 * time.Second)}
@@ -169,6 +169,22 @@ func TestOrgReaderOutage(t *testing.T) {
 	}
 	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 5}, perm); ok || err == nil || asks == n {
 		t.Fatalf("a deny past deny_seconds reads the token again: %v %v, %d asks", ok, err, asks-n)
+	}
+	// No host answers the grants: a failed read. An allow of the same seq
+	// stands; one of an earlier seq, a later token verified, never does;
+	// with staleFor zero none does.
+	o.views[hall+"|"+fmt.Sprintf("%x", org)] = &orgView{view: &reader.OrgView{ChainView: &reader.ChainView{Hall: hall, Org: org}, Token: &borgrec.Org{Seq: 4}}, at: clock}
+	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0204|"+perm] = orgAnswer{allow: true, seq: 4, at: clock.Add(-31 * time.Second)}
+	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0203|"+perm] = orgAnswer{allow: true, seq: 3, at: clock.Add(-31 * time.Second)}
+	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 4}, perm); !ok || !errors.Is(err, ErrOrgStale) {
+		t.Fatalf("grants unanswered, same seq: %v %v", ok, err)
+	}
+	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 3}, perm); ok || err == nil || errors.Is(err, ErrOrgStale) {
+		t.Fatalf("an allow of an earlier seq: %v %v", ok, err)
+	}
+	o.staleFor = 0
+	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 4}, perm); ok || err == nil {
+		t.Fatalf("staleFor zero: %v %v", ok, err)
 	}
 	// No spend source: nothing is current.
 	o.spends = nil

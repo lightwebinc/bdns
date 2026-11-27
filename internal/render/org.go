@@ -105,8 +105,11 @@ func (o *orgReader) Allows(ctx context.Context, hall string, org, subject []byte
 	a, seen := o.answers[ak]
 	o.mu.Unlock()
 	// fail is a read that failed: an allow read within staleFor stands.
+	// An allow stands only at the seq it was read at: once a later token
+	// is verified, an allow of an earlier one is never answered, so a host
+	// set that withholds a revoking policy set cannot keep it.
 	fail := func(err error) (bool, error) {
-		if seen && a.allow && now.Sub(a.at) <= o.staleFor {
+		if o.staleFor > 0 && seen && a.allow && now.Sub(a.at) <= o.staleFor && (v == nil || a.seq == v.view.Token.Seq) {
 			return true, fmt.Errorf("%w: %v", ErrOrgStale, err)
 		}
 		return false, err
@@ -129,14 +132,25 @@ func (o *orgReader) Allows(ctx context.Context, hall string, org, subject []byte
 			// of the hosts: it is not kept for the other zones.
 			if ctx.Err() == nil {
 				o.mu.Lock()
+				if len(o.failed) >= maxOrgAnswers {
+					clear(o.failed)
+				}
 				o.failed[vk] = orgFailure{err: err, at: now}
 				o.mu.Unlock()
 			}
 			return fail(err)
 		}
-		v = &orgView{view: ov, at: now}
 		o.mu.Lock()
-		o.views[vk] = v
+		// A read that lands after a later one keeps the later view.
+		if cur := o.views[vk]; cur != nil && cur.view.Token.Seq > ov.Token.Seq {
+			v = cur
+		} else {
+			v = &orgView{view: ov, at: now}
+			if len(o.views) >= maxOrgAnswers {
+				clear(o.views)
+			}
+			o.views[vk] = v
+		}
 		delete(o.failed, vk)
 		o.mu.Unlock()
 	}
@@ -151,6 +165,12 @@ func (o *orgReader) Allows(ctx context.Context, hall string, org, subject []byte
 		// The policy set the token commits to could not be read whole: a
 		// failed read, not a deny, and not kept as an answer.
 		return fail(errors.New("the organization's policy set could not be read whole"))
+	}
+	if !d.Allow && (ctx.Err() != nil || len(d.HostErr) >= len(o.client.Hosts) && len(d.Grants) == 0) {
+		// No host answered the writer's grants (or the caller's context
+		// ended the read): borg's reader folds that into "not-member" with
+		// no error. A failed read, not a deny, and not kept.
+		return fail(fmt.Errorf("no host answered the writer's grants (%d host errors)", len(d.HostErr)))
 	}
 	o.mu.Lock()
 	if len(o.answers) >= maxOrgAnswers {
