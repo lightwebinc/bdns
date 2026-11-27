@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -160,6 +161,230 @@ func TestMembersConfig(t *testing.T) {
 	ok := MembersConfig{LastGoodSeconds: &zero, AllowRanges: []string{"10.0.0.0/8"}, Checker: "http://[::1]:9180"}
 	if err := ok.check(); err != nil || *ok.LastGoodSeconds != 0 || len(ok.allow) != 1 {
 		t.Fatalf("%v %+v", err, ok)
+	}
+	// A checker URL carries no userinfo, query or fragment.
+	for _, u := range []string{"http://user:pw@127.0.0.1:9180", "http://user@127.0.0.1:9180", "http://127.0.0.1:9180?t=1",
+		"http://127.0.0.1:9180/?", "http://127.0.0.1:9180#x", "http://127.0.0.1:9180/#"} {
+		if err := (&MembersConfig{Checker: u}).check(); err == nil {
+			t.Fatalf("%s passed", u)
+		}
+	}
+	// A token file only its owner can read.
+	tok := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tok, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mc := MembersConfig{Checker: "http://127.0.0.1:9180", CheckerTokenFile: tok}
+	if err := mc.check(); err != nil || mc.token != "tok" {
+		t.Fatalf("0600: %v %q", err, mc.token)
+	}
+	for _, mode := range []os.FileMode{0o640, 0o604, 0o644} {
+		if err := os.Chmod(tok, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := (&MembersConfig{Checker: "http://127.0.0.1:9180", CheckerTokenFile: tok}).check(); err == nil {
+			t.Fatalf("%04o passed", mode)
+		}
+	}
+}
+
+// A question of more than 16 addresses is asked in requests of at most 16
+// and the answers merged, each verdict stamped when its answer arrived; a
+// request the checker cannot judge leaves its addresses without a verdict.
+func TestCheckerSplits(t *testing.T) {
+	site := [32]byte{0xab}
+	var asked [][]string
+	busy := -1 // the request answered 503
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addrs := r.URL.Query()["addr"]
+		asked = append(asked, addrs)
+		if len(asked)-1 == busy {
+			http.Error(w, `{"error": "busy"}`, http.StatusServiceUnavailable)
+			return
+		}
+		a := CheckAnswer{Site: r.URL.Query().Get("site")}
+		for _, s := range addrs {
+			a.Servers = append(a.Servers, Verdict{Address: s, Port: 80, Pass: true})
+		}
+		_ = json.NewEncoder(w).Encode(a)
+	}))
+	defer srv.Close()
+	clock := time.Unix(1000, 0)
+	c := &checker{base: srv.URL, client: srv.Client(), now: func() time.Time { clock = clock.Add(time.Second); return clock }}
+	var addrs []netip.Addr
+	for i := range 20 {
+		addrs = append(addrs, netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)}))
+	}
+	a, err := c.check(context.Background(), site, addrs, 80, false)
+	if err != nil || len(asked) != 2 || len(asked[0]) != 16 || len(asked[1]) != 4 || len(a.Servers) != 20 {
+		t.Fatalf("%v: asked %v, %d verdicts", err, asked, len(a.Servers))
+	}
+	if !a.Servers[0].received.Equal(time.Unix(1001, 0)) || !a.Servers[19].received.Equal(time.Unix(1002, 0)) {
+		t.Fatalf("stamped %v and %v", a.Servers[0].received, a.Servers[19].received)
+	}
+	asked, busy = nil, 1
+	a, err = c.check(context.Background(), site, addrs, 80, false)
+	if !errors.Is(err, ErrUnjudged) || a == nil || len(a.Servers) != 16 {
+		t.Fatalf("one request busy: %v %+v", err, a)
+	}
+	asked, busy = nil, 0
+	if a, err = c.check(context.Background(), site, addrs[:3], 80, false); !errors.Is(err, ErrUnjudged) || a != nil {
+		t.Fatalf("all busy: %v %+v", err, a)
+	}
+}
+
+// A grant name of 20 members asks the checker in two requests and answers
+// every member that passed; a host record's IPv4-mapped address is its IPv4
+// address, asked about once; an entry marked unjudged is not a failure,
+// and keeps the last verdict. An advert name's servers are one for each
+// URL and unmapped address.
+func TestMemberNameChecker(t *testing.T) {
+	site := [32]byte{0xef}
+	hexSite := fmt.Sprintf("%x", site)
+	var asked [][]string
+	unjudged := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a := CheckAnswer{Site: r.URL.Query().Get("site")}
+		if r.URL.Path == AdvertisedPath {
+			for _, s := range []string{"198.51.100.200", "::ffff:198.51.100.200", "198.51.100.200", "198.51.100.201"} {
+				a.Servers = append(a.Servers, Verdict{Address: s, Port: 443, URL: "https://www.example.com", Pass: true})
+			}
+			a.Servers = append(a.Servers, Verdict{Address: "198.51.100.200", Port: 443, URL: "https://b.example.com", Pass: true})
+			_ = json.NewEncoder(w).Encode(a)
+			return
+		}
+		addrs := r.URL.Query()["addr"]
+		asked = append(asked, addrs)
+		for _, s := range addrs {
+			// The checker answers addresses normalized: an IPv6 one in a
+			// spelling of its own, to be matched parsed.
+			out := s
+			if s == "2001:db8::1" {
+				out = "2001:0db8::0001"
+			}
+			a.Servers = append(a.Servers, Verdict{Address: out, Port: 80, Pass: !unjudged[s], Unjudged: unjudged[s], Reason: map[bool]string{true: "store busy"}[unjudged[s]]})
+		}
+		_ = json.NewEncoder(w).Encode(a)
+	}))
+	defer srv.Close()
+	clock := time.Unix(10000, 0)
+	cfg := &Config{Members: MembersConfig{Checker: srv.URL, AllowRanges: []string{"198.51.100.0/24", "2001:db8::/32"}}}
+	if err := cfg.Members.check(); err != nil {
+		t.Fatal(err)
+	}
+	r := &Renderer{cfg: cfg, health: map[string]health{}, logged: map[string]string{}, Now: func() time.Time { return clock }}
+	r.checker = newChecker(&cfg.Members, func() time.Time { return r.Now() })
+	www := zonerec.Name{"www"}
+	answer := []*zonerec.Leaf{txtLeaf(t, "_bweb.www", `"v=bweb1 site=`+hexSite+`"`)}
+	recs := &records{hosts: map[string]*zonerec.Host{}}
+	mr := &zonerec.MemberRule{Rule: zonerec.RuleGrant}
+	for i := range 20 {
+		writer, host := []byte{0x02, byte(i)}, []byte{0x03, byte(i)}
+		mr.Keys = append(mr.Keys, writer)
+		recs.members = append(recs.members, &zonerec.Kept{Names: host,
+			Attached: &zonerec.Attached{Kind: zonerec.KindMember, Writer: writer, Name: www, Expiry: 1 << 40}})
+		addrs := [][]byte{{198, 51, 100, byte(i + 1)}}
+		if i == 0 {
+			// IPv4-mapped twice over, and an IPv6 address.
+			addrs = append(addrs, netip.MustParseAddr("::ffff:198.51.100.1").AsSlice(), netip.MustParseAddr("2001:db8::1").AsSlice())
+		}
+		recs.hosts[string(host)] = &zonerec.Host{Host: host, Addresses: addrs, Port: 443}
+	}
+	st := &memberState{good: map[string]*lastGood{}, adverts: map[string]*advertSet{}}
+	grant := func() *nameOutcome {
+		return r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: mr}, map[string]bool{}, map[string]bool{}, clock)
+	}
+	o := grant()
+	if len(asked) != 2 || len(asked[0]) != 16 || len(asked[1]) != 5 {
+		t.Fatalf("asked %d requests: %v", len(asked), asked)
+	}
+	if o.admitted != 20 || len(o.answered) != 21 || len(o.refused) != 0 {
+		t.Fatalf("admitted %d, answered %d, refused %v", o.admitted, len(o.answered), o.refused)
+	}
+	for _, sv := range o.answered {
+		if h, _ := r.healthOf(sv.healthKey(site)); !h.at.Equal(clock) {
+			t.Fatalf("%s stamped %v", sv.addr, h.at)
+		}
+	}
+	// A lifetime on, one address cannot be judged: it keeps its pass.
+	asked, unjudged["198.51.100.5"] = nil, true
+	clock = clock.Add(61 * time.Second)
+	if o = grant(); len(asked) != 2 || len(o.answered) != 21 || o.refused[RefusedChallenge] != 0 {
+		t.Fatalf("unjudged: asked %d, answered %d, refused %v", len(asked), len(o.answered), o.refused)
+	}
+	// Three lifetimes on, unjudged throughout, it is no longer answered,
+	// and not as a failure.
+	for range 3 {
+		clock = clock.Add(61 * time.Second)
+		o = grant()
+	}
+	if len(o.answered) != 20 || o.refused[RefusedUnjudged] != 1 || o.refused[RefusedChallenge] != 0 {
+		t.Fatalf("past the bound: answered %d, refused %v", len(o.answered), o.refused)
+	}
+
+	// An advert name: www's URL at one address listed three times, two of
+	// them mapped, and at a second address; another URL at the first.
+	adv := &zonerec.MemberRule{Rule: zonerec.RuleAdvert}
+	o = r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: adv}, map[string]bool{}, map[string]bool{}, clock)
+	if len(o.answered) != 3 || o.admitted != 2 {
+		t.Fatalf("advert: answered %d, admitted %d", len(o.answered), o.admitted)
+	}
+}
+
+// judged: an entry marked unjudged keeps the last verdict; verdicts on one
+// address that disagree fail; ones that agree count once; an address is
+// matched parsed, an IPv4-mapped or uncanonical spelling included; and a
+// verdict counts from when its answer arrived.
+func TestJudged(t *testing.T) {
+	r := &Renderer{health: map[string]health{}, logged: map[string]string{}, Now: func() time.Time { return time.Unix(5000, 0) }}
+	var lines []string
+	r.Logf = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+	site := [32]byte{0xcd}
+	sv := func(s string) *server {
+		a := netip.MustParseAddr(s)
+		return &server{member: []byte(s), addr: a, url: "http://" + netip.AddrPortFrom(a, 80).String()}
+	}
+	keep, bad, dup, mapped, v6, fresh := sv("198.51.100.1"), sv("198.51.100.2"), sv("198.51.100.3"), sv("198.51.100.4"), sv("2001:db8::5"), sv("198.51.100.6")
+	servers := []*server{keep, bad, dup, mapped, v6, fresh}
+	old := time.Unix(100, 0)
+	r.setHealth(keep.healthKey(site), health{ok: true, at: old})
+	at := time.Unix(4000, 0)
+	v := func(addr string, pass, unjudged bool) Verdict {
+		return Verdict{Address: addr, Port: 80, Pass: pass, Unjudged: unjudged, Reason: "a \"quoted\"\nreason", received: at}
+	}
+	a := &CheckAnswer{Servers: []Verdict{
+		v("198.51.100.1", false, true),
+		v("198.51.100.2", true, false), v("198.51.100.2", false, false),
+		v("198.51.100.3", true, false), v("198.51.100.3", true, false),
+		v("::ffff:198.51.100.4", true, false),
+		v("2001:0db8:0:0::5", true, false),
+		v("198.51.100.6", true, false),
+		v("198.51.100.99", true, false), // not asked about
+	}}
+	got := r.judged("example.com", site, a, nil, 0, servers, func(v Verdict) (verdictKey, bool) {
+		addr, err := netip.ParseAddr(v.Address)
+		return verdictKey{addr: addr.Unmap()}, err == nil && v.Port == 80
+	}, func(s *server) verdictKey { return verdictKey{addr: s.addr} })
+	for s, want := range map[*server]health{
+		keep: {ok: true, at: old}, bad: {ok: false, at: at}, dup: {ok: true, at: at},
+		mapped: {ok: true, at: at}, v6: {ok: true, at: at}, fresh: {ok: true, at: at},
+	} {
+		h, _ := r.healthOf(s.healthKey(site))
+		if h != want {
+			t.Errorf("%s: %+v, want %+v", s.addr, h, want)
+		}
+		if got[s] == (s == keep) {
+			t.Errorf("%s: judged %v", s.addr, got[s])
+		}
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "\n") {
+			t.Errorf("a line not quoted: %q", l)
+		}
+	}
+	// A whole 503 judges nothing.
+	if got := r.judged("example.com", site, nil, ErrUnjudged, 0, servers, nil, nil); len(got) != 0 {
+		t.Fatalf("503 judged %v", got)
 	}
 }
 

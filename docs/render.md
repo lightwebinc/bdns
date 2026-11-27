@@ -400,9 +400,9 @@ file.
 | `last_good_seconds` | 600 | how long a name answers its last good set when every admitted server fails (B2), 0 to 86400; 0 answers nothing then |
 | `allow_ranges` | none | address ranges (CIDR, either family) a member may name although the public-address rule refuses them |
 | `challenge_port` | 80 | the port a grant member's address is challenged on, over plain HTTP |
-| `checker` | none | the local checker's base URL, a loopback address and port (section 5.4). Without it, a member name answers no member (`no-checker`) |
-| `checker_token_file` | none | a file holding a bearer token the checker is asked with |
-| `checker_timeout_seconds` | 30 | the bound on one question to the checker, 1 to 600 |
+| `checker` | none | the local checker's base URL, a loopback address and port (section 5.4), with no userinfo, query or fragment. Without it, a member name answers no member (`no-checker`) |
+| `checker_token_file` | none | a file holding a bearer token the checker is asked with. A file readable by group or others is refused: make it `0600` |
+| `checker_timeout_seconds` | 30 | the bound on one request to the checker, 1 to 600 |
 
 ### 5.1 Every pass, for each name with a member rule
 
@@ -522,16 +522,22 @@ host name as `Host`.
 
 **`GET /v1/check?site=<64 hex>&addr=<ip>&addr=<ip>...&port=<n>[&fresh=1]`**,
 for a grant name. The renderer sends the admitted members' addresses that
-passed B6, and `port` is `challenge_port`. The checker challenges each
-exact address at `http://<address>:<port>` and keeps each verdict up to
-60 s; `fresh=1` asks for a new challenge whatever it holds (a finding,
-B5).
+passed B6, and `port` is `challenge_port`. One request names at most 16
+addresses (the checker's `max_addrs`): the renderer asks a longer
+question in requests of at most 16 and merges the answers. A request the
+checker cannot judge leaves its own addresses unjudged and the others'
+verdicts stand. The checker challenges each exact address at
+`http://<address>:<port>` and keeps each verdict up to 60 s, per site,
+address and port; `fresh=1` asks for a new challenge whatever it holds
+(a finding, B5).
 
 **`GET /v1/advertised?site=<64 hex>[&fresh=1]`**, for an advert name. One
 entry for each live, verified advertisement of the site and each address
 its URL's host resolves to, each challenged at its own pinned address.
-The renderer applies B6 to each address and answers only those that pass
-both.
+The checker keeps each verdict up to 60 s, per site, advertised URL,
+address and port. The renderer applies B6 to each address and answers
+only those that pass both. One URL listed twice at one address is one
+server.
 
 Both answer `200` with:
 
@@ -553,18 +559,40 @@ Both answer `200` with:
 | `pass` | the verdict: every sample passed |
 | `checked` | when the checker made the challenge (RFC 3339) |
 | `samples`, `passed` | reads made, reads that held |
-| `reason` | why a failed one failed, the first failure |
+| `reason` | why a failed one failed, the first failure; why an unjudged one could not be judged |
+| `unjudged` | optional, `true`: the checker cannot judge this address now (with `pass` false and a `reason`). Not a failure |
 
 | Status | Meaning | The renderer |
 | --- | --- | --- |
-| 200 | verdicts | takes each, at its own clock |
+| 200 | verdicts | takes each, stamped when its answer arrived |
+| 200, an entry with `unjudged` | that address cannot be judged now | keeps that address's last verdict, three lifetimes at most, as for a 503; the others are taken |
 | 400 | a bad question | logs it; nothing changes |
-| 404 | the checker does not know the site | the name answers no member (`no-site`) |
-| 503, or no answer | the checker cannot judge now (its store, its headers) | keeps each last verdict, three lifetimes at most; the `last_good_seconds` bound of section 5.1 applies |
+| 404 | the checker does not know the site, or the site's record holds no proof that verifies | the name answers no member (`no-site`) |
+| 503, or no answer | the checker cannot judge now (its store, its headers, a site still arriving) | keeps each last verdict, three lifetimes at most; the `last_good_seconds` bound of section 5.1 applies |
 
-A verdict counts from when the renderer received it, not from `checked`:
-the two clocks need not agree, and a verdict the checker held for up to
-60 s adds at most that to its age.
+**A site still arriving.** The checker asks the engine for a site's topic
+at its first question about it, and its record may take a while to
+arrive: for its first 30 s, an unknown site answers `503`, then `404`. A
+new site's name answers no member in the meantime (nothing was judged),
+and none is blamed.
+
+**Addresses are matched parsed.** The checker answers addresses
+normalized: an IPv4-mapped address as dotted IPv4, IPv6 in its canonical
+form. The renderer matches each entry to what it asked by the parsed,
+unmapped address (and, for `/v1/advertised`, the URL), never by the
+text. A host record's IPv4-mapped address is its IPv4 address, asked
+about and written once. An entry for an address not asked about is
+ignored.
+
+**Duplicates.** Two entries for one address asked about (for
+`/v1/advertised`, one URL and address) that agree count once. Two that
+disagree, in `pass` or in `unjudged`, fail closed: the server fails.
+
+A verdict counts from when the renderer received the answer that carried
+it, not from `checked` and not from the start of the pass: the two clocks
+need not agree, and a verdict the checker held for up to 60 s adds at
+most that to its age. Strings the checker supplies (`reason`, `url`, an
+error answer) are quoted in the renderer's log lines.
 
 **The challenge proves the address, not the HTTPS port.** The checker
 reads over plain HTTP on `challenge_port`; the host record's port and
@@ -735,7 +763,7 @@ runtime's and the process's own.
 | `bdns_render_pass_seconds` | | one pass over every zone |
 | `bdns_render_members` | `zone`, `name`, `state` | members of a member name at the last pass: `admitted` (the rule admits it and it has a host record, or a live advertisement), `answered` (one of its addresses is answered) |
 | `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `no-host`, `no-binding`, `no-site`, `no-checker`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
-| `bdns_render_challenges_total` | `zone`, `result` | verdicts the local checker answered: `passed`, `failed`; and `error`, a question it could not answer |
+| `bdns_render_challenges_total` | `zone`, `result` | verdicts the local checker answered: `passed`, `failed`; and `error`, a question or an address it could not judge (no answer, a 503, an entry marked `unjudged`) |
 | `bdns_render_challenge_seconds` | `result` | one question to the checker |
 | `bdns_render_last_good_total` | `zone` | passes in which a name answered its last good set |
 | `bdns_render_name_last_good` | `zone`, `name` | 1 while a name answers its last good set |

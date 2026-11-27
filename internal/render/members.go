@@ -441,8 +441,16 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 				continue
 			}
 			o.admitted++
+			// An IPv4-mapped address is its IPv4 address: one server, asked
+			// about and written as IPv4.
+			mine := map[netip.Addr]bool{}
 			for _, a := range h.Addresses {
 				addr, _ := netip.AddrFromSlice(a)
+				addr = addr.Unmap()
+				if mine[addr] {
+					continue
+				}
+				mine[addr] = true
 				if pub, _ := Public(addr, cfg.allow); !pub {
 					o.refused[RefusedAddress]++
 					continue
@@ -474,20 +482,16 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 			}
 			start := time.Now()
 			a, err := r.checker.check(ctx, site, addrs, cfg.ChallengePort, fresh)
-			if r.judged(domain, site, a, err, time.Since(start), now, func(v Verdict) []*server {
-				addr, err := netip.ParseAddr(v.Address)
-				var out []*server
-				for _, sv := range due {
-					if err == nil && sv.addr == addr.Unmap() && v.Port == cfg.ChallengePort {
-						out = append(out, sv)
-					}
-				}
-				return out
-			}) && errors.Is(err, ErrUnknownSite) {
+			// A verdict is matched by its parsed address, never by its text.
+			got := r.judged(domain, site, a, err, time.Since(start), due, func(v Verdict) (verdictKey, bool) {
+				addr, perr := netip.ParseAddr(v.Address)
+				return verdictKey{addr: addr.Unmap()}, perr == nil && v.Port == cfg.ChallengePort
+			}, func(sv *server) verdictKey { return verdictKey{addr: sv.addr} })
+			if errors.Is(err, ErrUnknownSite) {
 				o.refused[RefusedNoSite] += max(o.admitted, 1)
 			}
 			for _, sv := range due {
-				if h, _ := r.healthOf(sv.healthKey(site)); triggered[trigger(sv)] && !h.at.Equal(now) {
+				if triggered[trigger(sv)] && !got[sv] {
 					unjudged[trigger(sv)] = true
 				}
 			}
@@ -508,36 +512,38 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 			next := &advertSet{at: now}
 			urls := map[string]bool{}
 			if err == nil {
+				// One server for each advertised URL and address, the address
+				// unmapped: the checker may list one twice.
+				seen := map[verdictKey]bool{}
 				for _, v := range a.Servers {
 					addr, perr := netip.ParseAddr(v.Address)
 					if perr != nil {
 						continue
 					}
 					urls[v.URL] = true
-					if pub, _ := Public(addr, cfg.allow); !pub {
+					k := verdictKey{url: v.URL, addr: addr.Unmap()}
+					if seen[k] {
+						continue
+					}
+					seen[k] = true
+					if pub, _ := Public(k.addr, cfg.allow); !pub {
 						next.refused++
 						continue
 					}
-					next.servers = append(next.servers, &server{member: []byte(v.URL), addr: addr.Unmap(), url: v.URL})
+					next.servers = append(next.servers, &server{member: []byte(v.URL), addr: k.addr, url: v.URL})
 				}
 				next.urls = len(urls)
 				st.adverts[nk] = next
 			}
-			r.judged(domain, site, a, err, time.Since(start), now, func(v Verdict) []*server {
+			got := r.judged(domain, site, a, err, time.Since(start), next.servers, func(v Verdict) (verdictKey, bool) {
 				addr, perr := netip.ParseAddr(v.Address)
-				var out []*server
-				for _, sv := range next.servers {
-					if perr == nil && sv.addr == addr.Unmap() && sv.url == v.URL {
-						out = append(out, sv)
-					}
-				}
-				return out
-			})
+				return verdictKey{url: v.URL, addr: addr.Unmap()}, perr == nil
+			}, func(sv *server) verdictKey { return verdictKey{url: sv.url, addr: sv.addr} })
 			if errors.Is(err, ErrUnknownSite) {
 				o.refused[RefusedNoSite]++
 				delete(st.adverts, nk)
 			}
-			if err != nil && fresh {
+			if fresh && (err != nil || len(got) < len(next.servers)) {
 				for k := range triggered {
 					if strings.HasPrefix(k, nk+"|") {
 						unjudged[k] = true
@@ -583,34 +589,86 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 	return o
 }
 
-// judged records what the checker answered: each verdict for the servers
-// match gives it, at the renderer's clock. An answer the checker could not
-// give changes nothing: a server is not blamed for it. It reports whether
-// the checker answered at all (an unknown site is an answer).
-func (r *Renderer) judged(domain string, site [32]byte, a *CheckAnswer, err error, took time.Duration, now time.Time, match func(Verdict) []*server) bool {
+// verdictKey names what one verdict is about: the parsed, unmapped address
+// the checker dialed, and for an advert name the advertised URL.
+type verdictKey struct {
+	url  string
+	addr netip.Addr
+}
+
+// judged records what the checker answered about servers: each server's
+// verdict, found by key, stamped when its answer arrived. A server the
+// checker could not judge (a whole 503, an entry marked unjudged, or no
+// entry) keeps its last verdict: it is not blamed for it. Two verdicts on
+// one key that disagree fail closed: the server fails. It returns the
+// servers that received a verdict.
+func (r *Renderer) judged(domain string, site [32]byte, a *CheckAnswer, err error, took time.Duration, servers []*server,
+	key func(Verdict) (verdictKey, bool), keyOf func(*server) verdictKey) map[*server]bool {
+	got := map[*server]bool{}
 	if err != nil {
 		r.Metrics.challenge(domain, "error", took)
 		r.logOnce("checker "+hex.EncodeToString(site[:]), fmt.Sprintf("site %x: the checker: %v", site, err))
-		return errors.Is(err, ErrUnknownSite)
+	} else {
+		r.logOnce("checker "+hex.EncodeToString(site[:]), "")
 	}
-	r.logOnce("checker "+hex.EncodeToString(site[:]), "")
+	if a == nil {
+		return got
+	}
+	type entry struct {
+		v        Verdict
+		conflict bool
+	}
+	by := map[verdictKey]*entry{}
 	for _, v := range a.Servers {
-		result := "failed"
-		if v.Pass {
-			result = "passed"
+		k, ok := key(v)
+		if !ok {
+			continue
 		}
-		for _, sv := range match(v) {
-			hk := sv.healthKey(site)
-			r.Metrics.challenge(domain, result, took)
-			r.setHealth(hk, health{ok: v.Pass, at: now})
-			line := fmt.Sprintf("site %x: %s at %s passed the challenge", site, sv.url, sv.addr)
-			if !v.Pass {
-				line = fmt.Sprintf("site %x: %s at %s FAILED the challenge (%d of %d samples passed): %s", site, sv.url, sv.addr, v.Passed, v.Samples, v.Reason)
+		if e := by[k]; e != nil {
+			e.conflict = e.conflict || e.v.Pass != v.Pass || e.v.Unjudged != v.Unjudged
+			if v.received.After(e.v.received) {
+				e.v.received = v.received
 			}
-			r.logOnce("challenge "+hk, line)
+			continue
 		}
+		by[k] = &entry{v: v}
 	}
-	return true
+	for _, sv := range servers {
+		e := by[keyOf(sv)]
+		if e == nil {
+			continue
+		}
+		v, hk := e.v, sv.healthKey(site)
+		at := v.received
+		if at.IsZero() {
+			at = r.Now()
+		}
+		var line string
+		switch {
+		case e.conflict:
+			r.Metrics.challenge(domain, "failed", took)
+			r.setHealth(hk, health{ok: false, at: at})
+			got[sv] = true
+			line = fmt.Sprintf("site %x: %q at %s FAILED the challenge: the checker gave verdicts that disagree", site, sv.url, sv.addr)
+		case v.Unjudged:
+			r.Metrics.challenge(domain, "error", took)
+			line = fmt.Sprintf("site %x: %q at %s could not be judged: %q", site, sv.url, sv.addr, v.Reason)
+		default:
+			result := "failed"
+			if v.Pass {
+				result = "passed"
+			}
+			r.Metrics.challenge(domain, result, took)
+			r.setHealth(hk, health{ok: v.Pass, at: at})
+			got[sv] = true
+			line = fmt.Sprintf("site %x: %q at %s passed the challenge", site, sv.url, sv.addr)
+			if !v.Pass {
+				line = fmt.Sprintf("site %x: %q at %s FAILED the challenge (%d of %d samples passed): %q", site, sv.url, sv.addr, v.Passed, v.Samples, v.Reason)
+			}
+		}
+		r.logOnce("challenge "+hk, line)
+	}
+	return got
 }
 
 // healthOf is a server's last verdict for a site.
