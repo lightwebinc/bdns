@@ -10,11 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bsv-blockchain/go-sdk/chainhash"
-
-	"github.com/lightwebinc/borg/borgrec"
-	"github.com/lightwebinc/borg/reader"
-
 	"github.com/lightwebinc/bdns/zonerec"
 )
 
@@ -104,92 +99,17 @@ func TestMemberNameOrg(t *testing.T) {
 	}
 }
 
-// noHeaders validates nothing; the reader under test never gets as far.
-type noHeaders struct{}
-
-func (noHeaders) IsValidRootForHeight(context.Context, *chainhash.Hash, uint32) (bool, error) {
-	return false, nil
-}
-func (noHeaders) CurrentHeight(context.Context) (uint32, error) { return 1, nil }
-
-// nilSpends answers nothing; the reader under test never gets as far.
-type nilSpends struct{}
-
-func (nilSpends) Spender(context.Context, string, uint32) (string, error) { return "", nil }
-
-// The organization reader fails closed and asks a failed host once a
-// deny_seconds; an allow read before an outage stands within staleFor and
-// not past it.
-func TestOrgReaderOutage(t *testing.T) {
-	asks := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		asks++
-		http.Error(w, "down", http.StatusServiceUnavailable)
-	}))
-	defer srv.Close()
-	clock := time.Unix(5000, 0)
-	o := &orgReader{client: &reader.Client{Hosts: []string{srv.URL}, Headers: noHeaders{}, Timeout: time.Second}, spends: nilSpends{},
-		allowFor: 30 * time.Second, denyFor: 10 * time.Second, staleFor: 600 * time.Second, now: func() time.Time { return clock },
-		views: map[string]*orgView{}, answers: map[string]orgAnswer{}, failed: map[string]orgFailure{}}
+// newOrgReader maps the configuration onto borg's Decider: the bounds, a
+// floor, and no spend source without a chain view, which denies.
+func TestNewOrgReader(t *testing.T) {
+	c := &OrgConfig{Hosts: []string{"http://127.0.0.1:1"}, AllowSeconds: 30, DenySeconds: 10, TimeoutSeconds: 5}
+	d := newOrgReader(c, 120*time.Second, nil, nil, time.Now)
+	if d.AllowFor != 30*time.Second || d.DenyFor != 10*time.Second || d.StaleFor != 120*time.Second || d.Reader.Floor == nil || d.Reader.Timeout != 5*time.Second {
+		t.Fatalf("%+v", d)
+	}
 	org := append([]byte{0x02}, make([]byte, 32)...)
-	const hall, perm = "example_hall_vkqzmtrwxp", "bdns/write/example.com/www.example.com"
-	// A read cut short by the caller's own context is not kept.
-	cut, cancel := context.WithCancel(context.Background())
-	cancel()
-	if ok, err := o.Allows(cut, hall, org, []byte{0x02, 9}, perm); ok || err == nil || len(o.failed) != 0 {
-		t.Fatalf("cancelled: %v %v, %d kept", ok, err, len(o.failed))
-	}
-	ok, err := o.Allows(context.Background(), hall, org, []byte{0x02, 9}, perm)
-	if ok || err == nil || errors.Is(err, ErrOrgStale) || asks == 0 {
-		t.Fatalf("down, never read: %v %v", ok, err)
-	}
-	n := asks
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 8}, perm); ok || err == nil || asks != n {
-		t.Fatalf("within deny_seconds a failure is not read again: %v %v, %d asks", ok, err, asks-n)
-	}
-	// A writer allowed before the outage.
-	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0207|"+perm] = orgAnswer{allow: true, at: clock}
-	clock = clock.Add(11 * time.Second)
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 7}, perm); !ok || !errors.Is(err, ErrOrgStale) || asks == n {
-		t.Fatalf("stale allow: %v %v", ok, err)
-	}
-	clock = clock.Add(600 * time.Second)
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 7}, perm); ok || err == nil {
-		t.Fatalf("past staleFor: %v %v", ok, err)
-	}
-	// A view read 11 s ago: kept for a writer with an allow, read again
-	// for a writer denied, so a writer just granted waits deny_seconds.
-	o.views[hall+"|"+fmt.Sprintf("%x", org)] = &orgView{view: &reader.OrgView{ChainView: &reader.ChainView{Hall: hall, Org: org}, Token: &borgrec.Org{Seq: 4}}, at: clock.Add(-11 * time.Second)}
-	o.failed = map[string]orgFailure{}
-	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0206|"+perm] = orgAnswer{allow: true, seq: 4, at: clock.Add(-11 * time.Second)}
-	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0205|"+perm] = orgAnswer{allow: false, seq: 4, at: clock.Add(-11 * time.Second)}
-	n = asks
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 6}, perm); !ok || err != nil || asks != n {
-		t.Fatalf("allow within allow_seconds: %v %v, %d asks", ok, err, asks-n)
-	}
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 5}, perm); ok || err == nil || asks == n {
-		t.Fatalf("a deny past deny_seconds reads the token again: %v %v, %d asks", ok, err, asks-n)
-	}
-	// No host answers the grants: a failed read. An allow of the same seq
-	// stands; one of an earlier seq, a later token verified, never does;
-	// with staleFor zero none does.
-	o.views[hall+"|"+fmt.Sprintf("%x", org)] = &orgView{view: &reader.OrgView{ChainView: &reader.ChainView{Hall: hall, Org: org}, Token: &borgrec.Org{Seq: 4}}, at: clock}
-	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0204|"+perm] = orgAnswer{allow: true, seq: 4, at: clock.Add(-31 * time.Second)}
-	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0203|"+perm] = orgAnswer{allow: true, seq: 3, at: clock.Add(-31 * time.Second)}
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 4}, perm); !ok || !errors.Is(err, ErrOrgStale) {
-		t.Fatalf("grants unanswered, same seq: %v %v", ok, err)
-	}
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 3}, perm); ok || err == nil || errors.Is(err, ErrOrgStale) {
-		t.Fatalf("an allow of an earlier seq: %v %v", ok, err)
-	}
-	o.staleFor = 0
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 4}, perm); ok || err == nil {
-		t.Fatalf("staleFor zero: %v %v", ok, err)
-	}
-	// No spend source: nothing is current.
-	o.spends = nil
-	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 7}, perm); ok || err == nil {
-		t.Fatalf("no spends: %v %v", ok, err)
+	if ok, err := d.Allows(context.Background(), "example_hall_vkqzmtrwxp", org, []byte{0x02, 1}, "bdns/write/example.com/www.example.com"); ok || err == nil {
+		t.Fatalf("no spend source: %v %v", ok, err)
 	}
 }
 

@@ -16,8 +16,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/lightwebinc/bcommon v0.40.0 h1:rSJfZ/33OoIxYm7fyQ35uXPNwmzurz0x7wdJxIR8RlI=
 github.com/lightwebinc/bcommon v0.40.0/go.mod h1:kMoIVqhef5gwW8HaYP/m8k/0xs2r18ZQKEArMRGRKxU=
-github.com/lightwebinc/borg v0.8.1 h1:MXYRKKxLeNahtQTjlgoSq5j+EbfHAe4JBEEw6oEpL+I=
-github.com/lightwebinc/borg v0.8.1/go.mod h1:hmw6biRA57PVNq1wyAYCpyVhSROIMirgfiOEZQDDOgQ=
+github.com/lightwebinc/borg v0.9.0 h1:r/0NcPgRiKT5TU96Umon+aT/V3G6VjVTTVawvibjxdY=
+github.com/lightwebinc/borg v0.9.0/go.mod h1:hmw6biRA57PVNq1wyAYCpyVhSROIMirgfiOEZQDDOgQ=
 github.com/lightwebinc/bstore v0.35.0 h1:ZOHp5gQLebT2IkHVr83x9usE36NYg9aVPA2z6ro2vKw=
 github.com/lightwebinc/bstore v0.35.0/go.mod h1:njj0C97tggb/lsb8bwujHvRGHG3BILFBmxqHppk9RU8=
 github.com/miekg/dns v1.1.73 h1:uhT8nJxmTrPJYClxVxTCX+CVn6qnzSiybRk72Z6DgrE=

@@ -651,7 +651,7 @@ Measure both on the node (V9).
 A grant may name a borg organization (spec section 4.1): it then admits,
 beside its listed keys, every writer the organization grants
 `bdns/write/<domain>/<name>`. The renderer reads that itself, with borg's
-reader: the organization's latest token from `members.org.hosts`, each
+own decision procedure (borg `enforce.Decider`, borg docs/packages.md): the organization's latest token from `members.org.hosts`, each
 answer checked against `headers`, and each grant held current by `chain`
 (a grant is current while its output is unspent, so `chain` must answer
 spends: `asset:URL` or `woc:...`). A renderer never takes another's word

@@ -5,6 +5,12 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- The renderer's organization reads are borg's own `enforce.Decider`
+  (borg v0.9.0) in place of bdns's copy of the same logic; behavior and
+  `members.org` are unchanged.
+
 ## 0.4.0 - 2026-11-27
 
 ### Fixed
