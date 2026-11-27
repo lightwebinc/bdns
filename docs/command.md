@@ -346,7 +346,8 @@ name and type must share one TTL.
 
 ```text
 bdns grant  [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME KEY...
-bdns grant  -drop [flags] NAME [KEY...]
+bdns grant  [flags] -org KEY -hall HALL NAME [KEY...]
+bdns grant  -drop [flags] [-org KEY] NAME [KEY...]
 bdns advert [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME
 ```
 
@@ -359,9 +360,18 @@ sign nothing. Delete them first.
 | Command | Member rule at NAME |
 | --- | --- |
 | `grant NAME KEY...` | `grant`: the keys are added to the ones NAME grants. The renderer answers members whose writer is a listed key |
-| `grant -drop NAME KEY...` | the keys are taken off the grant; with none left, the rule is removed |
+| `grant -org KEY -hall HALL NAME [KEY...]` | `grant`, naming a borg organization: the renderer also answers members whose writer the organization grants `bdns/write/<zone>/<name>` (spec section 4.1). It replaces any organization the grant named; listed keys are added as above |
+| `grant -drop NAME KEY...` | the keys are taken off the grant; with no key and no organization left, the rule is removed |
+| `grant -drop -org KEY NAME` | the organization is taken off the grant; with no key left, the rule is removed |
 | `grant -drop NAME` | the rule is removed, `grant` or `advert`: NAME answers no member |
 | `advert NAME` | `advert`: the live bweb servers that advertise the site NAME is bound to |
+
+With `-org`, the organization grants who may write a member: an admin
+of it grants a web host's writer key the permission, for one name
+(`bdns/write/example.com/www.example.com`) or every name of the zone
+(`bdns/write/example.com/*`), with borg's own commands, and revokes it
+the same way, with no new state of the zone. `-hall` is the hall the
+organization's chains live in.
 
 A key is 66 hexadecimal digits: a web host's writer key, which its home
 prints as `writer` (section 5). The flags place the rule as `set` does, so

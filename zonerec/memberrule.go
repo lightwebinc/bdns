@@ -3,6 +3,9 @@ package zonerec
 import (
 	"bytes"
 	"fmt"
+	"strings"
+
+	"github.com/lightwebinc/borg/borgrec"
 )
 
 // TypeMemberRule is the leaf type of a member rule (docs/spec.md section
@@ -14,20 +17,41 @@ const TypeMemberRule = 65534
 // MaxGrantKeys bounds the keys one grant lists.
 const MaxGrantKeys = 64
 
+// grantOrg is the byte of a grant that names a borg organization: the
+// rule is RuleGrant, and the byte tells the two forms apart.
+const grantOrg = 3
+
 // MemberRule is the rule a name's members are held to: grant, with the
-// keys whose members it admits, or advert, with none.
+// keys whose members it admits and, when Org is set, the borg
+// organization whose members holding the name's permission it admits
+// (Permission); or advert, with none.
 type MemberRule struct {
 	Rule uint64
 	Keys [][]byte
+	// Org is the organization's identity key and Hall the hall its chains
+	// live in (borg docs/spec.md section 10.1). A grant may name one.
+	Org  []byte
+	Hall string
 }
 
 // Leaf is the member rule as a leaf at name with scope: TTL 0, one record
-// whose data is one byte part, the rule's byte then, for a grant, the keys.
+// whose data is one byte part. A grant of keys alone is byte 1 then the
+// keys; a grant naming an organization is byte 3, the organization's key,
+// the hall's length in one byte, the hall, then the keys; an advert is
+// byte 2.
 func (r *MemberRule) Leaf(name Name, scope []byte) (*Leaf, error) {
 	if r.Rule > 0xff {
 		return nil, fmt.Errorf("%w: no rule %d", ErrMemberRule, r.Rule)
 	}
 	b := []byte{byte(r.Rule)}
+	if r.Org != nil || r.Hall != "" {
+		if r.Rule != RuleGrant || len(r.Hall) > 0xff {
+			return nil, fmt.Errorf("%w: only a grant names an organization", ErrMemberRule)
+		}
+		b = append([]byte{grantOrg}, r.Org...)
+		b = append(b, byte(len(r.Hall)))
+		b = append(b, r.Hall...)
+	}
 	for _, k := range r.Keys {
 		b = append(b, k...)
 	}
@@ -41,8 +65,10 @@ func (r *MemberRule) Leaf(name Name, scope []byte) (*Leaf, error) {
 // DecodeMemberRule reads a member rule leaf, refusing (ErrMemberRule) one
 // that is not of the type, is at a wildcard name, has a TTL other than 0,
 // is not one record of one byte part, names no rule, or whose keys are not
-// 1 to 64 canonical keys, distinct and ascending, for a grant, or are any
-// for an advert.
+// 1 to 64 canonical keys, distinct and ascending, for a grant of keys, 0
+// to 64 for a grant naming an organization, or are any for an advert. A
+// grant naming an organization names a canonical key and a hall
+// identifier of borg's grammar.
 func DecodeMemberRule(l *Leaf) (*MemberRule, error) {
 	switch {
 	case l.Type != TypeMemberRule:
@@ -57,6 +83,7 @@ func DecodeMemberRule(l *Leaf) (*MemberRule, error) {
 	b := l.Data[0][0].Bytes
 	r := &MemberRule{Rule: uint64(b[0])}
 	keys := b[1:]
+	least := 1
 	switch r.Rule {
 	case RuleAdvert:
 		if len(keys) != 0 {
@@ -64,10 +91,22 @@ func DecodeMemberRule(l *Leaf) (*MemberRule, error) {
 		}
 		return r, nil
 	case RuleGrant:
+	case grantOrg:
+		r.Rule, least = RuleGrant, 0
+		if len(keys) < 34 || CheckKey(keys[:33]) != nil {
+			return nil, fmt.Errorf("%w: a grant's organization key", ErrMemberRule)
+		}
+		n := int(keys[33])
+		if len(keys) < 34+n || borgrec.CheckHall(string(keys[34:34+n])) != nil {
+			return nil, fmt.Errorf("%w: a grant's hall", ErrMemberRule)
+		}
+		r.Org = append([]byte(nil), keys[:33]...)
+		r.Hall = string(keys[34 : 34+n])
+		keys = keys[34+n:]
 	default:
 		return nil, fmt.Errorf("%w: no rule %d", ErrMemberRule, r.Rule)
 	}
-	if len(keys) == 0 || len(keys)%33 != 0 || len(keys)/33 > MaxGrantKeys {
+	if len(keys) < least*33 || len(keys)%33 != 0 || len(keys)/33 > MaxGrantKeys {
 		return nil, fmt.Errorf("%w: a grant of %d key bytes", ErrMemberRule, len(keys))
 	}
 	for i := 0; i < len(keys); i += 33 {
@@ -83,7 +122,8 @@ func DecodeMemberRule(l *Leaf) (*MemberRule, error) {
 	return r, nil
 }
 
-// Grants reports whether the rule admits a member written by key.
+// Grants reports whether the rule is a grant that lists key. An
+// organization's members are the renderer's to read (Permission).
 func (r *MemberRule) Grants(key []byte) bool {
 	if r.Rule != RuleGrant {
 		return false
@@ -94,6 +134,29 @@ func (r *MemberRule) Grants(key []byte) bool {
 		}
 	}
 	return false
+}
+
+// MaxPermission is the longest permission a grant asks: borg's bound on a
+// resource (borg docs/spec.md section 5A.2) and its service and action.
+const MaxPermission = len("bdns/write/") + borgrec.MaxResource
+
+// Permission is what a grant naming an organization asks of a member's
+// writer at name in the zone of domain: the borg permission
+// bdns/write/<domain>/<name>, both written in full, lower case, with no
+// final dot; for the apex, name is the domain. An error when the two are
+// longer than a permission's resource (192 bytes), or the domain breaks the
+// grammar: no writer is admitted by the organization at such a name.
+func Permission(domain string, name Name) (string, error) {
+	d := strings.TrimSuffix(strings.ToLower(domain), ".")
+	full := d
+	if len(name) > 0 {
+		full = strings.Join(name, ".") + "." + d
+	}
+	p := "bdns/write/" + d + "/" + full
+	if _, err := borgrec.Asked(p); err != nil {
+		return "", fmt.Errorf("%w: %s at %s asks no permission a borg organization can grant (%d bytes; at most %d)", ErrMemberRule, full, d, len(p), MaxPermission)
+	}
+	return p, nil
 }
 
 // checkMemberRules is check C7: every member rule leaf is well formed, and

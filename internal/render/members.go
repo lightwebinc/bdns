@@ -28,7 +28,8 @@ import (
 // Why a member, or one of its addresses, is not answered: the values of
 // the reason label of bdns_render_members_refused.
 const (
-	RefusedNotGranted = "not-granted" // the writer is not one of the grant's keys
+	RefusedNotGranted = "not-granted" // the writer is not one of the grant's keys, nor granted by its organization
+	RefusedOrgUnread  = "org-unread"  // the grant's organization could not be read: no member is admitted through it
 	RefusedNoHost     = "no-host"     // no live host record of the member's host
 	RefusedAddress    = "address"     // the address is in a refused range (B6)
 	RefusedChallenge  = "challenge"   // the local checker's challenge failed
@@ -39,7 +40,7 @@ const (
 )
 
 // MemberRefusals are every value of the reason label.
-var MemberRefusals = []string{RefusedNotGranted, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoChecker}
+var MemberRefusals = []string{RefusedNotGranted, RefusedOrgUnread, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoChecker}
 
 // rule is one member rule the origin answers: a name and its rule.
 type rule struct {
@@ -410,6 +411,43 @@ func (r *Renderer) memberStateOf(z *zone) *memberState {
 	return z.mstate
 }
 
+// granted is "" when the grant admits writer: one of its keys, or, for a
+// grant that names a borg organization, a writer the organization grants
+// the name's permission now. Otherwise it is the refusal. A read of the
+// organization that fails refuses: no member is answered through it.
+func (r *Renderer) granted(ctx context.Context, domain string, ru rule, writer []byte) string {
+	if ru.mr.Grants(writer) {
+		return ""
+	}
+	if ru.mr.Org == nil {
+		return RefusedNotGranted
+	}
+	at := domain + " " + ru.name.String()
+	perm, err := zonerec.Permission(domain, ru.name)
+	if err != nil {
+		r.logOnce("org "+at, fmt.Sprintf("zone %s: %v", domain, err))
+		return RefusedNotGranted
+	}
+	if r.Org == nil {
+		r.logOnce("org "+at, fmt.Sprintf("zone %s: %s grants through a borg organization, and no organization reader is configured (members.org, chain): only its listed keys are answered", domain, ru.name))
+		return RefusedOrgUnread
+	}
+	ok, err := r.Org.Allows(ctx, ru.mr.Hall, ru.mr.Org, writer, perm)
+	if ok && errors.Is(err, ErrOrgStale) {
+		r.logOnce("org "+at, fmt.Sprintf("zone %s: %s: the organization %x in %s could not be read; writers it granted within last_good_seconds stay admitted: %v", domain, ru.name, ru.mr.Org, ru.mr.Hall, firstLine(err)))
+		return ""
+	}
+	if err != nil {
+		r.logOnce("org "+at, fmt.Sprintf("zone %s: %s: the organization %x in %s could not be read, so no member is admitted through it: %v", domain, ru.name, ru.mr.Org, ru.mr.Hall, firstLine(err)))
+		return RefusedOrgUnread
+	}
+	r.logOnce("org "+at, "")
+	if !ok {
+		return RefusedNotGranted
+	}
+	return ""
+}
+
 // memberName decides one name: its servers by its rule and B6, each
 // judged by the local checker when due, the answered set, and the last
 // good set when every admitted server fails (B2).
@@ -431,8 +469,8 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 	var servers []*server
 	if o.grant {
 		for _, m := range members {
-			if !ru.mr.Grants(m.Writer()) {
-				o.refused[RefusedNotGranted]++
+			if why := r.granted(ctx, domain, ru, m.Writer()); why != "" {
+				o.refused[why]++
 				continue
 			}
 			h := recs.hosts[string(m.Names)]

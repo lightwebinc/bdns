@@ -7,6 +7,17 @@ until 1.0, a minor release may change the configuration.
 
 ### Added
 
+- A grant may name a borg organization (spec section 4.1, member rule byte
+  3): it then admits, beside its listed keys, every writer the
+  organization grants `bdns/write/<domain>/<name>`. Each renderer reads
+  that itself with borg's reader (new `members.org`, docs/render.md
+  section 5.6), checked against its headers and its chain view's spends,
+  and fails closed (new refusal reason `org-unread`). `bdns grant -org KEY
+  -hall HALL` writes it, `bdns grant -drop -org KEY` removes it. A host or
+  renderer of an earlier release fails such a state at check C7: the host
+  keeps it marked not renderable, and the renderer stays on the state
+  before it. Roll the engine and the renderers before a zone uses it.
+
 - Renderer `members.fresh_recheck` (default true): a grant name's server
   whose last verdict is half a lifetime old is asked about again with
   `fresh=1`, so the checker's 60 s cache no longer stretches how long a
