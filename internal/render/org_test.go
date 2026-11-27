@@ -12,6 +12,7 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 
+	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/reader"
 
 	"github.com/lightwebinc/bdns/zonerec"
@@ -155,6 +156,19 @@ func TestOrgReaderOutage(t *testing.T) {
 	clock = clock.Add(600 * time.Second)
 	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 7}, perm); ok || err == nil {
 		t.Fatalf("past staleFor: %v %v", ok, err)
+	}
+	// A view read 11 s ago: kept for a writer with an allow, read again
+	// for a writer denied, so a writer just granted waits deny_seconds.
+	o.views[hall+"|"+fmt.Sprintf("%x", org)] = &orgView{view: &reader.OrgView{Token: &borgrec.Org{Seq: 4}}, at: clock.Add(-11 * time.Second)}
+	o.failed = map[string]orgFailure{}
+	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0206|"+perm] = orgAnswer{allow: true, seq: 4, at: clock.Add(-11 * time.Second)}
+	o.answers[hall+"|"+fmt.Sprintf("%x", org)+"|0205|"+perm] = orgAnswer{allow: false, seq: 4, at: clock.Add(-11 * time.Second)}
+	n = asks
+	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 6}, perm); !ok || err != nil || asks != n {
+		t.Fatalf("allow within allow_seconds: %v %v, %d asks", ok, err, asks-n)
+	}
+	if ok, err = o.Allows(context.Background(), hall, org, []byte{0x02, 5}, perm); ok || err == nil || asks == n {
+		t.Fatalf("a deny past deny_seconds reads the token again: %v %v, %d asks", ok, err, asks-n)
 	}
 	// No spend source: nothing is current.
 	o.spends = nil

@@ -422,26 +422,30 @@ func (r *Renderer) granted(ctx context.Context, domain string, ru rule, writer [
 	if ru.mr.Org == nil {
 		return RefusedNotGranted
 	}
+	// One log key for each outcome at a name, not one for the name: two
+	// writers with two outcomes would otherwise change the line every pass.
 	at := domain + " " + ru.name.String()
+	key := func(outcome string) string { return "org " + outcome + " " + at }
 	perm, err := zonerec.Permission(domain, ru.name)
 	if err != nil {
-		r.logOnce("org "+at, fmt.Sprintf("zone %s: %v", domain, err))
+		r.logOnce(key("permission"), fmt.Sprintf("zone %s: %v", domain, err))
 		return RefusedNotGranted
 	}
 	if r.Org == nil {
-		r.logOnce("org "+at, fmt.Sprintf("zone %s: %s grants through a borg organization, and no organization reader is configured (members.org, chain): only its listed keys are answered", domain, ru.name))
+		r.logOnce(key("reader"), fmt.Sprintf("zone %s: %s grants through a borg organization, and no organization reader is configured (members.org, chain): only its listed keys are answered", domain, ru.name))
 		return RefusedOrgUnread
 	}
 	ok, err := r.Org.Allows(ctx, ru.mr.Hall, ru.mr.Org, writer, perm)
 	if ok && errors.Is(err, ErrOrgStale) {
-		r.logOnce("org "+at, fmt.Sprintf("zone %s: %s: the organization %x in %s could not be read; writers it granted within last_good_seconds stay admitted: %v", domain, ru.name, ru.mr.Org, ru.mr.Hall, firstLine(err)))
+		r.logOnce(key("stale"), fmt.Sprintf("zone %s: %s: the organization %x in %s could not be read; writers it granted within last_good_seconds stay admitted: %v", domain, ru.name, ru.mr.Org, ru.mr.Hall, firstLine(err)))
 		return ""
 	}
 	if err != nil {
-		r.logOnce("org "+at, fmt.Sprintf("zone %s: %s: the organization %x in %s could not be read, so no member is admitted through it: %v", domain, ru.name, ru.mr.Org, ru.mr.Hall, firstLine(err)))
+		r.logOnce(key("unread"), fmt.Sprintf("zone %s: %s: the organization %x in %s could not be read, so no member is admitted through it: %v", domain, ru.name, ru.mr.Org, ru.mr.Hall, firstLine(err)))
 		return RefusedOrgUnread
 	}
-	r.logOnce("org "+at, "")
+	r.logOnce(key("stale"), "")
+	r.logOnce(key("unread"), "")
 	if !ok {
 		return RefusedNotGranted
 	}

@@ -116,7 +116,8 @@ type OrgConfig struct {
 	// ttl_seconds, at most ttl_seconds): a grant revoked is answered at most
 	// this long, plus a record lifetime.
 	AllowSeconds int `json:"allow_seconds,omitempty"`
-	// DenySeconds is how long a deny is reused (default 10, at most
+	// DenySeconds is how long a deny is reused, and how often the latest
+	// token is read again while a writer is denied (default 10, at most
 	// allow_seconds): it bounds the reads a writer the organization does
 	// not grant costs, and how long a member just granted waits.
 	DenySeconds int `json:"deny_seconds,omitempty"`

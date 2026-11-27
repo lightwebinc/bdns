@@ -667,14 +667,16 @@ for it.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `members.org.hosts` | none | overlay hosts that carry the organizations' halls (`ls_borg`), asked in order. Without them, a grant naming an organization answers its listed keys only (`org-unread` for the rest), and says so in the log once. Needs `chain` |
-| `members.org.allow_seconds` | half of `ttl_seconds` | how long an allow is reused, and how often an organization's latest token is read again: 1 to `ttl_seconds` |
-| `members.org.deny_seconds` | 10, at most `allow_seconds` | how long a deny, or a failed read of an organization, is reused: it bounds the reads a writer the organization does not grant costs, and how long a writer just granted waits |
+| `members.org.allow_seconds` | half of `ttl_seconds` | how long an allow is reused, and how often an organization's latest token is read again while every writer asked about is allowed: 1 to `ttl_seconds` |
+| `members.org.deny_seconds` | 10, at most `allow_seconds` | how long a deny, or a failed read of an organization, is reused, and how often the latest token is read again while a writer is denied: it bounds the reads a writer the organization does not grant costs, and how long a writer just granted waits once the hosts hold the granting token |
 | `members.org.timeout_seconds` | 10 | the bound on one request to a host, 1 to 120 |
 
 An answer is reused only while the organization stands at the seq it was
 read at: a new token of the organization reads every writer again. A
-revoked grant is answered at most `allow_seconds` past the token that
-revoked it, plus a record lifetime in resolvers.
+revoked grant is answered at most `allow_seconds` past the hosts holding
+the token that revoked it, plus a record lifetime in resolvers. borg
+publishes a token to the hosts a while after its block (its `delay`), so
+both bounds count from the hosts, not from the block.
 
 It fails closed. A read that cannot be completed (no host answers the
 organization's chain, an answer does not verify, its policy set cannot be

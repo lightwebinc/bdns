@@ -111,7 +111,14 @@ func (o *orgReader) Allows(ctx context.Context, hall string, org, subject []byte
 		}
 		return false, err
 	}
-	if v == nil || now.Sub(v.at) >= o.allowFor {
+	// The latest token is read again once it is allowFor old, and denyFor
+	// old for a writer with no allow kept: a writer just granted waits
+	// deny_seconds, not allow_seconds.
+	stale := o.allowFor
+	if !seen || !a.allow {
+		stale = o.denyFor
+	}
+	if v == nil || now.Sub(v.at) >= stale {
 		if f.err != nil && now.Sub(f.at) < o.denyFor {
 			return fail(f.err)
 		}
