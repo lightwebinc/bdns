@@ -34,7 +34,10 @@ import (
 //     its first token;
 //   - leaves outputs, key id leaves: one funds the carrier of each leaves
 //     piece;
-//   - fee coins, the wallet's own key: one pays for each later token.
+//   - fee coins, the wallet's own key: one pays for each later token;
+//   - attach and host outputs, key ids attach and host under [1, "bdns
+//     member"]: one funds the carrier of each attached record and each
+//     host record a web host writes (webhost.go).
 //
 // bdns fund makes them all in one transaction, a split, paid for by a
 // wallet coin. Its outputs are ready once it has a proof. The fee coins
@@ -47,13 +50,17 @@ const (
 	lotChainOrigin  = "chain/origin"
 	lotLeavesSet    = "leaves/record-set"
 	lotLeavesOrigin = "leaves/origin"
+	lotAttach       = "attach"
+	lotHost         = "host"
 	lotFees         = "fees"
 )
 
-var lotKinds = []string{lotChainSet, lotChainOrigin, lotLeavesSet, lotLeavesOrigin, lotFees}
+// lotKinds ends with the fee coins, which are the wallet's and in no lot.
+var lotKinds = []string{lotChainSet, lotChainOrigin, lotLeavesSet, lotLeavesOrigin, lotAttach, lotHost, lotFees}
 
 var lotNames = map[string]string{lotChainSet: "record set chain outputs", lotChainOrigin: "origin chain outputs",
-	lotLeavesSet: "record set leaves outputs", lotLeavesOrigin: "origin leaves outputs", lotFees: "fee coins"}
+	lotLeavesSet: "record set leaves outputs", lotLeavesOrigin: "origin leaves outputs",
+	lotAttach: "attach outputs", lotHost: "host outputs", lotFees: "fee coins"}
 
 func leavesLot(k zonerec.Chain) string { return "leaves/" + string(k) }
 
@@ -74,6 +81,11 @@ type Depths struct {
 	// 128 KiB of a state's leaves object.
 	LeavesOrigin    int `json:"leaves_origin"`
 	LeavesRecordSet int `json:"leaves_record_set"`
+	// Attach and Host are a web host's: an attach output for each member,
+	// finding or challenge written or renewed, a host output for each host
+	// record. A publisher's home needs none.
+	Attach int `json:"attach,omitempty"`
+	Host   int `json:"host,omitempty"`
 	// Origins and RecordSets are chain outputs: one for each new chain.
 	Origins    int `json:"origins"`
 	RecordSets int `json:"record_sets"`
@@ -85,13 +97,13 @@ func (d *Depths) check() error {
 	if *d == (Depths{}) {
 		*d = defaultDepths
 	}
-	for _, n := range []int{d.Fees, d.LeavesOrigin, d.LeavesRecordSet, d.Origins, d.RecordSets} {
+	for _, n := range []int{d.Fees, d.LeavesOrigin, d.LeavesRecordSet, d.Origins, d.RecordSets, d.Attach, d.Host} {
 		if n < 0 {
 			return errors.New("pool: a depth is not negative")
 		}
 	}
 	// One split holds them all, and every carrier's BEEF carries its split.
-	if n := d.Fees + d.LeavesOrigin + d.LeavesRecordSet + d.Origins + d.RecordSets; n > 1000 {
+	if n := d.total(); n > 1000 {
 		return fmt.Errorf("pool: %d outputs, at most 1000", n)
 	}
 	if d.ChainSats < 200 || d.FeeSats < 100 {
@@ -100,8 +112,17 @@ func (d *Depths) check() error {
 	return nil
 }
 
+// total is how many outputs a split to these depths holds at most.
+func (d Depths) total() int {
+	return d.Fees + d.LeavesOrigin + d.LeavesRecordSet + d.Origins + d.RecordSets + d.Attach + d.Host
+}
+
 func (d Depths) of(kind string) int {
 	switch kind {
+	case lotAttach:
+		return d.Attach
+	case lotHost:
+		return d.Host
 	case lotChainSet:
 		return d.RecordSets
 	case lotChainOrigin:
@@ -427,6 +448,10 @@ func (h *home) lotLock(ctx context.Context, kind string) (*script.Script, error)
 		return carrier.FundingLock(ctx, h.pub, Originator, pieceParams(zonerec.ChainRecordSet))
 	case lotLeavesOrigin:
 		return carrier.FundingLock(ctx, h.pub, Originator, pieceParams(zonerec.ChainOrigin))
+	case lotAttach:
+		return carrier.FundingLock(ctx, h.pub, Originator, recordParams(zonerec.KeyIDAttach))
+	case lotHost:
+		return carrier.FundingLock(ctx, h.pub, Originator, recordParams(zonerec.KeyIDHost))
 	}
 	return h.signer.FundScript()
 }
@@ -567,7 +592,7 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 	have := h.depths(ctx)
 	short := map[string]int{}
 	total := uint64(0)
-	for _, k := range lotKinds[:4] {
+	for _, k := range lotKinds[:len(lotKinds)-1] {
 		if n := want.of(k) - have[k].Ready - have[k].Pending; n > 0 {
 			short[k] = n
 			sats := uint64(leavesSats)
@@ -597,7 +622,7 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 		return nil, nil
 	}
 	policy := h.feePolicy(ctx)
-	room, err := policy.For(200 + 45*(len(lotKinds)+want.Fees+want.LeavesOrigin+want.LeavesRecordSet+want.Origins+want.RecordSets))
+	room, err := policy.For(200 + 45*(len(lotKinds)+want.total()))
 	if err != nil {
 		return nil, err
 	}
@@ -735,6 +760,8 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 	leavesSet := fs.Int("leaves-record-set", -1, "record set leaves outputs to keep ready (default pool.leaves_record_set)")
 	leavesOrigin := fs.Int("leaves-origin", -1, "origin leaves outputs to keep ready (default pool.leaves_origin)")
 	fees := fs.Int("fees", -1, "fee coins to keep ready (default pool.fees)")
+	attach := fs.Int("attach", -1, "attach outputs to keep ready, a web host's (default pool.attach)")
+	hostOuts := fs.Int("host", -1, "host outputs to keep ready, a web host's (default pool.host)")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -760,7 +787,8 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 	for _, o := range []struct {
 		flag *int
 		to   *int
-	}{{sets, &want.RecordSets}, {origins, &want.Origins}, {leavesSet, &want.LeavesRecordSet}, {leavesOrigin, &want.LeavesOrigin}, {fees, &want.Fees}} {
+	}{{sets, &want.RecordSets}, {origins, &want.Origins}, {leavesSet, &want.LeavesRecordSet}, {leavesOrigin, &want.LeavesOrigin}, {fees, &want.Fees},
+		{attach, &want.Attach}, {hostOuts, &want.Host}} {
 		if *o.flag >= 0 {
 			*o.to = *o.flag
 		}
@@ -899,12 +927,15 @@ func (c *cli) cmdPool(ctx context.Context, args []string) error {
 		Origins         depth `json:"origins"`
 		LeavesRecordSet depth `json:"leaves_record_set"`
 		LeavesOrigin    depth `json:"leaves_origin"`
+		Attach          depth `json:"attach"`
+		Host            depth `json:"host"`
 		Fees            depth `json:"fees"`
 		Wallet          struct {
 			Outputs  int    `json:"outputs"`
 			Satoshis uint64 `json:"satoshis"`
 		} `json:"wallet"`
-	}{RecordSets: d[lotChainSet], Origins: d[lotChainOrigin], LeavesRecordSet: d[lotLeavesSet], LeavesOrigin: d[lotLeavesOrigin], Fees: d[lotFees]}
+	}{RecordSets: d[lotChainSet], Origins: d[lotChainOrigin], LeavesRecordSet: d[lotLeavesSet], LeavesOrigin: d[lotLeavesOrigin],
+		Attach: d[lotAttach], Host: d[lotHost], Fees: d[lotFees]}
 	view.Wallet.Outputs, view.Wallet.Satoshis = h.coin.Count(), h.coin.Balance()
 	return json.NewEncoder(c.out).Encode(view)
 }
