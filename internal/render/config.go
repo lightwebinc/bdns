@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -59,6 +60,98 @@ type Config struct {
 	// (default 30): a host or a zone that is slow does not hold the others
 	// back longer.
 	ZoneTimeoutSeconds int `json:"zone_timeout_seconds,omitempty"`
+	// Members is how names with a member rule are answered (docs/render.md
+	// section 5). Optional: without a checker, such a name answers no member.
+	Members MembersConfig `json:"members,omitzero"`
+}
+
+// MembersConfig is how the renderer answers a name with a member rule.
+type MembersConfig struct {
+	// TTLSeconds is the lifetime of a member address set and of the records
+	// that follow it (default 60, at most 60, spec B7). A server is
+	// challenged again once a lifetime.
+	TTLSeconds int `json:"ttl_seconds,omitempty"`
+	// LastGoodSeconds bounds how long a name answers its last good set when
+	// every admitted member fails (default 600; 0 answers nothing then).
+	LastGoodSeconds *int `json:"last_good_seconds,omitempty"`
+	// AllowRanges are address ranges a member may name although the
+	// public-address rule refuses them (CIDR, either family). The zone's
+	// records hold no such list in this version, so the operator's
+	// configuration does.
+	AllowRanges []string `json:"allow_ranges,omitempty"`
+	// Checker is the local checker's base URL on loopback, such as
+	// http://127.0.0.1:9180 (docs/render.md section 5.4). Without it, a
+	// member name answers no member.
+	Checker string `json:"checker,omitempty"`
+	// CheckerTokenFile holds a bearer token the checker is asked with.
+	CheckerTokenFile string `json:"checker_token_file,omitempty"`
+	// CheckerTimeoutSeconds bounds one question to the checker (default 30).
+	CheckerTimeoutSeconds int `json:"checker_timeout_seconds,omitempty"`
+	// ChallengePort is the port a grant member's address is challenged on,
+	// over plain HTTP (default 80).
+	ChallengePort int `json:"challenge_port,omitempty"`
+
+	allow []netip.Prefix
+	token string
+}
+
+// MaxMemberTTL is the longest lifetime of a member address set (B7).
+const MaxMemberTTL = 60
+
+func (m *MembersConfig) check() error {
+	if m.TTLSeconds == 0 {
+		m.TTLSeconds = MaxMemberTTL
+	}
+	if m.TTLSeconds < 1 || m.TTLSeconds > MaxMemberTTL {
+		return fmt.Errorf("members: ttl_seconds is from 1 to %d", MaxMemberTTL)
+	}
+	if m.LastGoodSeconds == nil {
+		d := 600
+		m.LastGoodSeconds = &d
+	}
+	if *m.LastGoodSeconds < 0 || *m.LastGoodSeconds > 86400 {
+		return errors.New("members: last_good_seconds is from 0 to 86400")
+	}
+	m.allow = nil
+	for _, r := range m.AllowRanges {
+		p, err := netip.ParsePrefix(r)
+		if err != nil {
+			return fmt.Errorf("members: allow_ranges: %q is not a CIDR range", r)
+		}
+		m.allow = append(m.allow, p.Masked())
+	}
+	if m.ChallengePort == 0 {
+		m.ChallengePort = 80
+	}
+	if m.CheckerTimeoutSeconds == 0 {
+		m.CheckerTimeoutSeconds = 30
+	}
+	if m.ChallengePort < 1 || m.ChallengePort > 65535 || m.CheckerTimeoutSeconds < 1 || m.CheckerTimeoutSeconds > 600 {
+		return errors.New("members: challenge_port is from 1 to 65535, and checker_timeout_seconds from 1 to 600")
+	}
+	if m.Checker != "" {
+		u, err := url.Parse(m.Checker)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" && u.Path != "/" || u.RawQuery != "" {
+			return fmt.Errorf("members: checker %q is not an http URL with no path", m.Checker)
+		}
+		ip, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !ip.IsLoopback() || u.Port() == "" {
+			return fmt.Errorf("members: checker %q is not a loopback address and port", m.Checker)
+		}
+	}
+	if m.CheckerTokenFile != "" {
+		if m.Checker == "" {
+			return errors.New("members: checker_token_file needs checker")
+		}
+		b, err := os.ReadFile(m.CheckerTokenFile)
+		if err != nil {
+			return fmt.Errorf("members: checker_token_file: %w", err)
+		}
+		if m.token = strings.TrimSpace(string(b)); m.token == "" {
+			return errors.New("members: checker_token_file is empty")
+		}
+	}
+	return nil
 }
 
 // EngineConfig names the overlay engine asked for topics.
@@ -220,6 +313,9 @@ func (c *Config) check() error {
 	}
 	if c.Workers < 1 || c.Workers > 256 || c.ZoneTimeoutSeconds < 1 || c.ZoneTimeoutSeconds > 3600 {
 		return errors.New("workers is from 1 to 256, and zone_timeout_seconds from 1 to 3600")
+	}
+	if err := c.Members.check(); err != nil {
+		return err
 	}
 	if len(c.Zones) == 0 {
 		return errors.New("zones names at least one zone")

@@ -494,6 +494,17 @@ The bounds on expiry limit a writer that is lost: a removal is on sight
 anyway (by the zone's next state, or by a failed challenge at the
 renderer).
 
+**The renderer's own challenge** (build plan W7) is bweb's serving
+challenge, run on the renderer's host by a **local checker** on loopback
+(`bweb check`), never taken from another node. bdns owns the contract,
+stated in [render.md](render.md) section 5.4: `GET /v1/check` with the
+site and the admitted members' addresses that pass the public-address
+rule, for a `grant` name; `GET /v1/advertised` with the site, for an
+`advert` name, one verdict for each advertisement and address; `fresh=1`
+for a finding; `503` when the checker cannot judge, and the renderer then
+keeps its last verdicts, bounded. The checker, not the renderer, reads the
+site's record, its advertisements and its bucket.
+
 ## 10. Host record
 
 Magic `bdh` 0x01. Last key 9. A host record rides a carrier on the topic of
@@ -506,9 +517,9 @@ it serves. Version 1 admits none.
 | 1 | host | key | who signs it |
 | 2 | addresses | array of byte strings | 1 to 32 addresses of 4 or 16 bytes, distinct, ascending; an IPv4-mapped IPv6 address (`::ffff:0:0/96`) is refused |
 | 3 | port | unsigned | 1 to 65,535 |
-| 4 | protocols | array of text | 0 to 8 ALPN identifiers of 1 to 32 bytes, distinct, ascending |
+| 4 | protocols | array of text | 0 to 8 ALPN identifiers of 1 to 32 bytes of `A` to `Z`, `a` to `z`, `0` to `9`, `-`, `.`, `/` and `_`, distinct, ascending (label `protocol`): a renderer writes them in an HTTPS record's `alpn` list as they are |
 | 5 | ca | text | the certificate authority's CAA domain, or empty: a lower-case name in dotted form of at most 253 bytes, with no trailing dot and at least two labels, each 1 to 63 letters, digits and hyphens with no hyphen first or last, the last label not all digits |
-| 6 | account | text | the account URI at that authority, at most 512 bytes, or empty; empty when `ca` is empty (label `account`) |
+| 6 | account | text | the account URI at that authority, at most 512 bytes, or empty; empty when `ca` is empty. Only URI characters (RFC 3986: letters, digits and `-._~:/?#[]@!$&'()*+,=%`), never `;`, space, quote, backslash or a control character, since a renderer writes it in a CAA value as it is (label `account`) |
 | 7 | location | text | an IATA metro code, three upper-case letters, or empty |
 | 8 | expiry | time | not believed after this; when admitted, at most 1 day past the host's clock |
 | 9 | methods | array of text | 0 to 8 ACME validation methods (RFC 8657), such as `dns-01`, each 1 to 32 bytes of lower-case letters, digits and hyphens, beginning and ending with a letter or digit, distinct, ascending; empty when `ca` is empty (label `methods`) |

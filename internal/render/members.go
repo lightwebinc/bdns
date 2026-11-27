@@ -1,0 +1,826 @@
+package render
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/miekg/dns"
+
+	"github.com/lightwebinc/bdns/internal/chainread"
+	"github.com/lightwebinc/bdns/internal/present"
+	"github.com/lightwebinc/bdns/module"
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+// Why a member, or one of its addresses, is not answered: the values of
+// the reason label of bdns_render_members_refused.
+const (
+	RefusedNotGranted = "not-granted" // the writer is not one of the grant's keys
+	RefusedNoHost     = "no-host"     // no live host record of the member's host
+	RefusedAddress    = "address"     // the address is in a refused range (B6)
+	RefusedChallenge  = "challenge"   // the local checker's challenge failed
+	RefusedUnjudged   = "unjudged"    // not challenged yet, or the checker could not judge
+	RefusedNoBinding  = "no-binding"  // the name has no _bweb binding to one site
+	RefusedNoSite     = "no-site"     // the checker does not know the bound site
+	RefusedNoChecker  = "no-checker"  // no local checker is configured
+)
+
+// MemberRefusals are every value of the reason label.
+var MemberRefusals = []string{RefusedNotGranted, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoChecker}
+
+// rule is one member rule the origin answers: a name and its rule.
+type rule struct {
+	name zonerec.Name
+	mr   *zonerec.MemberRule
+}
+
+// rulesOf takes the member rule leaves out of what an origin answers: they
+// decide which members a name answers and are never written as records.
+func rulesOf(answer []*zonerec.Leaf) (rest []*zonerec.Leaf, rules []rule) {
+	for _, l := range answer {
+		if l.Type != zonerec.TypeMemberRule {
+			rest = append(rest, l)
+			continue
+		}
+		mr, err := zonerec.DecodeMemberRule(l)
+		if err != nil {
+			continue // check C7 refused the state already
+		}
+		rules = append(rules, rule{name: l.Name, mr: mr})
+	}
+	return rest, rules
+}
+
+var bindingText = regexp.MustCompile(`^v=bweb1 site=([0-9a-f]{64})$`)
+
+// binding is the site _bweb.<name> binds, spec section 11: false when the
+// name has none, or its texts name no site or more than one.
+func binding(leaves []*zonerec.Leaf, name zonerec.Name) ([32]byte, bool) {
+	want := append(zonerec.Name{zonerec.LabelBinding}, name...)
+	var site [32]byte
+	found := false
+	for _, l := range leaves {
+		if l.Type != zonerec.TypeTXT || !l.Name.Equal(want) {
+			continue
+		}
+		for _, d := range l.Data {
+			m := bindingText.FindStringSubmatch(txtString(d.Wire(nil)))
+			if m == nil {
+				continue
+			}
+			b, _ := hex.DecodeString(m[1])
+			id := [32]byte(b)
+			if found && id != site {
+				return [32]byte{}, false
+			}
+			site, found = id, true
+		}
+	}
+	return site, found
+}
+
+// txtString joins a TXT record's character strings.
+func txtString(wire []byte) string {
+	var b strings.Builder
+	for len(wire) > 0 {
+		n := int(wire[0])
+		if 1+n > len(wire) {
+			return ""
+		}
+		b.Write(wire[1 : 1+n])
+		wire = wire[1+n:]
+	}
+	return b.String()
+}
+
+// refusedRanges are the ranges the public-address rule refuses (B6) beyond
+// what netip names itself: documentation, shared address space, the IETF
+// protocol assignments, benchmarking, reserved IPv4, "this network", the
+// 6to4 relay anycast, IPv4-compatible IPv6, the discard prefix, Teredo,
+// 6to4, and the NAT64 prefixes, which map onto IPv4 addresses of any kind.
+var refusedRanges = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15",
+		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "::/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/32",
+		"2001:db8::/32", "2002::/16", "3fff::/20"} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+// Public reports whether a member may name addr under the public-address
+// rule (B6): not loopback, private, link-local, multicast, documentation,
+// unspecified or reserved, in either family, unless allow lists a range
+// that holds it. allowed reports that the address passed by allow alone.
+func Public(addr netip.Addr, allow []netip.Prefix) (ok, allowed bool) {
+	addr = addr.Unmap()
+	for _, p := range allow {
+		if p.Contains(addr) {
+			return true, true
+		}
+	}
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false, false
+	}
+	for _, p := range refusedRanges {
+		if p.Contains(addr) {
+			return false, false
+		}
+	}
+	return true, false
+}
+
+// server is one address a name may answer, and how it is challenged.
+type server struct {
+	// member is the member's key: the writer of a member record (grant), or
+	// an advertisement's host (advert). host is a grant member's host key.
+	member, host []byte
+	addr         netip.Addr
+	// url is the server's origin: http://<address>:<port> for a grant
+	// member, the advertisement's URL for an advert member.
+	url     string
+	hostRec *zonerec.Host
+}
+
+func (s *server) key() string { return hex.EncodeToString(s.member) + "|" + s.addr.String() }
+
+// healthKey names the server's verdict for a site: its URL and the address
+// the checker dialed.
+func (s *server) healthKey(site [32]byte) string {
+	return hex.EncodeToString(site[:]) + " " + s.url + " " + s.addr.String()
+}
+
+// health is the last verdict on one server for one site, and when the
+// renderer received it.
+type health struct {
+	ok bool
+	at time.Time
+}
+
+// advertSet is an advert name's servers as the checker last answered them.
+type advertSet struct {
+	servers []*server
+	refused int // addresses B6 refused
+	urls    int // advertisements
+	at      time.Time
+}
+
+// memberState is what the renderer keeps of a zone's members between
+// passes: the last good set of each name, and the findings already acted on.
+type memberState struct {
+	good     map[string]*lastGood
+	findings map[transaction.Outpoint]bool
+	// recordsAt is when the zone's records were last read (or the first
+	// pass, before any read).
+	recordsAt time.Time
+	// adverts are each advert name's servers, by name key.
+	adverts map[string]*advertSet
+}
+
+type lastGood struct {
+	keys map[string]bool
+	at   time.Time
+}
+
+// records are a zone's live records, read from its two chains.
+type records struct {
+	members    []*zonerec.Kept
+	hosts      map[string]*zonerec.Host // by host key
+	findings   []*zonerec.Kept
+	challenges []*zonerec.Kept
+	bad        int
+}
+
+// readRecords reads the live members, host records, findings and challenges
+// of the chains ids from the first host that answers each question, every
+// record held to its writer's signature (chainread.ReadRecord). A host
+// record counts only while a live member on its own chain names its host:
+// a hosts question without a name answers a host record whose member has
+// expired, and such a record is left out here.
+func (r *Renderer) readRecords(ctx context.Context, ids ...[32]byte) (*records, error) {
+	now := r.Now().Unix()
+	out := &records{hosts: map[string]*zonerec.Host{}}
+	for _, id := range ids {
+		var named map[string]bool
+		for _, kind := range []string{module.KindMembers, module.KindHosts, module.KindFindings, module.KindChallenges} {
+			var kept []*zonerec.Kept
+			var errs []error
+			done := false
+			for _, host := range r.cfg.Hosts {
+				k, bad, err := chainread.Records(ctx, host, kind, id, now)
+				if err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				kept, done = k, true
+				out.bad += bad
+				break
+			}
+			if !done {
+				return nil, fmt.Errorf("the %s of chain %x: %w", kind, id, errors.Join(errs...))
+			}
+			switch kind {
+			case module.KindMembers:
+				out.members = append(out.members, kept...)
+				named = map[string]bool{}
+				for _, m := range kept {
+					named[string(m.Names)] = true
+				}
+			case module.KindHosts:
+				for _, k := range kept {
+					h := k.Host
+					if h == nil || !named[string(h.Host)] {
+						continue
+					}
+					if have := out.hosts[string(h.Host)]; have == nil || have.Expiry < h.Expiry {
+						out.hosts[string(h.Host)] = h
+					}
+				}
+			case module.KindFindings:
+				out.findings = append(out.findings, kept...)
+			case module.KindChallenges:
+				out.challenges = append(out.challenges, kept...)
+			}
+		}
+	}
+	return out, nil
+}
+
+// membersAt are the live members at name, one for each writer (the latest
+// expiry when two chains carry one).
+func (rs *records) membersAt(name zonerec.Name) []*zonerec.Kept {
+	by := map[string]*zonerec.Kept{}
+	for _, m := range rs.members {
+		if m.Attached == nil || m.Attached.Kind != zonerec.KindMember || !m.Name().Equal(name) {
+			continue
+		}
+		if have := by[string(m.Writer())]; have == nil || have.Expiry() < m.Expiry() {
+			by[string(m.Writer())] = m
+		}
+	}
+	out := make([]*zonerec.Kept, 0, len(by))
+	for _, m := range by {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Writer(), out[j].Writer()) < 0 })
+	return out
+}
+
+// nameOutcome is what one name with a member rule answers.
+type nameOutcome struct {
+	name     zonerec.Name
+	grant    bool
+	admitted int
+	answered []*server
+	refused  map[string]int
+	fallback bool
+	topics   int
+}
+
+// memberPass is what the members phase made of one zone.
+type memberPass struct {
+	names   []*nameOutcome
+	digest  string
+	reason  string
+	err     error
+	skipped []Skipped
+	bad     int
+	// stale is a pass whose records could not be read past the bound: its
+	// member names answer no member.
+	stale bool
+}
+
+// members answers the names of a zone that carry a member rule: it reads
+// the zone's records, holds each member to its name's rule and to the
+// public-address rule, challenges every server that is due, and writes the
+// addresses, CAA, HTTPS and _acme-challenge records of what passes
+// (docs/render.md section 5). It changes nothing of the verdict but its
+// zone's leaves and the member fields.
+func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
+	if len(v.rules) == 0 {
+		return
+	}
+	mp := &memberPass{}
+	v.members = mp
+	ids := [][32]byte{z.cfg.id}
+	if v.set != nil && v.set.tip != nil {
+		ids = append(ids, v.set.tip.St.ID())
+	}
+	now := r.Now()
+	st := r.memberStateOf(z)
+	if st.recordsAt.IsZero() {
+		st.recordsAt = now // a start counts as a read: the files hold the last
+	}
+	recs, err := r.readRecords(ctx, ids...)
+	if err != nil {
+		// Admission is a function of the records: without them the zone stays
+		// as it was last rendered, for at most last_good_seconds since they
+		// were last read. Past that, its member names answer no member.
+		bound := time.Duration(*r.cfg.Members.LastGoodSeconds) * time.Second
+		if now.Sub(st.recordsAt) <= bound {
+			mp.reason, mp.err = ReasonUnreachable, fmt.Errorf("the zone's members: %w", err)
+			return
+		}
+		r.logOnce("records "+z.cfg.Domain, fmt.Sprintf("zone %s: its member records have not been read for %s, past last_good_seconds: its member names answer no member (%v)", z.cfg.Domain, now.Sub(st.recordsAt).Round(time.Second), firstLine(err)))
+		recs, mp.stale = &records{hosts: map[string]*zonerec.Host{}}, true
+	} else {
+		st.recordsAt = now
+		r.logOnce("records "+z.cfg.Domain, "")
+	}
+	mp.bad = recs.bad
+	// Findings: each new one makes its host's servers due at once (B5). One
+	// whose challenge could not be judged is acted on again next pass.
+	triggered := map[string]bool{}
+	unjudged := map[string]bool{}
+	for _, f := range recs.findings {
+		if !st.findings[f.Outpoint] {
+			triggered[string(f.Name().KeyPrefix())+"|"+string(f.Names)] = true
+		}
+	}
+	defer func() {
+		live := map[transaction.Outpoint]bool{}
+		for _, f := range recs.findings {
+			if !unjudged[string(f.Name().KeyPrefix())+"|"+string(f.Names)] {
+				live[f.Outpoint] = true
+			}
+		}
+		st.findings = live
+	}()
+
+	var drop []func(l *zonerec.Leaf) bool
+	var add []*zonerec.Leaf
+	ttl := uint32(r.cfg.Members.TTLSeconds) //nolint:gosec // 1 to 60
+	for _, ru := range v.rules {
+		o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
+		if !mp.stale {
+			o = r.memberName(ctx, z.cfg.Domain, st, recs, v.answer, ru, triggered, unjudged, now)
+		}
+		mp.names = append(mp.names, o)
+		name := ru.name
+		acme := append(zonerec.Name{"_acme-challenge"}, name...)
+		drop = append(drop, func(l *zonerec.Leaf) bool {
+			if !o.grant {
+				return false
+			}
+			return l.Name.Equal(name) && (l.Type == zonerec.TypeCAA || l.Type == zonerec.TypeHTTPS) ||
+				l.Name.Equal(acme) && l.Type == zonerec.TypeTXT
+		})
+		add = append(add, r.memberLeaves(o, recs, ttl, now)...)
+	}
+	kept := make([]*zonerec.Leaf, 0, len(v.zone.Leaves)+len(add))
+	for _, l := range v.zone.Leaves {
+		if !slices.ContainsFunc(drop, func(f func(*zonerec.Leaf) bool) bool { return f(l) }) {
+			kept = append(kept, l)
+		}
+	}
+	fitted, skipped := Fit(add, z.cfg.Domain)
+	mp.skipped = skipped
+	kept = append(kept, fitted...)
+	zonerec.SortLeaves(kept)
+	v.zone.Leaves = kept
+	h := sha256.New()
+	for _, l := range fitted {
+		if b, err := l.Encode(); err == nil {
+			h.Write(b)
+		}
+	}
+	mp.digest = hex.EncodeToString(h.Sum(nil))
+}
+
+// memberStateOf is z's member state, made on first use. Only the zone's
+// own worker uses it in a pass.
+func (r *Renderer) memberStateOf(z *zone) *memberState {
+	if z.mstate == nil {
+		z.mstate = &memberState{good: map[string]*lastGood{}, findings: map[transaction.Outpoint]bool{}, adverts: map[string]*advertSet{}}
+	}
+	return z.mstate
+}
+
+// memberName decides one name: its servers by its rule and B6, each
+// judged by the local checker when due, the answered set, and the last
+// good set when every admitted server fails (B2).
+func (r *Renderer) memberName(ctx context.Context, domain string, st *memberState, recs *records, answer []*zonerec.Leaf, ru rule, triggered, unjudged map[string]bool, now time.Time) *nameOutcome {
+	o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
+	cfg := &r.cfg.Members
+	site, ok := binding(answer, ru.name)
+	members := recs.membersAt(ru.name)
+	if !ok {
+		o.refused[RefusedNoBinding] += max(len(members), 1)
+		return o
+	}
+	if r.checker == nil {
+		o.refused[RefusedNoChecker] += max(len(members), 1)
+		return o
+	}
+	ttl := time.Duration(cfg.TTLSeconds) * time.Second
+	nk := string(ru.name.KeyPrefix())
+	var servers []*server
+	if o.grant {
+		for _, m := range members {
+			if !ru.mr.Grants(m.Writer()) {
+				o.refused[RefusedNotGranted]++
+				continue
+			}
+			h := recs.hosts[string(m.Names)]
+			if h == nil {
+				o.refused[RefusedNoHost]++
+				continue
+			}
+			o.admitted++
+			for _, a := range h.Addresses {
+				addr, _ := netip.AddrFromSlice(a)
+				if pub, _ := Public(addr, cfg.allow); !pub {
+					o.refused[RefusedAddress]++
+					continue
+				}
+				servers = append(servers, &server{member: m.Writer(), host: m.Names, addr: addr, hostRec: h,
+					url: "http://" + netip.AddrPortFrom(addr, uint16(cfg.ChallengePort)).String()}) //nolint:gosec // 1 to 65535
+			}
+		}
+		// Ask for every server that is due: never judged, judged a lifetime
+		// ago, or named by a new finding, which asks for a fresh challenge.
+		trigger := func(sv *server) string { return nk + "|" + string(sv.host) }
+		var due []*server
+		fresh := false
+		for _, sv := range servers {
+			h, seen := r.healthOf(sv.healthKey(site))
+			if !seen || now.Sub(h.at) >= ttl || triggered[trigger(sv)] {
+				due = append(due, sv)
+				fresh = fresh || triggered[trigger(sv)]
+			}
+		}
+		if len(due) > 0 {
+			var addrs []netip.Addr
+			seen := map[netip.Addr]bool{}
+			for _, sv := range due {
+				if !seen[sv.addr] {
+					seen[sv.addr] = true
+					addrs = append(addrs, sv.addr)
+				}
+			}
+			start := time.Now()
+			a, err := r.checker.check(ctx, site, addrs, cfg.ChallengePort, fresh)
+			if r.judged(domain, site, a, err, time.Since(start), now, func(v Verdict) []*server {
+				addr, err := netip.ParseAddr(v.Address)
+				var out []*server
+				for _, sv := range due {
+					if err == nil && sv.addr == addr.Unmap() && v.Port == cfg.ChallengePort {
+						out = append(out, sv)
+					}
+				}
+				return out
+			}) && errors.Is(err, ErrUnknownSite) {
+				o.refused[RefusedNoSite] += max(o.admitted, 1)
+			}
+			for _, sv := range due {
+				if h, _ := r.healthOf(sv.healthKey(site)); triggered[trigger(sv)] && !h.at.Equal(now) {
+					unjudged[trigger(sv)] = true
+				}
+			}
+		}
+	} else {
+		// The advertisements are the checker's to read and challenge, one
+		// verdict for each advertisement and address; B6 is applied here.
+		fresh := false
+		for k := range triggered {
+			if strings.HasPrefix(k, nk+"|") {
+				fresh = true
+			}
+		}
+		set := st.adverts[nk]
+		if set == nil || now.Sub(set.at) >= ttl || fresh {
+			start := time.Now()
+			a, err := r.checker.advertised(ctx, site, fresh)
+			next := &advertSet{at: now}
+			urls := map[string]bool{}
+			if err == nil {
+				for _, v := range a.Servers {
+					addr, perr := netip.ParseAddr(v.Address)
+					if perr != nil {
+						continue
+					}
+					urls[v.URL] = true
+					if pub, _ := Public(addr, cfg.allow); !pub {
+						next.refused++
+						continue
+					}
+					next.servers = append(next.servers, &server{member: []byte(v.URL), addr: addr.Unmap(), url: v.URL})
+				}
+				next.urls = len(urls)
+				st.adverts[nk] = next
+			}
+			r.judged(domain, site, a, err, time.Since(start), now, func(v Verdict) []*server {
+				addr, perr := netip.ParseAddr(v.Address)
+				var out []*server
+				for _, sv := range next.servers {
+					if perr == nil && sv.addr == addr.Unmap() && sv.url == v.URL {
+						out = append(out, sv)
+					}
+				}
+				return out
+			})
+			if errors.Is(err, ErrUnknownSite) {
+				o.refused[RefusedNoSite]++
+				delete(st.adverts, nk)
+			}
+			if err != nil && fresh {
+				for k := range triggered {
+					if strings.HasPrefix(k, nk+"|") {
+						unjudged[k] = true
+					}
+				}
+			}
+		}
+		if set := st.adverts[nk]; set != nil {
+			servers, o.admitted = set.servers, set.urls
+			o.refused[RefusedAddress] += set.refused
+		}
+	}
+	var answered []*server
+	for _, sv := range servers {
+		h, seen := r.healthOf(sv.healthKey(site))
+		switch {
+		case seen && h.ok && now.Sub(h.at) < 3*ttl:
+			answered = append(answered, sv)
+		case seen && !h.ok:
+			o.refused[RefusedChallenge]++
+		default:
+			o.refused[RefusedUnjudged]++
+		}
+	}
+	if len(answered) > 0 {
+		g := &lastGood{keys: map[string]bool{}, at: now}
+		for _, sv := range answered {
+			g.keys[sv.key()] = true
+		}
+		st.good[nk] = g
+	} else if g := st.good[nk]; g != nil && len(servers) > 0 && now.Sub(g.at) <= time.Duration(*cfg.LastGoodSeconds)*time.Second {
+		// Every admitted server fails: the last good set, never an address
+		// the rule does not admit now (B2). Only servers still offered by a
+		// member the rule admits, at an address B6 lets through, are in it.
+		for _, sv := range servers {
+			if g.keys[sv.key()] {
+				answered = append(answered, sv)
+			}
+		}
+		o.fallback = len(answered) > 0
+	}
+	o.answered = answered
+	return o
+}
+
+// judged records what the checker answered: each verdict for the servers
+// match gives it, at the renderer's clock. An answer the checker could not
+// give changes nothing: a server is not blamed for it. It reports whether
+// the checker answered at all (an unknown site is an answer).
+func (r *Renderer) judged(domain string, site [32]byte, a *CheckAnswer, err error, took time.Duration, now time.Time, match func(Verdict) []*server) bool {
+	if err != nil {
+		r.Metrics.challenge(domain, "error", took)
+		r.logOnce("checker "+hex.EncodeToString(site[:]), fmt.Sprintf("site %x: the checker: %v", site, err))
+		return errors.Is(err, ErrUnknownSite)
+	}
+	r.logOnce("checker "+hex.EncodeToString(site[:]), "")
+	for _, v := range a.Servers {
+		result := "failed"
+		if v.Pass {
+			result = "passed"
+		}
+		for _, sv := range match(v) {
+			hk := sv.healthKey(site)
+			r.Metrics.challenge(domain, result, took)
+			r.setHealth(hk, health{ok: v.Pass, at: now})
+			line := fmt.Sprintf("site %x: %s at %s passed the challenge", site, sv.url, sv.addr)
+			if !v.Pass {
+				line = fmt.Sprintf("site %x: %s at %s FAILED the challenge (%d of %d samples passed): %s", site, sv.url, sv.addr, v.Passed, v.Samples, v.Reason)
+			}
+			r.logOnce("challenge "+hk, line)
+		}
+	}
+	return true
+}
+
+// healthOf is a server's last verdict for a site.
+func (r *Renderer) healthOf(key string) (health, bool) {
+	r.hmu.Lock()
+	defer r.hmu.Unlock()
+	h, ok := r.health[key]
+	return h, ok
+}
+
+func (r *Renderer) setHealth(key string, h health) {
+	r.hmu.Lock()
+	defer r.hmu.Unlock()
+	r.health[key] = h
+}
+
+// logOnce logs a line for a key only when it changed; an empty line logs
+// nothing and lets the next line for the key through.
+func (r *Renderer) logOnce(key, line string) {
+	r.hmu.Lock()
+	same := r.logged[key] == line
+	r.logged[key] = line
+	r.hmu.Unlock()
+	if !same && line != "" {
+		r.logf("%s", line)
+	}
+}
+
+// memberLeaves are the records a name with a member rule answers: A and
+// AAAA from its answered servers; for a grant name also CAA from their
+// host records (or one that forbids issuance), HTTPS from their ports and
+// protocols, and _acme-challenge texts of the members answered. Each is
+// built from the DNS library's records, never from text a writer chose,
+// so no value can become another field or record.
+func (r *Renderer) memberLeaves(o *nameOutcome, recs *records, ttl uint32, now time.Time) []*zonerec.Leaf {
+	var out []*zonerec.Leaf
+	leaf := func(name zonerec.Name, rrs []dns.RR) error {
+		if len(rrs) == 0 {
+			return nil
+		}
+		l, err := present.RecordSet(name, ttl, rrs)
+		if err != nil {
+			r.logf("%s %s: %v", name, present.TypeName(rrs[0].Header().Rrtype), err)
+			return err
+		}
+		out = append(out, l)
+		return nil
+	}
+	hdr := func(t uint16) dns.RR_Header { return dns.RR_Header{Rrtype: t, Class: dns.ClassINET} }
+	var as, aaaas []dns.RR
+	for _, sv := range o.answered {
+		if sv.addr.Is4() {
+			as = append(as, &dns.A{Hdr: hdr(dns.TypeA), A: sv.addr.AsSlice()})
+		} else {
+			aaaas = append(aaaas, &dns.AAAA{Hdr: hdr(dns.TypeAAAA), AAAA: sv.addr.AsSlice()})
+		}
+	}
+	_ = leaf(o.name, as)
+	_ = leaf(o.name, aaaas)
+	if !o.grant {
+		return out
+	}
+	// The members answered, and their host records.
+	answered := map[string]bool{}
+	hosts := map[string]*zonerec.Host{}
+	for _, sv := range o.answered {
+		answered[string(sv.member)] = true
+		hosts[string(sv.host)] = sv.hostRec
+	}
+	keys := make([]string, 0, len(hosts))
+	for k := range hosts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	forbid := []dns.RR{&dns.CAA{Hdr: hdr(dns.TypeCAA), Tag: "issue", Value: ";"}}
+	var caa []dns.RR
+	for _, k := range keys {
+		h := hosts[k]
+		if h.CA == "" {
+			continue
+		}
+		v := h.CA
+		if h.Account != "" {
+			v += "; accounturi=" + h.Account
+		}
+		if len(h.Methods) > 0 {
+			v += "; validationmethods=" + strings.Join(h.Methods, ",")
+		}
+		caa = append(caa, &dns.CAA{Hdr: hdr(dns.TypeCAA), Tag: "issue", Value: v})
+	}
+	if len(caa) == 0 {
+		caa = forbid
+	}
+	// A name with members never goes without CAA: whatever fails to build
+	// forbids issuance instead.
+	if leaf(o.name, caa) != nil {
+		_ = leaf(o.name, forbid)
+	}
+	// HTTPS: one record for each port and protocols, with the addresses of
+	// the servers that offer them as hints.
+	type group struct {
+		port   uint16
+		protos []string
+		v4, v6 []net.IP
+	}
+	groups := map[string]*group{}
+	var order []string
+	for _, sv := range o.answered {
+		h := sv.hostRec
+		k := strconv.Itoa(int(h.Port)) + " " + strings.Join(h.Protocols, "\x00")
+		g := groups[k]
+		if g == nil {
+			g = &group{port: h.Port, protos: h.Protocols}
+			groups[k] = g
+			order = append(order, k)
+		}
+		if sv.addr.Is4() {
+			g.v4 = append(g.v4, sv.addr.AsSlice())
+		} else {
+			g.v6 = append(g.v6, sv.addr.AsSlice())
+		}
+	}
+	var https []dns.RR
+	for _, k := range order {
+		g := groups[k]
+		var kv []dns.SVCBKeyValue
+		if len(g.protos) > 0 {
+			kv = append(kv, &dns.SVCBAlpn{Alpn: append([]string(nil), g.protos...)})
+		}
+		if g.port != 443 {
+			kv = append(kv, &dns.SVCBPort{Port: g.port})
+		}
+		if len(g.v4) > 0 {
+			kv = append(kv, &dns.SVCBIPv4Hint{Hint: g.v4})
+		}
+		if len(g.v6) > 0 {
+			kv = append(kv, &dns.SVCBIPv6Hint{Hint: g.v6})
+		}
+		https = append(https, &dns.HTTPS{SVCB: dns.SVCB{Hdr: hdr(dns.TypeHTTPS), Priority: 1, Target: ".", Value: kv}})
+	}
+	_ = leaf(o.name, https)
+	// _acme-challenge: the live texts of members answered at the name.
+	var texts []dns.RR
+	for _, c := range recs.challenges {
+		if c.Attached == nil || !c.Name().Equal(o.name) || !answered[string(c.Writer())] || !c.Live(now.Unix()) {
+			continue
+		}
+		ch, err := zonerec.DecodeChallenge(c.Attached.Body)
+		if err != nil {
+			continue
+		}
+		for _, tx := range ch.Texts {
+			texts = append(texts, &dns.TXT{Hdr: hdr(dns.TypeTXT), Txt: []string{tx}})
+		}
+	}
+	_ = leaf(append(zonerec.Name{"_acme-challenge"}, o.name...), texts)
+	return out
+}
+
+func dedupe(in []string) []string {
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// reportMembers sets the members' metrics of a pass and logs each change of
+// what a name answers.
+func (r *Renderer) reportMembers(domain string, mp *memberPass) {
+	r.Metrics.badRecords(domain, mp.bad)
+	for _, o := range mp.names {
+		members := map[string]bool{}
+		var addrs []string
+		for _, sv := range o.answered {
+			members[string(sv.member)] = true
+			addrs = append(addrs, sv.addr.String())
+		}
+		r.Metrics.name(domain, o, len(members))
+		var why []string
+		for _, k := range MemberRefusals {
+			if n := o.refused[k]; n > 0 {
+				why = append(why, fmt.Sprintf("%s %d", k, n))
+			}
+		}
+		line := fmt.Sprintf("zone %s: %s answers %d member(s) at [%s]", domain, o.name, len(members), strings.Join(dedupe(addrs), " "))
+		if o.fallback {
+			line += ", its last good set: every admitted server fails"
+		}
+		if len(why) > 0 {
+			line += "; not answered: " + strings.Join(why, ", ")
+		}
+		r.logOnce("name "+domain+" "+o.name.String(), line)
+	}
+	for _, k := range mp.skipped {
+		r.logOnce("skip "+domain+" "+k.Leaf.Name.String()+" "+present.TypeName(k.Leaf.Type), fmt.Sprintf("zone %s: left out %s %s: %s", domain, k.Leaf.Name, present.TypeName(k.Leaf.Type), k.Why))
+	}
+}
+
+// pruneHealth forgets verdicts no pass has used for an hour past the
+// longest they can count.
+func (r *Renderer) pruneHealth() {
+	ttl := time.Duration(r.cfg.Members.TTLSeconds) * time.Second
+	old := r.Now().Add(-3*ttl - time.Hour)
+	r.hmu.Lock()
+	defer r.hmu.Unlock()
+	for k, h := range r.health {
+		if h.at.Before(old) {
+			delete(r.health, k)
+		}
+	}
+	if len(r.logged) > 1<<16 {
+		clear(r.logged)
+	}
+}

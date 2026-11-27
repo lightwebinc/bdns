@@ -49,6 +49,12 @@ var (
 	// method is RFC 8657's label in lower case: a letter or digit, then
 	// letters, digits and hyphens, never ending in a hyphen.
 	method = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+	// alpn is an ALPN identifier a renderer can write in an HTTPS record's
+	// alpn list as it is: no space, quote, comma, backslash, "=" or control.
+	alpn = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,32}$`)
+	// account is an account URI a renderer can write in a CAA value as it
+	// is: URI characters (RFC 3986) but ";", which ends a CAA parameter.
+	account = regexp.MustCompile(`^[A-Za-z0-9._~:/?#\[\]@!$&'()*+,=%-]+$`)
 )
 
 // mapped starts an IPv4-mapped IPv6 address, ::ffff:0:0/96.
@@ -159,7 +165,7 @@ func DecodeHost(raw []byte) (*Host, error) {
 		if !ok {
 			return nil, fieldErr(record.ErrType, HKProtocols)
 		}
-		if len(p) == 0 || len(p) > MaxProtocol {
+		if len(p) == 0 || len(p) > MaxProtocol || !alpn.MatchString(p) {
 			return nil, fieldErr(ErrProtocol, HKProtocols)
 		}
 		if i > 0 && h.Protocols[i-1] >= p {
@@ -178,6 +184,9 @@ func DecodeHost(raw []byte) (*Host, error) {
 	}
 	if len(h.Account) > MaxAccount {
 		return nil, fieldErr(record.ErrRange, HKAccount)
+	}
+	if h.Account != "" && !account.MatchString(h.Account) {
+		return nil, fieldErr(ErrAccount, HKAccount)
 	}
 	if h.Account != "" && h.CA == "" {
 		return nil, fieldErr(ErrAccount, HKAccount)
