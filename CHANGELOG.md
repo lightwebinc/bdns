@@ -87,14 +87,27 @@ until 1.0, a minor release may change the configuration.
   a protected name is signed by the guard too and held to the guard check
   before it is sent; without the guard, or with another key, it is
   refused with exit 5, naming each protected name it changes, and nothing
-  is signed. `bdns show` prints the guard.
+  is signed. `bdns show` prints the guard. `guard set` takes the new
+  guard only as a key file or wallet URL, never a bare public key, and
+  has it sign a fresh message first, so no chain names a guard nobody can
+  sign for. A guard key file is never a symbolic link, and one inside the
+  home draws a warning.
+- `grant` and `advert` refuse a name with A, AAAA or CNAME records of the
+  same scope, naming them.
+- A command waits for a home another bdns process holds, up to
+  `lock_wait_seconds` (default 60), before it says the home is in use.
 - Web host commands (`docs/command.md` section 5): `bdns host` (the host
   record), `bdns member`, `bdns challenge` and `bdns finding`, written by
   the home's publisher key on carriers funded from new pool lots, attach
   and host (`pool.attach`, `pool.host`, `fund -attach`, `fund -host`);
   `bdns keep`, a daemon that writes each member, host record and
   challenge again before half its lifetime is left, and tops the pool up
-  in the background.
+  in the background. A pass holds the home's lock to mint and save only,
+  never over the sends, so an ACME hook's `bdns challenge` runs during
+  one. A finding is kept until a host takes it, and `keep` sends it
+  again. `host`, `member` and `challenge` write a live record again only
+  when it changed or is due, or with `-force`. A home that writes under
+  its identity is refused by every web host command.
 
 ### Changed
 

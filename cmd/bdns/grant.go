@@ -115,6 +115,11 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 			return nil, false, usagef("%v", err)
 		}
 		at := nameText(name, p.domain)
+		if !*drop {
+			if err := fixedBeside(leaves, name, p.scope, p.domain); err != nil {
+				return nil, false, err
+			}
+		}
 		i, cur := ruleAt(leaves, name, p.scope)
 		var next *zonerec.MemberRule
 		switch {
@@ -160,6 +165,24 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 		}
 		return putRule(leaves, i, next, name, p.scope)
 	})
+}
+
+// fixedBeside refuses a member rule at a name that has fixed addresses (A,
+// AAAA or CNAME) of the same scope, naming them: a name's addresses are its
+// members' or fixed, never both (check C7).
+func fixedBeside(leaves []*zonerec.Leaf, name zonerec.Name, scope []byte, domain string) error {
+	var fixed []string
+	for _, l := range leaves {
+		if l.Name.Equal(name) && bytes.Equal(l.Scope, scope) && (l.Type == zonerec.TypeA || l.Type == zonerec.TypeAAAA || l.Type == zonerec.TypeCNAME) {
+			fixed = append(fixed, present.TypeName(l.Type))
+		}
+	}
+	if len(fixed) == 0 {
+		return nil
+	}
+	at := nameText(name, domain)
+	return usagef("%s has %s records of its own, and a member rule's name answers its members' addresses only: delete them first (bdns delete %s %s); nothing was signed",
+		at, strings.Join(fixed, " and "), nameText(name, ""), fixed[0])
 }
 
 func containsKey(keys [][]byte, k []byte) bool {
@@ -216,6 +239,9 @@ func (c *cli) cmdAdvert(ctx context.Context, args []string) error {
 			return nil, false, usagef("%v", err)
 		}
 		at := nameText(name, p.domain)
+		if err := fixedBeside(leaves, name, p.scope, p.domain); err != nil {
+			return nil, false, err
+		}
 		c.printf(advertWarning, at, nameText(append(zonerec.Name{zonerec.LabelBinding}, name...), p.domain))
 		i, cur := ruleAt(leaves, name, p.scope)
 		if cur != nil && cur.Rule == zonerec.RuleGrant {
