@@ -18,7 +18,8 @@ Every command takes `-home DIR` (default `$BDNS_HOME`, else `~/.bdns`) and
 
 A home is one publisher's directory, mode 0700. One process at a time
 opens it for writing; the read commands (`show`, `log`, `follow`, `prove`)
-take no lock.
+take no lock. A command that finds the home held waits for it, up to
+`lock_wait_seconds` (default 60), then exits 1 saying it is in use.
 
 | Path | Holds |
 | --- | --- |
@@ -47,6 +48,7 @@ An unknown key is refused.
 | `headers` | the header source that proofs are checked against | `woc:<network>` |
 | `hosts` | the overlay hosts: every state is submitted to each, and a read asks the first that answers | none |
 | `lapse_seconds` | how long a state is believed before it mines (spec section 5, `lapse`) | 21600 |
+| `lock_wait_seconds` | how long a command waits for the home while another bdns process holds it | 60 |
 | `network` | `main`, `test` or `regtest` | set by `init` |
 | `pool` | the pool's depths, section 3 | section 3 |
 | `rpc_pass_file`, `rpc_user` | the credentials of an `rpc:` leg | none |
@@ -350,8 +352,9 @@ bdns advert [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME
 
 A name with a **member rule** (spec section 4.1) answers its members'
 addresses, decided by the renderer at every pass ([render.md](render.md)
-section 5), and has no A, AAAA or CNAME record of its own: delete those
-first, or check C7 refuses the state.
+section 5), and has no A, AAAA or CNAME record of its own in the same
+place: `grant` and `advert` refuse such a name, naming those records, and
+sign nothing. Delete them first.
 
 | Command | Member rule at NAME |
 | --- | --- |
@@ -409,13 +412,17 @@ needs:
 
 | KEY | The guard is |
 | --- | --- |
-| a file | a private key, 64 hexadecimal digits on one line, mode 0600 or tighter (`bdns guard new` makes one). Kept on a removable disk or another machine, it is on this one only while a protected change is signed |
+| a file | a private key, 64 hexadecimal digits on one line, mode 0600 or tighter (`bdns guard new` makes one); a regular file, never a symbolic link. Kept on a removable disk or another machine, it is on this one only while a protected change is signed. A key file inside the home is used with a warning: a thief of the home has it too |
 | `http://127.0.0.1:PORT` | a BRC-100 wallet on this machine, a desktop wallet say: the guard is its identity key, and it is asked for the signature |
 
 `guard new FILE` makes a key file, never over an existing one, and prints
 its public key. `guard set NEWKEY` names a guard on the record set (or
-with `-origin`, on an origin). NEWKEY is a public key, a key file or a
-wallet URL. An origin's own leaves win over its record set's (spec
+with `-origin`, on an origin). NEWKEY is a key file or a wallet URL, as
+`-guard` takes, never a bare public key: before the state is written, the
+new guard signs a fresh message under its `guard` key of the chain's
+protocol, and the signature is checked against its key. A guard nobody
+can sign for would freeze every protected name for good, so a key the
+command cannot sign with is refused (exit 2). An origin's own leaves win over its record set's (spec
 section 6), so a publisher that protects a name guards the record set and
 each origin. `guard drop` removes it.
 
@@ -611,7 +618,7 @@ most 1,000 outputs.
 
 ```text
 bdns host [-addr IP,...] [-port N] [-alpn LIST] [-ca DOMAIN] [-account URI]
-          [-methods LIST] [-location IATA]
+          [-methods LIST] [-location IATA] [-force]
 bdns host -drop
 ```
 
@@ -628,10 +635,19 @@ it on each zone where a member of this home names this host, and
 `member` writes it on a new zone after the member. `-drop` stops renewing
 it.
 
+**Run again, nothing is spent for nothing.** `host`, `member` and
+`challenge` write a record again (one pool output) only when it is new,
+changed, or due (half its lifetime or less left), or with `-force`. A
+live record that is none of those is only sent to the hosts that lack it.
+
+**A home that writes under its identity** (bdns 0.2.0 or earlier, section
+1) is refused by every command of this section: its records would name
+the identity. A web host takes a new home.
+
 ### member
 
 ```text
-bdns member [-host KEY] ZONE NAME
+bdns member [-host KEY] [-force] ZONE NAME
 bdns member -drop ZONE NAME
 ```
 
@@ -652,7 +668,7 @@ next state (`bdns grant -drop`).
 ### challenge
 
 ```text
-bdns challenge ZONE NAME TEXT...
+bdns challenge [-force] ZONE NAME TEXT...
 bdns challenge -drop ZONE NAME
 ```
 
@@ -672,8 +688,10 @@ bdns finding ZONE NAME HOST
 
 Says that HOST, a host key behind NAME, fails (spec section 9). A
 renderer challenges that host at once; a finding removes nothing by
-itself. It is written once, lasts an hour, and is not renewed. A host
-keeps at most 16 live findings of one writer.
+itself. It is written once, lasts an hour, and is not renewed. The home
+keeps its carrier until a host takes it (`bdns keep` sends it again) or
+it lapses, then forgets it. A host keeps at most 16 live findings of one
+writer.
 
 ### keep
 
@@ -689,8 +707,8 @@ every 30 seconds unless `-interval`:
    `pool.host`;
 2. writes again each member, host record and challenge with half its
    lifetime or less left, members first, each with an expiry a minute
-   short of its bound (30 seconds for a challenge), so a host whose clock is a little behind still
-   admits it;
+   short of its bound (30 seconds for a challenge), so a host whose
+   clock is a little behind still admits it;
 3. sends each record's latest carrier to every host that has not taken
    it.
 
@@ -700,7 +718,11 @@ every 30 seconds unless `-interval`:
 | challenge | 10 minutes | 5 minutes |
 | host record | 1 day | 12 hours |
 
-The home is open only during a pass, so `member`, `host` and `challenge`
-run between passes. `-once` runs one pass, and exits with code 7 when a
-host did not take a record. Run it under the service manager beside the
+A pass holds the home's lock for steps 1 and 2 only, then lets it go
+before it sends, and takes it again for a moment to record which hosts
+took what. So a `challenge` an ACME hook runs during a pass waits at most
+for a mint, never for the hosts (the wait is bounded by
+`lock_wait_seconds`). A host that already holds a later record of the
+same writer, kind and name (refused `held`) counts as having it. `-once`
+runs one pass, and exits with code 7 when a host did not take a record. Run it under the service manager beside the
 web server.

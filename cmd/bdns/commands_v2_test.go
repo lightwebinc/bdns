@@ -47,6 +47,43 @@ func (r *rig) in(home string, args ...string) string {
 	return out + errw
 }
 
+// A command waits for a home another process holds, up to
+// lock_wait_seconds, and then says it is in use.
+func TestLockWait(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	unlock, err := lock(r.home, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		unlock()
+	}()
+	r.ok("pool")
+	raw, err := os.ReadFile(configPath(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["lock_wait_seconds"] = 1
+	raw, _ = json.Marshal(cfg)
+	if err := os.WriteFile(configPath(r.home), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err = lock(r.home, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if got := r.exits(exitFailed, "pool"); !strings.Contains(got, "in use") || !strings.Contains(got, "waited 1s") {
+		t.Fatalf("a held home: %s", got)
+	}
+}
+
 // From grant to answer, by the commands alone: the publisher grants a
 // writer's key and binds a site; the web host's home, with that key,
 // writes its host record, its member and a challenge; the renderer answers
@@ -95,6 +132,18 @@ func TestGrantToAnswer(t *testing.T) {
 		t.Fatal("guard new printed no key")
 	}
 	r.exits(exitUsage, "guard", "new", guardFile)
+	// A guard is named only from a key that signs: never a bare public
+	// key, never through a symbolic link.
+	if got := r.exits(exitUsage, "guard", "set", gm[1]); !strings.Contains(got, "not a bare public key") {
+		t.Fatalf("a bare key: %s", got)
+	}
+	link := filepath.Join(t.TempDir(), "link.key")
+	if err := os.Symlink(guardFile, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.exits(exitUsage, "guard", "set", link); !strings.Contains(got, "not a regular file") {
+		t.Fatalf("a symbolic link: %s", got)
+	}
 	r.ok("guard", "set", guardFile)
 	var shown struct{ Guard string }
 	if err := json.Unmarshal([]byte(r.ok("show", "-zone", zone, "-json")), &shown); err != nil || shown.Guard != gm[1] {
@@ -117,6 +166,10 @@ func TestGrantToAnswer(t *testing.T) {
 		}
 	}
 	r.ok("set", "api", "300", "A", "192.0.2.9")
+	// A member rule beside fixed addresses is refused, naming them.
+	if got := r.exits(exitUsage, "grant", "-guard", guardFile, "api", writer); !strings.Contains(got, "api.example.com has A records") {
+		t.Fatalf("a grant beside A: %s", got)
+	}
 	// A key file that is not the guard is refused too.
 	other := filepath.Join(t.TempDir(), "other.key")
 	r.ok("guard", "new", other)
@@ -135,7 +188,27 @@ func TestGrantToAnswer(t *testing.T) {
 	if !strings.Contains(out, "member www on "+zone[:12]) || !strings.Contains(out, "host record on "+zone[:12]) {
 		t.Fatalf("member: %s", out)
 	}
+	// Run again, a live member that is not due is not written again.
+	if out := r.in(hostHome, "member", zone, "www"); !strings.Contains(out, "not written again") || strings.Contains(out, "admitted") {
+		t.Fatalf("member again: %s", out)
+	}
 	r.in(hostHome, "challenge", zone, "www", "tok-1")
+	// A finding no host took is kept, and keep sends it; once taken it is
+	// forgotten.
+	r.eng.setDown(true)
+	if _, _, code := r.runIn(hostHome, "finding", zone, "www", writer); code != exitHosts {
+		t.Fatalf("a finding with the host down: exit %d", code)
+	}
+	if st, _ := os.ReadFile(filepath.Join(hostHome, "state.json")); !strings.Contains(string(st), `"kind": "finding"`) {
+		t.Fatal("a finding no host took is not kept")
+	}
+	r.eng.setDown(false)
+	if out := r.in(hostHome, "keep", "-once"); !strings.Contains(out, "finding www on "+zone[:12]) {
+		t.Fatalf("keep did not send the finding: %s", out)
+	}
+	if st, _ := os.ReadFile(filepath.Join(hostHome, "state.json")); strings.Contains(string(st), `"kind": "finding"`) {
+		t.Fatal("a finding a host took is still kept")
+	}
 	if _, errw, code := r.runIn(hostHome, "challenge", zone, "api", "tok-2"); code != exitUsage || !strings.Contains(errw, "no member api") {
 		t.Fatalf("a challenge with no member: %d %s", code, errw)
 	}
@@ -176,7 +249,21 @@ func TestGrantToAnswer(t *testing.T) {
 	// bdns keep writes the member and the challenge again before they
 	// lapse, and leaves the host record, which has a day.
 	r.now = r.now.Add(35 * time.Minute)
+	// An ACME hook's challenge, run while keep sends, takes the home: keep
+	// holds no lock over its sends.
+	var during string
+	testSend = func() {
+		if during != "" {
+			return
+		}
+		during = "running"
+		during = r.in(hostHome, "challenge", zone, "www", "tok-1", "tok-2")
+	}
 	out = r.in(hostHome, "keep", "-once")
+	testSend = nil
+	if !strings.Contains(during, "challenge www on "+zone[:12]) {
+		t.Fatalf("a challenge during a keep pass: %q", during)
+	}
 	if !strings.Contains(out, "member www on "+zone[:12]+": written again") || !strings.Contains(out, "challenge www on "+zone[:12]+": written again") ||
 		strings.Contains(out, "host record on "+zone[:12]+": written again") {
 		t.Fatalf("keep: %s", out)

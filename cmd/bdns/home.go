@@ -78,6 +78,9 @@ type Config struct {
 	Hosts []string `json:"hosts"`
 	// LapseSeconds is how long an unmined state is believed (default 21600).
 	LapseSeconds uint64 `json:"lapse_seconds,omitempty"`
+	// LockWaitSeconds is how long a command waits for the home while
+	// another bdns process holds it (default 60).
+	LockWaitSeconds uint64 `json:"lock_wait_seconds,omitempty"`
 	// Network is main, test or regtest.
 	Network string `json:"network"`
 	// Pool is how deep bdns fund builds the pool.
@@ -214,22 +217,42 @@ func splitList(s string) []string {
 // errInUse is a home another bdns process holds open.
 var errInUse = errors.New("the home is in use by another bdns process; one at a time opens it")
 
-// lock takes the home for this process. The pool and the wallet's coin are
-// files written whole, so two processes that each hold them in memory
-// would hand out one output twice.
-func lock(dir string) (func(), error) {
+// defaultLockWait is how long a command waits for a home another bdns
+// process holds, when config.json names no time.
+const defaultLockWait = 60 * time.Second
+
+func (c *Config) lockWait() time.Duration {
+	if c.LockWaitSeconds == 0 {
+		return defaultLockWait
+	}
+	return time.Duration(c.LockWaitSeconds) * time.Second //nolint:gosec // seconds
+}
+
+// lock takes the home for this process, waiting up to wait for another
+// that holds it (bdns keep, between its passes, holds it only to mint and
+// save). The pool and the wallet's coin are files written whole, so two
+// processes that each hold them in memory would hand out one output twice.
+func lock(dir string, wait time.Duration) (func(), error) {
 	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a file descriptor
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errInUse
+	deadline := time.Now().Add(wait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // a file descriptor
+		if err == nil {
+			return func() { f.Close() }, nil
 		}
-		return nil, err
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, err
+		}
+		if !time.Now().Before(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("%w (waited %s)", errInUse, wait)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	return func() { f.Close() }, nil
 }
 
 // Tx is a transaction the home keeps: its bytes, and its proof once mined.
@@ -331,7 +354,7 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := lock(dir)
+	unlock, err := lock(dir, cfg.lockWait())
 	if err != nil {
 		return nil, err
 	}
@@ -549,7 +572,7 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	unlock, err := lock(dir)
+	unlock, err := lock(dir, defaultLockWait)
 	if err != nil {
 		return err
 	}

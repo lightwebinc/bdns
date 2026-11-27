@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +18,8 @@ import (
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/bwallet"
+	"github.com/lightwebinc/bcommon/chaintoken"
+	"github.com/lightwebinc/bcommon/pushdrop"
 	"github.com/lightwebinc/bcommon/wirewallet"
 
 	"github.com/lightwebinc/bdns/internal/present"
@@ -40,8 +44,10 @@ import (
 // under derive(guard, "guard") of the chain's own protocol.
 
 // openGuard opens a guard key: a key file or a wallet URL. It returns the
-// signer and the public key.
-func openGuard(ctx context.Context, src string) (wallet.Interface, []byte, error) {
+// signer and the public key. A key file is never a symbolic link, and one
+// inside the home is noted: there it guards nothing a thief of the home
+// cannot sign.
+func (c *cli) openGuard(ctx context.Context, src, homeDir string) (wallet.Interface, []byte, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
 		if err := wirewallet.CheckURL(src); err != nil {
 			return nil, nil, usagef("the guard wallet %s: %v", src, err)
@@ -56,9 +62,19 @@ func openGuard(ctx context.Context, src string) (wallet.Interface, []byte, error
 		}
 		return w, id.Compressed(), nil
 	}
-	fi, err := os.Stat(src)
+	fi, err := os.Lstat(src)
 	if err != nil {
 		return nil, nil, usagef("the guard key: %v", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil, usagef("the guard key %s is not a regular file (a symbolic link is refused)", src)
+	}
+	if homeDir != "" {
+		ka, err1 := filepath.Abs(src)
+		ha, err2 := filepath.Abs(homeDir)
+		if rel, err := filepath.Rel(ha, ka); err1 == nil && err2 == nil && err == nil && !strings.HasPrefix(rel, "..") {
+			c.notef("warning: the guard key %s is inside the home: a thief of the home has it too. Keep it apart", src)
+		}
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		return nil, nil, usagef("the guard key %s can be read by others (mode %o): chmod 600 it", src, fi.Mode().Perm())
@@ -162,7 +178,7 @@ func (h *home) guardFor(ctx context.Context, p *place, src string, old []byte, b
 		return nil, failf(exitCheck, "refused: %s has a guard, and this changes a protected name: %s. The guard key must sign it too: "+
 			"-guard FILE or -guard URL; nothing was signed", chain, what)
 	}
-	w, key, err := openGuard(ctx, src)
+	w, key, err := h.c.openGuard(ctx, src, h.dir)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +213,30 @@ func (h *home) guardSign(ctx context.Context, d *draft, w wallet.Interface, tip 
 	return nil
 }
 
+// proveGuard has the guard sign a fresh message under its "guard" key of
+// the chain's protocol, as a state's guard signature is made, and checks
+// the signature against key: a guard is named only once it has signed.
+func proveGuard(ctx context.Context, w wallet.Interface, key []byte, kind zonerec.Chain) error {
+	msg := make([]byte, 32)
+	if _, err := rand.Read(msg); err != nil {
+		return err
+	}
+	msg = append([]byte("bdns guard possession v1 "), msg...)
+	d := kind.Derivation(zonerec.KeyIDGuard)
+	sig, err := w.CreateSignature(ctx, wallet.CreateSignatureArgs{
+		EncryptionArgs: wallet.EncryptionArgs{ProtocolID: d.Protocol, KeyID: d.KeyID, Counterparty: pushdrop.Anyone()},
+		Data:           msg,
+	}, Originator)
+	if err != nil {
+		return fmt.Errorf("the new guard did not sign: %w; nothing was signed", err)
+	}
+	pub, err := zonerec.LockingKey(d, key)
+	if err != nil || !chaintoken.VerifyField(pub, msg, sig.Signature.Serialize()) {
+		return failf(exitCheck, "refused: the new guard's signature does not verify under its key %s; nothing was signed", hex.EncodeToString(key))
+	}
+	return nil
+}
+
 const guardSynopsis = `guard new FILE
        guard set  [-zone ID | -origin ID] [-guard KEY] [-wait D] NEWKEY
        guard drop [-zone ID | -origin ID] [-guard KEY] [-wait D]
@@ -205,7 +245,8 @@ new makes a guard key file (mode 0600) and prints its public key. Keep the
 file apart from the home. set names a guard on a chain: from then on a
 change of a protected name (_bweb bindings, CAA, member rules, the apex NS,
 a wildcard TXT) and of the guard itself needs the guard's signature too.
-NEWKEY is a public key (66 hexadecimal digits), a key file or a wallet URL.
+NEWKEY is a key file or a wallet URL, never a bare public key: the new
+guard signs a test message before it is named.
 Changing or dropping a guard is signed by the guard there is (-guard).
 An origin's own leaves win over the record set's: guard both.`
 
@@ -233,14 +274,25 @@ func (c *cli) cmdGuard(ctx context.Context, args []string) error {
 	case args[0] == "set" && len(rest) != 1:
 		return usagef("guard set NEWKEY")
 	case args[0] == "set":
-		if g.key, err = hex.DecodeString(rest[0]); err != nil || zonerec.CheckKey(g.key) != nil {
-			if _, statErr := os.Stat(rest[0]); statErr != nil && !strings.Contains(rest[0], "://") {
-				return usagef("NEWKEY is a public key of 66 hexadecimal digits, a guard key file, or a wallet URL")
-			}
-			if _, g.key, err = openGuard(ctx, rest[0]); err != nil {
-				return err
-			}
+		// A guard nobody can sign for would freeze every protected name for
+		// good: the new guard is taken only from a key this command signs
+		// with, and it signs first.
+		if k, err := hex.DecodeString(rest[0]); err == nil && zonerec.CheckKey(k) == nil {
+			return usagef("NEWKEY is a guard key file or a wallet URL, not a bare public key: the guard proves it can sign before it is named, " +
+				"since a guard nobody can sign for freezes every protected name for good")
 		}
+		w, key, err := c.openGuard(ctx, rest[0], *t.home)
+		if err != nil {
+			return err
+		}
+		kind := zonerec.ChainRecordSet
+		if *t.origin != "" {
+			kind = zonerec.ChainOrigin
+		}
+		if err := proveGuard(ctx, w, key, kind); err != nil {
+			return err
+		}
+		g.key = key
 	}
 	if err := c.write(ctx, t, g, nil); err != nil {
 		return err
