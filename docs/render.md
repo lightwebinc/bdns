@@ -679,11 +679,13 @@ publishes a token to the hosts a while after its block (its `delay`), so
 both bounds count from the hosts, not from the block.
 
 It fails closed. A read that cannot be completed (no host answers the
-organization's chain, an answer does not verify, its policy set cannot be
-read whole) admits no writer through the organization, with one exception
+organization's chain or the writer's grants, an answer does not verify,
+its policy set cannot be read whole) admits no writer through the organization, with one exception
 that mirrors the zone's own records (section 5.1): a writer allowed when
 the organization was last read stays admitted through failed reads for at
-most `last_good_seconds` from that read. A grant the spend source cannot
+most `last_good_seconds` from that read, and only while no later token of
+the organization is verified: a revoking token whose policy set a host
+withholds ends it. A grant the spend source cannot
 show unspent is not current, as borg's reader judges it: that writer is
 denied at once, not kept. Past it, the name answers its listed keys only. The
 renderer remembers the latest organization token it verified while it
