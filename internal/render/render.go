@@ -75,6 +75,9 @@ type Renderer struct {
 	// checker is the local checker (members.go), nil when none is
 	// configured.
 	checker *checker
+	// Org reads borg organizations for a grant that names one; nil when
+	// none is configured (members.org). Set before Run to ask another.
+	Org OrgAsker
 	// hmu guards health, freshAt and logged: zones are judged several at
 	// once.
 	hmu    sync.Mutex
@@ -126,6 +129,9 @@ func New(c *Config) (*Renderer, error) {
 		}
 		r.proof = view.Proof
 		r.txRaw = view.TxRaw
+		if len(c.Members.Org.Hosts) > 0 {
+			r.Org = newOrgReader(&c.Members.Org, time.Duration(*c.Members.LastGoodSeconds)*time.Second, hc, view, func() time.Time { return r.Now() })
+		}
 	}
 	if r.refuse, err = OpenRefusals(c.RefuseFile); err != nil {
 		return nil, fmt.Errorf("refuse_file: %w", err)

@@ -433,7 +433,9 @@ file.
    sites, answers no member (`no-binding`): there is nothing to challenge
    against. The binding is the owner's leaf and is written as it stands.
 3. **The rule.** For `grant`, a member counts when its writer is one of
-   the rule's keys (else `not-granted`) and a live host record of its
+   the rule's keys or, for a grant naming a borg organization, holds the
+   name's permission in it (section 5.6; else `not-granted`, or
+   `org-unread` when the organization could not be read), and a live host record of its
    host is there (else `no-host`); its servers are the host record's
    addresses, each challenged at `http://<address>:<challenge_port>`. For
    `advert`, the members are the site's live serving advertisements, as
@@ -644,6 +646,49 @@ checker a lifetime, more on a finding. The site's and the bucket's topics
 and the challenges themselves are the checker's, and bweb counts them.
 Measure both on the node (V9).
 
+### 5.6 Grants through a borg organization
+
+A grant may name a borg organization (spec section 4.1): it then admits,
+beside its listed keys, every writer the organization grants
+`bdns/write/<domain>/<name>`. The renderer reads that itself, with borg's
+reader: the organization's latest token from `members.org.hosts`, each
+answer checked against `headers`, and each grant held current by `chain`
+(a grant is current while its output is unspent, so `chain` must answer
+spends: `asset:URL` or `woc:...`). A renderer never takes another's word
+for it.
+
+```json
+"members": {
+  "checker": "http://127.0.0.1:9180",
+  "org": { "hosts": ["https://overlay.example.net"] }
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `members.org.hosts` | none | overlay hosts that carry the organizations' halls (`ls_borg`), asked in order. Without them, a grant naming an organization answers its listed keys only (`org-unread` for the rest), and says so in the log once. Needs `chain` |
+| `members.org.allow_seconds` | half of `ttl_seconds` | how long an allow is reused, and how often an organization's latest token is read again while every writer asked about is allowed: 1 to `ttl_seconds` |
+| `members.org.deny_seconds` | 10, at most `allow_seconds` | how long a deny, or a failed read of an organization, is reused, and how often the latest token is read again while a writer is denied: it bounds the reads a writer the organization does not grant costs, and how long a writer just granted waits once the hosts hold the granting token |
+| `members.org.timeout_seconds` | 10 | the bound on one request to a host, 1 to 120 |
+
+An answer is reused only while the organization stands at the seq it was
+read at: a new token of the organization reads every writer again. A
+revoked grant is answered at most `allow_seconds` past the hosts holding
+the token that revoked it, plus a record lifetime in resolvers. borg
+publishes a token to the hosts a while after its block (its `delay`), so
+both bounds count from the hosts, not from the block.
+
+It fails closed. A read that cannot be completed (no host answers the
+organization's chain, an answer does not verify, its policy set cannot be
+read whole) admits no writer through the organization, with one exception
+that mirrors the zone's own records (section 5.1): a writer allowed when
+the organization was last read stays admitted through failed reads for at
+most `last_good_seconds` from that read. A grant the spend source cannot
+show unspent is not current, as borg's reader judges it: that writer is
+denied at once, not kept. Past it, the name answers its listed keys only. The
+renderer remembers the latest organization token it verified while it
+runs, and a host set that answers an older one is refused.
+
 ## 6. The dnsmasq back end
 
 ```json
@@ -789,7 +834,7 @@ runtime's and the process's own.
 | `bdns_render_dnsmasq_not_representable` | `zone` | record sets a hosts file cannot hold |
 | `bdns_render_pass_seconds` | | one pass over every zone |
 | `bdns_render_members` | `zone`, `name`, `state` | members of a member name at the last pass: `admitted` (the rule admits it and it has a host record, or a live advertisement), `answered` (one of its addresses is answered) |
-| `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `no-host`, `no-binding`, `no-site`, `no-checker`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
+| `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `org-unread`, `no-host`, `no-binding`, `no-site`, `no-checker`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
 | `bdns_render_challenges_total` | `zone`, `result` | verdicts the local checker answered: `passed`, `failed`; and `error`, a question or an address it could not judge (no answer, a 503, an entry marked `unjudged`) |
 | `bdns_render_challenge_seconds` | `result` | one question to the checker |
 | `bdns_render_last_good_total` | `zone` | passes in which a name answered its last good set |
@@ -818,8 +863,8 @@ member name answers, and for each change of a server's challenge verdict.
   zone: Knot DNS cannot be made to attach one (section 7).
 - **No DNSSEC.** The zone is not signed, and `signing` is not read.
 - **Member changes keep the serial** (section 5.2).
-- **Members by a borg organization** (PR M), the `certified` rule, and the
-  admission parameters of B8 are not read.
+- **The `certified` rule** and the admission parameters of B8 are not
+  read.
 - **The serial can go back.** When an unmined state is passed over at
   its `lapse`, the zone and its serial are the earlier state's. Knot DNS
   as configured above answers the earlier records at once; a secondary by

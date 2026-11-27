@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lightwebinc/borg/borgrec"
+
 	"github.com/lightwebinc/bdns/internal/present"
 	"github.com/lightwebinc/bdns/zonerec"
 )
@@ -85,25 +87,48 @@ func ruleName(r *zonerec.MemberRule) string {
 }
 
 const grantSynopsis = `grant [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME KEY...
-       grant -drop [flags] NAME [KEY...]
+       grant [flags] -org KEY -hall HALL NAME [KEY...]
+       grant -drop [flags] [-org KEY] NAME [KEY...]
 
 Grant NAME to writers: a member rule (spec section 4.1) whose members the
 renderer answers when a listed key wrote them. The keys are added to the
-grant NAME has. -drop takes keys off the grant, or with no keys removes
-NAME's member rule, grant or advert. A writer's key is the publisher key
-its home prints (bdns fund, bdns member). NAME has no A, AAAA or CNAME
-record of its own beside a member rule: delete those first.`
+grant NAME has. With -org and -hall the grant also admits every writer
+the borg organization of that key and hall grants the permission
+bdns/write/<zone>/<name> (both in full), replacing any organization the
+grant named. -drop takes keys off the grant, with -org the organization
+it names, or with neither removes NAME's member rule, grant or advert. A writer's
+key is the publisher key its home prints (bdns fund, bdns member). NAME
+has no A, AAAA or CNAME record of its own beside a member rule: delete
+those first.`
 
 func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 	fs := c.flagSet("grant", grantSynopsis)
 	t := targetFlags(fs, true)
-	drop := fs.Bool("drop", false, "take the keys off the grant, or with none remove the member rule")
+	drop := fs.Bool("drop", false, "take the keys (or with -org the organization) off the grant, or with neither remove the member rule")
+	orgHex := fs.String("org", "", "a borg organization's identity key: admit the writers it grants the name's permission (with -drop: take it off)")
+	hall := fs.String("hall", "", "the hall the organization's chains live in (with -org)")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
 	}
-	if len(rest) < 1 || !*drop && len(rest) < 2 {
-		return usagef("grant NAME KEY..., or grant -drop NAME [KEY...]")
+	var org []byte
+	if *orgHex != "" {
+		k, err := parseKeys([]string{*orgHex})
+		if err != nil {
+			return usagef("-org is a borg organization's identity key, 66 hexadecimal digits")
+		}
+		org = k[0]
+	}
+	switch {
+	case *drop && *hall != "":
+		return usagef("grant -drop -org KEY takes no -hall")
+	case !*drop && (org == nil) != (*hall == ""):
+		return usagef("-org and -hall go together")
+	case !*drop && org != nil && borgrec.CheckHall(*hall) != nil:
+		return usagef("-hall %q is not a borg hall identifier (<name>_<suffix>, borg docs/spec.md section 10.1)", *hall)
+	}
+	if len(rest) < 1 || !*drop && org == nil && len(rest) < 2 {
+		return usagef("grant NAME KEY..., grant -org KEY -hall HALL NAME [KEY...], or grant -drop [-org KEY] NAME [KEY...]")
 	}
 	keys, err := parseKeys(rest[1:])
 	if err != nil {
@@ -123,7 +148,7 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 		i, cur := ruleAt(leaves, name, p.scope)
 		var next *zonerec.MemberRule
 		switch {
-		case *drop && len(keys) == 0:
+		case *drop && len(keys) == 0 && org == nil:
 			if i < 0 {
 				return nil, false, fmt.Errorf("nothing to drop: %s has no member rule here", at)
 			}
@@ -131,6 +156,9 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 		case *drop:
 			if cur == nil || cur.Rule != zonerec.RuleGrant {
 				return nil, false, fmt.Errorf("nothing to drop: %s has no grant here", at)
+			}
+			if org != nil && !bytes.Equal(cur.Org, org) {
+				return nil, false, fmt.Errorf("%s does not grant through the organization %s", at, hex.EncodeToString(org))
 			}
 			var left [][]byte
 			for _, k := range cur.Keys {
@@ -143,28 +171,50 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 					return nil, false, fmt.Errorf("%s does not grant %s", at, hex.EncodeToString(k))
 				}
 			}
-			if len(left) > 0 {
-				next = &zonerec.MemberRule{Rule: zonerec.RuleGrant, Keys: left}
-				c.printf("%s: grant to %d key(s)", at, len(left))
+			next = &zonerec.MemberRule{Rule: zonerec.RuleGrant, Keys: left}
+			if org == nil {
+				next.Org, next.Hall = cur.Org, cur.Hall
+			}
+			if len(left) == 0 && next.Org == nil {
+				next = nil
+				c.printf("%s: no key or organization is left, so its member rule is removed: it answers no member", at)
 			} else {
-				c.printf("%s: no key is left, so its member rule is removed: it answers no member", at)
+				c.printf("%s: %s", at, grantText(next))
 			}
 		default:
 			all := append([][]byte(nil), keys...)
+			next = &zonerec.MemberRule{Rule: zonerec.RuleGrant, Org: org, Hall: *hall}
 			if cur != nil && cur.Rule == zonerec.RuleGrant {
 				all = append(all, cur.Keys...)
+				if org == nil {
+					next.Org, next.Hall = cur.Org, cur.Hall
+				} else if cur.Org != nil && (!bytes.Equal(cur.Org, org) || cur.Hall != *hall) {
+					c.printf("%s: the organization %s in %s is replaced", at, hex.EncodeToString(cur.Org), cur.Hall)
+				}
 			} else if cur != nil {
 				c.printf("%s: its advert rule becomes a grant", at)
 			}
-			all = sortKeys(all)
-			if len(all) > zonerec.MaxGrantKeys {
-				return nil, false, usagef("%s: a grant lists at most %d keys, and this is %d", at, zonerec.MaxGrantKeys, len(all))
+			next.Keys = sortKeys(all)
+			if len(next.Keys) > zonerec.MaxGrantKeys {
+				return nil, false, usagef("%s: a grant lists at most %d keys, and this is %d", at, zonerec.MaxGrantKeys, len(next.Keys))
 			}
-			next = &zonerec.MemberRule{Rule: zonerec.RuleGrant, Keys: all}
-			c.printf("%s: grant to %d key(s)", at, len(all))
+			if next.Org != nil {
+				if _, err := zonerec.Permission(p.domain, name); err != nil {
+					return nil, false, usagef("%v", err)
+				}
+			}
+			c.printf("%s: %s", at, grantText(next))
 		}
 		return putRule(leaves, i, next, name, p.scope)
 	})
+}
+
+// grantText says what a grant admits.
+func grantText(r *zonerec.MemberRule) string {
+	if r.Org == nil {
+		return fmt.Sprintf("grant to %d key(s)", len(r.Keys))
+	}
+	return fmt.Sprintf("grant to %d key(s) and to the writers the organization %s in %s grants", len(r.Keys), hex.EncodeToString(r.Org), r.Hall)
 }
 
 // fixedBeside refuses a member rule at a name that has fixed addresses (A,
@@ -245,7 +295,7 @@ func (c *cli) cmdAdvert(ctx context.Context, args []string) error {
 		c.printf(advertWarning, at, nameText(append(zonerec.Name{zonerec.LabelBinding}, name...), p.domain))
 		i, cur := ruleAt(leaves, name, p.scope)
 		if cur != nil && cur.Rule == zonerec.RuleGrant {
-			c.printf("%s: its grant to %d key(s) becomes an advert rule", at, len(cur.Keys))
+			c.printf("%s: its %s becomes an advert rule", at, grantText(cur))
 		}
 		return putRule(leaves, i, &zonerec.MemberRule{Rule: zonerec.RuleAdvert}, name, p.scope)
 	})

@@ -161,12 +161,25 @@ refused by C7.
 | --- | --- |
 | name | no wildcard label |
 | ttl | 0 |
-| data | exactly one record of exactly one byte part: the rule's byte, then the keys |
+| data | exactly one record of exactly one byte part: the rule's byte, then what the rule names |
 
 | Rule | Byte | Keys after the byte | A member at the name is admitted when |
 | --- | --- | --- | --- |
 | `grant` | 1 | 1 to 64 keys (section 1), 33 bytes each, distinct, ascending | its writer is one of the keys |
+| `grant`, naming an organization | 3 | a borg organization's identity key (33 bytes, section 1), the length of its hall in one byte, the hall identifier (borg docs/spec.md section 10.1, 12 to 42 bytes), then 0 to 64 keys as for byte 1 | its writer is one of the keys, or holds the permission below in the organization now (the renderer's read) |
 | `advert` | 2 | none | it is a live bweb serving advertisement for the site the name is bound to (the renderer's rule) |
+
+Both grant forms are the `grant` rule: byte 3 adds an organization to the
+keys. The permission a writer must hold is the borg permission
+`bdns/write/<domain>/<name>` (borg docs/spec.md section 5A.2), where
+`<domain>` is the zone's domain and `<name>` the rule's owner name in
+full, both in lower case with no final dot; at the apex the two are the
+same. An organization may grant `bdns/write/<domain>/*` for every name of
+the zone. A name whose permission is longer than borg's 192 byte resource
+admits no writer through the organization. The organization is the owner's
+choice, made in the leaf; who holds the permission is the organization's,
+read by each renderer for itself (render.md section 5.6). Admission does
+not read it, so it stays a function of the chains.
 
 A name with no member rule answers no member. A name with a member rule
 has no A, AAAA or CNAME leaf beside it (check C7, section 8): its

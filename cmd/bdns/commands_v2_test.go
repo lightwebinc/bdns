@@ -121,6 +121,25 @@ func TestGrantToAnswer(t *testing.T) {
 	}
 	r.exits(exitUsage, "grant", "www", "02zz")
 
+	// A grant through a borg organization: with no key, then with one; the
+	// organization is taken off by its key, and the rule goes with the last.
+	const orgKey, hall = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5", "example_hall_vkqzmtrwxp"
+	if out := r.ok("grant", "-org", orgKey, "-hall", hall, "team"); !strings.Contains(out, "team.example.com: grant to 0 key(s) and to the writers the organization "+orgKey+" in "+hall+" grants") {
+		t.Fatalf("grant -org: %s", out)
+	}
+	if out := r.ok("grant", "team", writer); !strings.Contains(out, "grant to 1 key(s) and to the writers the organization") {
+		t.Fatalf("grant a key beside the organization: %s", out)
+	}
+	r.exits(exitUsage, "grant", "-org", orgKey, "team")
+	r.exits(exitUsage, "grant", "-org", orgKey, "-hall", "Example_hall", "team")
+	r.exits(exitFailed, "grant", "-drop", "-org", writer, "team")
+	if out := r.ok("grant", "-drop", "-org", orgKey, "team"); !strings.Contains(out, "team.example.com: grant to 1 key(s)") || strings.Contains(out, "organization") {
+		t.Fatalf("grant -drop -org: %s", out)
+	}
+	if out := r.ok("grant", "-drop", "team", writer); !strings.Contains(out, "no key or organization is left") {
+		t.Fatalf("grant -drop the last key: %s", out)
+	}
+
 	// The guard: a key file of its own, named on the record set.
 	guardFile := filepath.Join(t.TempDir(), "guard.key")
 	gm := regexp.MustCompile(`guard (0[23][0-9a-f]{64})`).FindStringSubmatch(r.ok("guard", "new", guardFile))

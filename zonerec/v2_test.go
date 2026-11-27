@@ -2,6 +2,7 @@ package zonerec
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -337,5 +338,75 @@ func TestProtected(t *testing.T) {
 		t.Error("the guard was dropped")
 	case !ChangesProtected(nil, base, nil, []*Leaf{a(Name{"www"}, nil)}):
 		t.Error("a CAA leaf was dropped")
+	}
+}
+
+// A grant naming an organization: round trips with no key and with keys,
+// and is refused with a bad key, a bad hall, a hall past the bytes, or keys
+// out of order; only a grant names one.
+func TestMemberRuleOrg(t *testing.T) {
+	org := key33(5)
+	const hall = "example_hall_vkqzmtrwxp"
+	for _, keys := range [][][]byte{nil, {key33(4), key33(3)}} {
+		mr := &MemberRule{Rule: RuleGrant, Keys: keys, Org: org, Hall: hall}
+		l, err := mr.Leaf(Name{"www"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := DecodeMemberRule(l)
+		if err != nil || got.Rule != RuleGrant || !bytes.Equal(got.Org, org) || got.Hall != hall || len(got.Keys) != len(keys) {
+			t.Fatalf("%v %+v", err, got)
+		}
+		if l.Data[0][0].Bytes[0] != grantOrg {
+			t.Fatalf("byte %d", l.Data[0][0].Bytes[0])
+		}
+	}
+	if _, err := (&MemberRule{Rule: RuleAdvert, Org: org, Hall: hall}).Leaf(Name{"www"}, nil); err == nil {
+		t.Fatal("an advert named an organization")
+	}
+	raw := func(b []byte) *Leaf {
+		return &Leaf{Name: Name{"www"}, Type: TypeMemberRule, Data: []Data{{Raw(b)}}}
+	}
+	body := func(org []byte, hall string, keys ...[]byte) []byte {
+		b := append([]byte{grantOrg}, org...)
+		b = append(b, byte(len(hall)))
+		b = append(b, hall...)
+		for _, k := range keys {
+			b = append(b, k...)
+		}
+		return b
+	}
+	for name, b := range map[string][]byte{
+		"bad key":       body(append([]byte{0x05}, org[1:]...), hall),
+		"bad hall":      body(org, "Example_hall_vkqzmtrwxp"),
+		"short suffix":  body(org, "example_hall_vkq"),
+		"hall past end": append(append([]byte{grantOrg}, org...), 40, 'a'),
+		"no hall byte":  append([]byte{grantOrg}, org...),
+		"keys order":    body(org, hall, key33(3), key33(4)),
+		"partial key":   append(body(org, hall), key33(3)[:20]...),
+	} {
+		if _, err := DecodeMemberRule(raw(b)); !errors.Is(err, ErrMemberRule) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestPermission(t *testing.T) {
+	for _, c := range []struct {
+		domain string
+		name   Name
+		want   string
+	}{
+		{"Example.COM.", Name{"www"}, "bdns/write/example.com/www.example.com"},
+		{"example.com", nil, "bdns/write/example.com/example.com"},
+		{"example.com", Name{"_acme-challenge", "a"}, "bdns/write/example.com/_acme-challenge.a.example.com"},
+	} {
+		if got, err := Permission(c.domain, c.name); err != nil || got != c.want {
+			t.Fatalf("%s %v: %q %v", c.domain, c.name, got, err)
+		}
+	}
+	long := Name{strings.Repeat("a", 63), strings.Repeat("b", 63), strings.Repeat("c", 63)}
+	if _, err := Permission("example.com", long); !errors.Is(err, ErrMemberRule) {
+		t.Fatalf("too long: %v", err)
 	}
 }

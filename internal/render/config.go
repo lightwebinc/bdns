@@ -95,9 +95,62 @@ type MembersConfig struct {
 	// ChallengePort is the port a grant member's address is challenged on,
 	// over plain HTTP (default 80).
 	ChallengePort int `json:"challenge_port,omitempty"`
+	// Org is how a grant that names a borg organization is read
+	// (docs/render.md section 5.6). Optional: without it, such a grant
+	// admits its listed keys only.
+	Org OrgConfig `json:"org,omitzero"`
 
 	allow []netip.Prefix
 	token string
+}
+
+// OrgConfig is where and how borg organizations are read.
+type OrgConfig struct {
+	// Hosts are overlay hosts that carry the organizations' halls, asked in
+	// order. Every answer is checked against the renderer's headers, and
+	// every grant held current by its chain view (config key chain, which
+	// must answer spends).
+	Hosts []string `json:"hosts,omitempty"`
+	// AllowSeconds is how long an allow is reused, and how often an
+	// organization's latest token is read again (default half of
+	// ttl_seconds, at most ttl_seconds): a grant revoked is answered at most
+	// this long, plus a record lifetime.
+	AllowSeconds int `json:"allow_seconds,omitempty"`
+	// DenySeconds is how long a deny is reused, and how often the latest
+	// token is read again while a writer is denied (default 10, at most
+	// allow_seconds): it bounds the reads a writer the organization does
+	// not grant costs, and how long a member just granted waits.
+	DenySeconds int `json:"deny_seconds,omitempty"`
+	// TimeoutSeconds bounds one request to a host (default 10).
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+}
+
+func (o *OrgConfig) check(ttl int) error {
+	if len(o.Hosts) == 0 {
+		if o.AllowSeconds != 0 || o.DenySeconds != 0 || o.TimeoutSeconds != 0 {
+			return errors.New("members: org needs hosts")
+		}
+		return nil
+	}
+	for i, h := range o.Hosts {
+		if !httpURL(h) {
+			return fmt.Errorf("members: org: host %q is not an http or https URL", h)
+		}
+		o.Hosts[i] = strings.TrimRight(h, "/")
+	}
+	if o.AllowSeconds == 0 {
+		o.AllowSeconds = max(ttl/2, 1)
+	}
+	if o.DenySeconds == 0 {
+		o.DenySeconds = min(10, o.AllowSeconds)
+	}
+	if o.TimeoutSeconds == 0 {
+		o.TimeoutSeconds = 10
+	}
+	if o.AllowSeconds < 1 || o.AllowSeconds > ttl || o.DenySeconds < 1 || o.DenySeconds > o.AllowSeconds || o.TimeoutSeconds < 1 || o.TimeoutSeconds > 120 {
+		return errors.New("members: org: allow_seconds is from 1 to ttl_seconds, deny_seconds from 1 to allow_seconds, and timeout_seconds from 1 to 120")
+	}
+	return nil
 }
 
 // MaxMemberTTL is the longest lifetime of a member address set (B7).
@@ -150,6 +203,9 @@ func (m *MembersConfig) check() error {
 		if err != nil || !ip.IsLoopback() || u.Port() == "" {
 			return fmt.Errorf("members: checker %q is not a loopback address and port", m.Checker)
 		}
+	}
+	if err := m.Org.check(m.TTLSeconds); err != nil {
+		return err
 	}
 	if m.CheckerTokenFile != "" {
 		if m.Checker == "" {
@@ -332,6 +388,9 @@ func (c *Config) check() error {
 	}
 	if c.Workers < 1 || c.Workers > 256 || c.ZoneTimeoutSeconds < 1 || c.ZoneTimeoutSeconds > 3600 {
 		return errors.New("workers is from 1 to 256, and zone_timeout_seconds from 1 to 3600")
+	}
+	if len(c.Members.Org.Hosts) > 0 && c.Chain == "" {
+		return errors.New("members: org needs chain: a grant is current only while its output is unspent, and the chain view answers spends")
 	}
 	if err := c.Members.check(); err != nil {
 		return err
