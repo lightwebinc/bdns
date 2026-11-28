@@ -516,7 +516,7 @@ func TestKnotBackend(t *testing.T) {
 }
 
 // Two back ends given the same zone write the same bytes, whatever each
-// wrote before (statement P1 rests on it).
+// wrote before: two renderers that write the same files rest on it.
 func TestSameInputSameFile(t *testing.T) {
 	origin := id(0x11)
 	mk := func() *Zone {

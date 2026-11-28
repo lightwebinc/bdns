@@ -110,7 +110,7 @@ func NewMetrics(version string) *Metrics {
 	m.challengeTime = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "bdns_render_challenge_seconds", Help: "One server's challenge, by result.",
 		Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 60}}, []string{"result"})
 	f(m.challengeTime)
-	m.lastGood = counter("bdns_render_last_good_total", "Passes in which a name answered its last good set because every admitted server failed (B2).", "zone")
+	m.lastGood = counter("bdns_render_last_good_total", "Passes in which a name answered its last good set because every admitted server failed.", "zone")
 	m.lastGoodNow = gauge("bdns_render_name_last_good", "1 while a name answers its last good set.", "zone", "name")
 	m.nameTopics = gauge("bdns_render_name_topics", "Topics one front-door name costs this node: the origin's, the record set's, the bound site's and its bucket's records topic, as far as they are known.", "zone", "name")
 	m.recordsBad = gauge("bdns_render_records_bad", "Records a host answered for the zone at the last pass that do not hold to their writer's signature, chain or expiry, and were left out.", "zone")

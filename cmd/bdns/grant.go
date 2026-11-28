@@ -257,8 +257,8 @@ func putRule(leaves []*zonerec.Leaf, i int, r *zonerec.MemberRule, name zonerec.
 	return out, changed, nil
 }
 
-// advertWarning is what the unprotected mode costs, in the words B1 asks
-// the publisher's tool to show.
+// advertWarning is what the unprotected mode costs, in the words the
+// publisher's tool shows every time.
 const advertWarning = `warning: %s is an advert name, the unprotected mode. It answers any
 bweb server that advertises the site bound at %s and passes the
 renderer's challenge: servers you did not choose, whose operators you do

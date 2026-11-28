@@ -31,7 +31,7 @@ const (
 	RefusedNotGranted = "not-granted" // the writer is not one of the grant's keys, nor granted by its organization
 	RefusedOrgUnread  = "org-unread"  // the grant's organization could not be read: no member is admitted through it
 	RefusedNoHost     = "no-host"     // no live host record of the member's host
-	RefusedAddress    = "address"     // the address is in a refused range (B6)
+	RefusedAddress    = "address"     // the address is in a refused range
 	RefusedChallenge  = "challenge"   // the local checker's challenge failed
 	RefusedUnjudged   = "unjudged"    // not challenged yet, or the checker could not judge
 	RefusedNoBinding  = "no-binding"  // the name has no _bweb binding to one site
@@ -107,7 +107,7 @@ func txtString(wire []byte) string {
 	return b.String()
 }
 
-// refusedRanges are the ranges the public-address rule refuses (B6) beyond
+// refusedRanges are the ranges the public-address rule refuses beyond
 // what netip names itself: documentation, shared address space, the IETF
 // protocol assignments, benchmarking, reserved IPv4, "this network", the
 // 6to4 relay anycast, IPv4-compatible IPv6, the discard prefix, Teredo,
@@ -123,7 +123,7 @@ var refusedRanges = func() []netip.Prefix {
 }()
 
 // Public reports whether a member may name addr under the public-address
-// rule (B6): not loopback, private, link-local, multicast, documentation,
+// rule: not loopback, private, link-local, multicast, documentation,
 // unspecified or reserved, in either family, unless allow lists a range
 // that holds it. allowed reports that the address passed by allow alone.
 func Public(addr netip.Addr, allow []netip.Prefix) (ok, allowed bool) {
@@ -175,7 +175,7 @@ type health struct {
 // advertSet is an advert name's servers as the checker last answered them.
 type advertSet struct {
 	servers []*server
-	refused int // addresses B6 refused
+	refused int // addresses the public-address rule refused
 	urls    int // advertisements
 	at      time.Time
 }
@@ -343,7 +343,7 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 		r.logOnce("records "+z.cfg.Domain, "")
 	}
 	mp.bad = recs.bad
-	// Findings: each new one makes its host's servers due at once (B5). One
+	// Findings: each new one makes its host's servers due at once. One
 	// whose challenge could not be judged is acted on again next pass.
 	triggered := map[string]bool{}
 	unjudged := map[string]bool{}
@@ -452,9 +452,9 @@ func (r *Renderer) granted(ctx context.Context, domain string, ru rule, writer [
 	return ""
 }
 
-// memberName decides one name: its servers by its rule and B6, each
+// memberName decides one name: its servers by its rule and the public-address rule, each
 // judged by the local checker when due, the answered set, and the last
-// good set when every admitted server fails (B2).
+// good set when every admitted server fails.
 func (r *Renderer) memberName(ctx context.Context, domain string, st *memberState, recs *records, answer []*zonerec.Leaf, ru rule, triggered, unjudged map[string]bool, now time.Time) *nameOutcome {
 	o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
 	cfg := &r.cfg.Members
@@ -571,7 +571,7 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 		}
 	} else {
 		// The advertisements are the checker's to read and challenge, one
-		// verdict for each advertisement and address; B6 is applied here.
+		// verdict for each advertisement and address; the public-address rule is applied here.
 		fresh := false
 		for k := range triggered {
 			if strings.HasPrefix(k, nk+"|") {
@@ -649,8 +649,8 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 		st.good[nk] = g
 	} else if g := st.good[nk]; g != nil && len(servers) > 0 && now.Sub(g.at) <= time.Duration(*cfg.LastGoodSeconds)*time.Second {
 		// Every admitted server fails: the last good set, never an address
-		// the rule does not admit now (B2). Only servers still offered by a
-		// member the rule admits, at an address B6 lets through, are in it.
+		// the rule does not admit now. Only servers still offered by a
+		// member the rule admits, at an address the public-address rule lets through, are in it.
 		for _, sv := range servers {
 			if g.keys[sv.key()] {
 				answered = append(answered, sv)
