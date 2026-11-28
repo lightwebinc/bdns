@@ -30,6 +30,13 @@ server, and answers on port 53.
 A follower of another kind reads the stream `bdns follow` prints:
 [docs/follow.md](docs/follow.md).
 
+## Try it
+
+[QUICKSTART.md](QUICKSTART.md): a zone published, proven and answered by a
+DNS server on one machine in about five minutes, with no coin and no
+Docker. A stand-in chain (`cmd/devchain`) and a development host
+(`cmd/devhost`) take the network's place.
+
 ## Install
 
 ```console
@@ -39,7 +46,7 @@ $ go install github.com/lightwebinc/bdns/cmd/bdns@latest
 Go 1.27.4 or later. Or from a clone:
 
 ```console
-$ make build          # bin/bdns
+$ make build          # bin/bdns, and the quickstart's bin/devchain and bin/devhost
 $ make docker-build   # the image, built locally
 ```
 
@@ -47,7 +54,7 @@ $ make docker-build   # the image, built locally
 
 | Part | What |
 | --- | --- |
-| an overlay host | a Go overlay host that mounts `module/`, which is written to bcommon's `module` contract, carries each zone's topics and answers `ls_bdns` ([docs/spec.md](docs/spec.md) sections 12 and 13). This repository holds the module, not a host |
+| an overlay host | a Go overlay host that mounts `module/`, which is written to bcommon's `module` contract, carries each zone's topics and answers `ls_bdns` ([docs/spec.md](docs/spec.md) sections 12 and 13). This repository holds the module and a development host for one machine (`cmd/devhost`), not a host for a network |
 | a header source and a chain view | every proof is checked against block headers from a source the reader names, `woc:main` or a node of its own ([docs/command.md](docs/command.md) section 1, [docs/render.md](docs/render.md) section 1) |
 | coin | a publisher's home keeps a pool of mined outputs, so no publish waits for a block ([docs/command.md](docs/command.md) section 3) |
 | a DNS server | Knot DNS or dnsmasq reads what the renderer writes ([docs/render.md](docs/render.md) sections 4 and 6) |
@@ -57,6 +64,7 @@ $ make docker-build   # the image, built locally
 
 | If you want to | Read |
 | --- | --- |
+| Try it on one machine | [QUICKSTART.md](QUICKSTART.md) |
 | Publish a zone, change its records and read them back | [docs/command.md](docs/command.md) |
 | Serve a site behind a publisher's name | [docs/command.md](docs/command.md) section 5 |
 | Run the renderer beside a DNS server | [docs/render.md](docs/render.md) |
@@ -67,7 +75,8 @@ $ make docker-build   # the image, built locally
 ## Build and test
 
 ```console
-$ make verify   # gofmt, vet, go.mod tidy, third-party licenses, tests
+$ make verify             # gofmt, vet, go.mod tidy, third-party licenses, tests
+$ make quickstart-check   # QUICKSTART.md, run end to end and checked
 ```
 
 The back ends against real servers, when Docker and `dnsmasq` are there

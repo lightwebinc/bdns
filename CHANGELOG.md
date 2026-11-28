@@ -5,6 +5,16 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Added
+
+- A quickstart for one machine ([QUICKSTART.md](QUICKSTART.md)), with the
+  two development commands it uses: `cmd/devchain`, a stand-in chain
+  (bcommon devkit's), and `cmd/devhost`, a development overlay host that
+  runs bdns's module in memory. Neither is for a network.
+  `scripts/quickstart.sh` runs the walk and checks every step
+  (`make quickstart-check`, and a CI job). `make build` builds all three
+  binaries.
+
 ### Changed
 
 - Documentation and comment wording, and the help text of

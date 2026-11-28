@@ -16,6 +16,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/lightwebinc/bcommon v0.40.0 h1:rSJfZ/33OoIxYm7fyQ35uXPNwmzurz0x7wdJxIR8RlI=
 github.com/lightwebinc/bcommon v0.40.0/go.mod h1:kMoIVqhef5gwW8HaYP/m8k/0xs2r18ZQKEArMRGRKxU=
+github.com/lightwebinc/bcommon/devkit v0.2.3 h1:AJkWA98evtwNWlnq5IOACa5Rlyqudvudr9qGIogJ/mE=
+github.com/lightwebinc/bcommon/devkit v0.2.3/go.mod h1:Ria1zGxn4Nrj/9XqqWjje8DYB0OcJ51B8AtCAcIfJ1g=
 github.com/lightwebinc/borg v0.9.0 h1:r/0NcPgRiKT5TU96Umon+aT/V3G6VjVTTVawvibjxdY=
 github.com/lightwebinc/borg v0.9.0/go.mod h1:hmw6biRA57PVNq1wyAYCpyVhSROIMirgfiOEZQDDOgQ=
 github.com/lightwebinc/bstore v0.35.0 h1:ZOHp5gQLebT2IkHVr83x9usE36NYg9aVPA2z6ro2vKw=
