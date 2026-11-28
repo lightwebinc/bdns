@@ -215,7 +215,7 @@ does not answer, or answers 5xx, is asked again from 1 s, doubling to half
 the lifetime. Without `engine.url`, name every origin and record set in the
 engine's own `BDNS_ZONES` and their topics in `OVERLAY_TOPICS`.
 
-The site's and its bucket's topics (spec B4) are the local checker's to
+The site's and its bucket's topics are the local checker's to
 ask for, not the renderer's (section 5.4): the checker reads the site and
 its advertisements.
 
@@ -397,9 +397,9 @@ file.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `ttl_seconds` | 60 | the lifetime of a member address set and of the records below, 1 to 60 (B7). A server is challenged again once a lifetime, or half of one with `fresh_recheck` |
+| `ttl_seconds` | 60 | the lifetime of a member address set and of the records below, 1 to 60. A server is challenged again once a lifetime, or half of one with `fresh_recheck` |
 | `fresh_recheck` | true | a grant name's server whose last verdict is half a lifetime old is asked about again with `fresh=1`, so the checker's cache adds nothing to how long a removed server is answered (section 5.2). False asks once a lifetime and takes the verdict the checker holds |
-| `last_good_seconds` | 600 | how long a name answers its last good set when every admitted server fails (B2), 0 to 86400; 0 answers nothing then |
+| `last_good_seconds` | 600 | how long a name answers its last good set when every admitted server fails, 0 to 86400; 0 answers nothing then |
 | `allow_ranges` | none | address ranges (CIDR, either family) a member may name although the public-address rule refuses them |
 | `challenge_port` | 80 | the port a grant member's address is challenged on, over plain HTTP |
 | `checker` | none | the local checker's base URL, a loopback address and port (section 5.4), with no userinfo, query or fragment. Without it, a member name answers no member (`no-checker`) |
@@ -445,7 +445,7 @@ file.
 4. **The site** is the checker's: its record, its bucket, its host name
    and its documents (section 5.4). A site the checker does not know
    answers no member (`no-site`).
-5. **The public-address rule** (B6). An address that is loopback,
+5. **The public-address rule.** An address that is loopback,
    private, link-local, multicast, documentation, unspecified, 6to4,
    Teredo, IPv4-compatible, the discard prefix, the 6to4 relay, shared
    (RFC 6598), reserved, an IETF protocol assignment, benchmarking or
@@ -455,34 +455,35 @@ file.
    no field for allowed ranges in a zone's records in this version, so
    the list is the operator's. A host name is resolved by the renderer
    and written as addresses, never as a CNAME.
-6. **The challenge** (W7, B3). Every node runs its own, through the
+6. **The challenge.** Every node runs its own, through the
    local checker beside it, never another node's word: a server is asked
    about before its address is first answered, again once its verdict is
    half a lifetime old with `fresh=1` (`fresh_recheck`; once a lifetime,
    taking the checker's cached verdict, without it), and
-   with `fresh=1` at once when a new finding names its host (B5). A
+   with `fresh=1` at once when a new finding names its host. A
    finding removes nothing by itself, and one whose fresh challenge could
    not be judged is acted on again at the next pass. A server that fails
    is not answered from that pass (`challenge`). When the checker cannot
    judge (503, or no answer), each server keeps its last verdict, which
    counts for three lifetimes at most from when the renderer received it
-   (`unjudged`). Health only removes (B9): a server is answered only when
+   (`unjudged`). Health only removes: a server is answered only when
    the records admit it and its own challenge passed.
 7. **The answer.** The addresses of the servers that passed. When every
    admitted server fails, the name answers its **last good set**: the
-   servers it answered last, as far as the rule still admits them and B6
-   still lets them through, for at most `last_good_seconds` after they
-   last passed; then nothing (B2). Never an address outside the rule.
+   servers it answered last, as far as the rule still admits them and the
+   public-address rule still lets them through, for at most
+   `last_good_seconds` after they last passed; then nothing. Never an
+   address outside the rule.
 
 ### 5.2 What is written
 
 | Record | From | At |
 | --- | --- | --- |
 | `<name> A`, `AAAA` | the answered servers' addresses, TTL `ttl_seconds` | every member name |
-| `<name> CAA 0 issue "<ca>; accounturi=<account>; validationmethods=<methods>"` | each answered member's host record with a `ca`, deduplicated; `accounturi` and `validationmethods` left out when empty. With none: `<name> CAA 0 issue ";"`, which forbids issuance (W8, B16) | `grant` names |
-| `<name> HTTPS 1 . alpn=<protocols> port=<port> ipv4hint=... ipv6hint=...` | one record for each port and protocols of the answered members' host records, with those servers' addresses as hints; `port` left out at 443, `alpn` when there are no protocols (B20) | `grant` names |
-| `_acme-challenge.<name> TXT` | each text of each live challenge whose writer is an answered member at the name (W9, B18) | `grant` names |
-| `_bweb.<name> TXT` | the owner's binding leaf, as it stands (B11) | every bound name |
+| `<name> CAA 0 issue "<ca>; accounturi=<account>; validationmethods=<methods>"` | each answered member's host record with a `ca`, deduplicated; `accounturi` and `validationmethods` left out when empty. With none: `<name> CAA 0 issue ";"`, which forbids issuance | `grant` names |
+| `<name> HTTPS 1 . alpn=<protocols> port=<port> ipv4hint=... ipv6hint=...` | one record for each port and protocols of the answered members' host records, with those servers' addresses as hints; `port` left out at 443, `alpn` when there are no protocols | `grant` names |
+| `_acme-challenge.<name> TXT` | each text of each live challenge whose writer is an answered member at the name | `grant` names |
+| `_bweb.<name> TXT` | the owner's binding leaf, as it stands | every bound name |
 
 At a `grant` name the renderer's CAA, HTTPS and `_acme-challenge` TXT
 replace any leaf of the owner's of the same name and type: they follow
@@ -490,7 +491,7 @@ admission. At an `advert` name only the addresses are the renderer's: an
 advertisement carries no authority, account or protocols, so the
 renderer writes no CAA (absence allows any authority, as for any name
 without CAA), and the owner's own CAA leaf there, if any, is written as
-it stands. This is the unprotected mode (B1).
+it stands. This is the unprotected mode.
 
 The dnsmasq back end takes the A and AAAA records alone: a hosts file
 holds nothing else (section 6). CAA, HTTPS and `_acme-challenge` reach
@@ -503,7 +504,7 @@ not on them. Knot DNS as configured in section 4 (`zonefile-load: whole`,
 with 3.6.2 and 3.4.6). A secondary by zone transfer does not see it until the
 serial rises.
 
-**How long a removed server is answered** (B7, V3). Two caches stand
+**How long a removed server is answered.** Two caches stand
 between a server that stops passing and the resolvers: the checker keeps
 each verdict up to 60 s (section 5.4), and a resolver keeps the address
 for its TTL, `ttl_seconds`.
@@ -511,7 +512,7 @@ for its TTL, `ttl_seconds`.
 | | In the zone file | At a resolver, end to end |
 | --- | --- | --- |
 | `fresh_recheck` true (the default) | until the verdict is half a lifetime old, then the next pass (`poll_ms`) and the fresh challenge: about 30 s at 60 s | about 1.5 lifetimes: about 90 s at 60 s |
-| `fresh_recheck` false | up to about two lifetimes: the renderer asks once a lifetime, and the checker may answer a verdict it took up to 60 s before (59 s was seen in the lab at 60 s, against one lifetime meant) | about three lifetimes |
+| `fresh_recheck` false | up to about two lifetimes: the renderer asks once a lifetime, and the checker may answer a verdict it took up to 60 s before (59 s was measured at 60 s, against one lifetime meant) | about three lifetimes |
 
 With `fresh_recheck` each address of a grant name is challenged about
 twice a lifetime instead of once, by every renderer. Freshness is each
@@ -531,7 +532,7 @@ keep the checker's 60 s, so the row with `fresh_recheck` false is theirs.
 Admission is a function of the records, which every renderer reads
 alike. Health is each renderer's own: two renderers whose challenges of
 one server disagree answer different sets for a while, and each answers
-only servers the records admit (B9). The last good set is each
+only servers the records admit. The last good set is each
 renderer's own, from its own passes.
 
 ### 5.4 The local checker
@@ -540,7 +541,7 @@ The serving challenge is bweb's, and bdns does not carry bweb's code: a
 **local checker** on the same host runs it and answers verdicts. bdns owns
 the contract below; bweb implements it as `bweb check`. The checker
 reads the site's record and its advertisements, takes their topics and
-the bucket's (spec B4), holds the reference store a challenge compares
+the bucket's, holds the reference store a challenge compares
 with, and challenges each server at its exact address with the site's
 host name as `Host`.
 
@@ -551,20 +552,22 @@ host name as `Host`.
 
 **`GET /v1/check?site=<64 hex>&addr=<ip>&addr=<ip>...&port=<n>[&fresh=1]`**,
 for a grant name. The renderer sends the admitted members' addresses that
-passed B6, and `port` is `challenge_port`. One request names at most 16
+passed the public-address rule (section 5.1), and `port` is
+`challenge_port`. One request names at most 16
 addresses (the checker's `max_addrs`): the renderer asks a longer
 question in requests of at most 16 and merges the answers. A request the
 checker cannot judge leaves its own addresses unjudged and the others'
 verdicts stand. The checker challenges each exact address at
 `http://<address>:<port>` and keeps each verdict up to 60 s, per site,
 address and port; `fresh=1` asks for a new challenge whatever it holds
-(a finding, B5, or a verdict half a lifetime old with `fresh_recheck`).
+(a finding, or a verdict half a lifetime old with `fresh_recheck`).
 
 **`GET /v1/advertised?site=<64 hex>[&fresh=1]`**, for an advert name. One
 entry for each live, verified advertisement of the site and each address
 its URL's host resolves to, each challenged at its own pinned address.
 The checker keeps each verdict up to 60 s, per site, advertised URL,
-address and port. The renderer applies B6 to each address and answers
+address and port. The renderer applies the public-address rule to each
+address and answers
 only those that pass both. One URL listed twice at one address is one
 server.
 
@@ -644,7 +647,7 @@ A front-door name costs this renderer two topics of its own, the origin's
 and the record set's (`bdns_render_name_topics`), and one question to the
 checker a lifetime, more on a finding. The site's and the bucket's topics
 and the challenges themselves are the checker's, and bweb counts them.
-Measure both on the node (V9).
+Measure both on the node.
 
 ### 5.6 Grants through a borg organization
 
@@ -779,7 +782,7 @@ A refused zone is withdrawn from every back end at the next pass:
   configuration; the renderer says so in its log. Use the catalog.
 - **dnsmasq**: the hosts file is removed.
 
-**No Extended DNS Error of the blocked or censored kind (B23).** Knot
+**No Extended DNS Error of the blocked or censored kind.** Knot
 DNS 3.6.2 has no setting that attaches an Extended DNS Error (RFC 8914)
 of its choosing to a zone: a withdrawn zone is answered `REFUSED` with
 EDE 20, Not Authoritative, as for any zone the server does not hold, and
@@ -865,8 +868,8 @@ member name answers, and for each change of a server's challenge verdict.
   zone: Knot DNS cannot be made to attach one (section 7).
 - **No DNSSEC.** The zone is not signed, and `signing` is not read.
 - **Member changes keep the serial** (section 5.2).
-- **The `certified` rule** and the admission parameters of B8 are not
-  read.
+- **No member rule beyond `grant` and `advert`**, and no admission
+  parameters in a rule (spec section 4.1).
 - **The serial can go back.** When an unmined state is passed over at
   its `lapse`, the zone and its serial are the earlier state's. Knot DNS
   as configured above answers the earlier records at once; a secondary by
@@ -908,15 +911,15 @@ member, host, finding and challenge records on carriers the rig's host
 admits, a fake local checker that answers the contract of section 5.4 and
 fails the addresses a test names, and an allowed range of `127.0.0.0/8`:
 
-| # | Shown by |
+| Case | Shown by |
 | --- | --- |
-| V2 | a member of a key the grant does not list is never answered, never sent to the checker, and neither its CAA authority nor its challenge texts are written |
-| V3 | a server the checker fails is answered within its lifetime and gone at the first pass after it, and back once it passes; a verdict half a lifetime old is asked for again with `fresh=1` and a recent one is not asked for (`fresh_recheck`); a finding against a good member asks for one fresh challenge of its address at once and removes nothing |
-| V4 | a host record of loopback, private, link-local, multicast and documentation addresses in both families answers none of them and none reaches the checker; loopback addresses of the allowed range are answered; an advertised address in a refused range is not answered (`TestPublic` covers every range) |
-| V5 | every server stopped answers the last good set, then nothing past `last_good_seconds`, with `CAA 0 issue ";"` |
-| V6 | CAA names exactly the answered members' authorities, deduplicated; `_acme-challenge` only their texts |
-| V7 | HTTPS records follow each host record's port and protocols; `_bweb.<name>` names the site |
-| V8 | a state that changes a protected name without the guard's signature is admitted by the host and rendered by neither of two renderers; the next state that passes is (`TestRenderGuard`) |
+| An ungranted member | a member of a key the grant does not list is never answered, never sent to the checker, and neither its CAA authority nor its challenge texts are written |
+| A failing server, a finding | a server the checker fails is answered within its lifetime and gone at the first pass after it, and back once it passes; a verdict half a lifetime old is asked for again with `fresh=1` and a recent one is not asked for (`fresh_recheck`); a finding against a good member asks for one fresh challenge of its address at once and removes nothing |
+| Refused ranges | a host record of loopback, private, link-local, multicast and documentation addresses in both families answers none of them and none reaches the checker; loopback addresses of the allowed range are answered; an advertised address in a refused range is not answered (`TestPublic` covers every range) |
+| The last good set | every server stopped answers the last good set, then nothing past `last_good_seconds`, with `CAA 0 issue ";"` |
+| CAA and challenge texts | CAA names exactly the answered members' authorities, deduplicated; `_acme-challenge` only their texts |
+| HTTPS and the binding | HTTPS records follow each host record's port and protocols; `_bweb.<name>` names the site |
+| The guard | a state that changes a protected name without the guard's signature is admitted by the host and rendered by neither of two renderers; the next state that passes is (`TestRenderGuard`) |
 | Advert | `TestRenderAdvertPinned`: an advertisement whose host name resolves to three addresses, one failing its own challenge and one in a refused range, answers the one that passes both; a checker answering 503 leaves the last verdicts; a record host that stops answering holds the zone for `last_good_seconds`, then its member names answer no member |
 
 The back ends against real servers, when Docker and `dnsmasq` are there:

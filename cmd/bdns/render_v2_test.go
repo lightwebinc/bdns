@@ -312,12 +312,12 @@ func answered(file string) []string {
 // allowed addresses, with CAA, HTTPS and _acme-challenge records that
 // follow them, and its last good set when every server fails.
 //
-//	V2 a member of a key the grant does not list is never answered
-//	V3 a failing server is gone within a lifetime; a finding challenges at once and removes nothing
-//	V4 addresses in refused ranges are not answered, in either family; an allowed range is
-//	V5 every server failing answers the last good set, then nothing
-//	V6 CAA names exactly the answered members' authorities; _acme-challenge only their texts
-//	V7 HTTPS follows the host records; _bweb.<name> names the site
+//	a member of a key the grant does not list is never answered
+//	a failing server is gone within a lifetime; a finding challenges at once and removes nothing
+//	addresses in refused ranges are not answered, in either family; an allowed range is
+//	every server failing answers the last good set, then nothing
+//	CAA names exactly the answered members' authorities; _acme-challenge only their texts
+//	HTTPS follows the host records; _bweb.<name> names the site
 func TestRenderMembers(t *testing.T) {
 	r := newRig(t)
 	r.init(r.home)
@@ -372,7 +372,7 @@ func TestRenderMembers(t *testing.T) {
 		t.Fatalf("not rendered: %v\n%v", not, a.logs.lines())
 	}
 	file := a.zone("example.com")
-	// V2 and V4: A and B only. C's server is never asked about, and would
+	// A and B only. C's server is never asked about, and would
 	// pass; D's addresses are all refused, in both families, and never
 	// reach the checker.
 	for _, q := range fc.asked() {
@@ -381,7 +381,7 @@ func TestRenderMembers(t *testing.T) {
 		}
 	}
 	if got := answered(file); strings.Join(got, " ") != "127.0.0.2 127.0.0.3" || strings.Contains(file, "127.0.0.4") || strings.Contains(file, "AAAA") {
-		t.Fatalf("V2/V4: www answers %v:\n%s\n%v", got, file, a.logs.lines())
+		t.Fatalf("www answers %v:\n%s\n%v", got, file, a.logs.lines())
 	}
 	m := a.metrics()
 	for series, want := range map[string]float64{
@@ -396,7 +396,7 @@ func TestRenderMembers(t *testing.T) {
 			t.Fatalf("%s is %v, want %v", series, got, want)
 		}
 	}
-	// V6: CAA of A's and B's authorities, deduplicated, never C's; the
+	// CAA of A's and B's authorities, deduplicated, never C's; the
 	// challenge texts of A, never C's.
 	for _, want := range []string{
 		`www 60 IN CAA 0 issue "ca.example.net; validationmethods=http-01"` + "\n",
@@ -404,20 +404,20 @@ func TestRenderMembers(t *testing.T) {
 		`_acme-challenge.www 60 IN TXT "tok-a1"` + "\n", `_acme-challenge.www 60 IN TXT "tok-a2"` + "\n",
 	} {
 		if !strings.Contains(file, want) {
-			t.Fatalf("V6: the zone file lacks %q:\n%s", want, file)
+			t.Fatalf("the zone file lacks %q:\n%s", want, file)
 		}
 	}
 	if strings.Count(file, " IN CAA ") != 2 || strings.Contains(file, "rogue") || strings.Contains(file, "tok-c") {
-		t.Fatalf("V6: CAA or _acme-challenge beyond the answered members:\n%s", file)
+		t.Fatalf("CAA or _acme-challenge beyond the answered members:\n%s", file)
 	}
-	// V7: HTTPS from each host record's port and protocols; the binding.
+	// HTTPS from each host record's port and protocols; the binding.
 	for _, want := range []string{
 		`www 60 IN HTTPS 1 . alpn="h2" ipv4hint="127.0.0.3"` + "\n",
 		`www 60 IN HTTPS 1 . alpn="h2,http/1.1" port="8443" ipv4hint="127.0.0.2"` + "\n",
 		`_bweb.www 300 IN TXT "v=bweb1 site=` + hex.EncodeToString(siteID[:]) + `"` + "\n",
 	} {
 		if !strings.Contains(file, want) {
-			t.Fatalf("V7: the zone file lacks %q:\n%s", want, file)
+			t.Fatalf("the zone file lacks %q:\n%s", want, file)
 		}
 	}
 	// The member rule is never a record; dnsmasq takes the addresses.
@@ -452,30 +452,30 @@ func TestRenderMembers(t *testing.T) {
 		}
 	}
 
-	// V3: a server stopped stays answered until its lifetime ends, and is
+	// A server stopped stays answered until its lifetime ends, and is
 	// gone at the first pass after it.
 	fc.setFail("127.0.0.3", true)
 	both(t, a, b, "example.com")
 	if got := answered(a.zone("example.com")); len(got) != 2 {
-		t.Fatalf("V3: within the lifetime: %v", got)
+		t.Fatalf("within the lifetime: %v", got)
 	}
 	r.now = r.now.Add(61 * time.Second)
 	both(t, a, b, "example.com")
 	file = a.zone("example.com")
 	if got := answered(file); strings.Join(got, " ") != "127.0.0.2" || strings.Contains(file, "ca.example.net") || strings.Contains(file, "127.0.0.3") {
-		t.Fatalf("V3: after a lifetime: %v\n%s", got, file)
+		t.Fatalf("after a lifetime: %v\n%s", got, file)
 	}
 	// Failing again a lifetime later, it stays out; passing, it is back.
 	r.now = r.now.Add(61 * time.Second)
 	both(t, a, b, "example.com")
 	if got := answered(a.zone("example.com")); strings.Join(got, " ") != "127.0.0.2" {
-		t.Fatalf("V3: a failing server is answered: %v", got)
+		t.Fatalf("a failing server is answered: %v", got)
 	}
 	fc.setFail("127.0.0.3", false)
 	r.now = r.now.Add(61 * time.Second)
 	both(t, a, b, "example.com")
 	if got := answered(a.zone("example.com")); len(got) != 2 {
-		t.Fatalf("V3: the server serving again: %v", got)
+		t.Fatalf("the server serving again: %v", got)
 	}
 	// A finding against A, a good server: challenged at once, within the
 	// lifetime, and still answered.
@@ -484,17 +484,17 @@ func TestRenderMembers(t *testing.T) {
 	f.record(set, findingRec(set, wC, hA, www, uint64(r.now.Unix())+600), wC) //nolint:gosec // a test clock
 	both(t, a, b, "example.com")
 	if got := metric(a.metrics(), `bdns_render_challenges_total{result="passed",zone="example.com"}`); got != passed+1 {
-		t.Fatalf("V3: a finding ran %v challenges, want 1", got-passed)
+		t.Fatalf("a finding ran %v challenges, want 1", got-passed)
 	}
 	// Each renderer asked for a fresh challenge of A's address alone.
 	if q := fc.asked()[before:]; len(q) != 2 || q[0] != q[1] || q[0] != "/v1/check?addr=127.0.0.2&fresh=1&port=8080&site="+hex.EncodeToString(siteID[:]) {
-		t.Fatalf("V3: a finding asked %v", q)
+		t.Fatalf("a finding asked %v", q)
 	}
 	if got := answered(a.zone("example.com")); len(got) != 2 {
-		t.Fatalf("V3: a finding removed a member: %v", got)
+		t.Fatalf("a finding removed a member: %v", got)
 	}
 
-	// V5: every server stopped: the last good set, within its bound, then
+	// Every server stopped: the last good set, within its bound, then
 	// nothing, and a CAA that forbids issuance.
 	fc.setFail("127.0.0.2", true)
 	fc.setFail("127.0.0.3", true)
@@ -503,20 +503,20 @@ func TestRenderMembers(t *testing.T) {
 	file = a.zone("example.com")
 	if got := answered(file); strings.Join(got, " ") != "127.0.0.2 127.0.0.3" || strings.Contains(file, "127.0.0.4") ||
 		metric(a.metrics(), `bdns_render_name_last_good{name="www",zone="example.com"}`) != 1 {
-		t.Fatalf("V5: the last good set: %v\n%s", answered(file), file)
+		t.Fatalf("the last good set: %v\n%s", answered(file), file)
 	}
 	r.now = r.now.Add(130 * time.Second)
 	both(t, a, b, "example.com")
 	file = a.zone("example.com")
 	if got := answered(file); len(got) != 0 || !strings.Contains(file, `www 60 IN CAA 0 issue ";"`+"\n") || strings.Contains(file, "_acme-challenge") || strings.Contains(file, "HTTPS") {
-		t.Fatalf("V5: past the bound: %v\n%s", got, file)
+		t.Fatalf("past the bound: %v\n%s", got, file)
 	}
 	if metric(a.metrics(), `bdns_render_last_good_total{zone="example.com"}`) < 1 {
-		t.Fatal("V5: no fallback counted")
+		t.Fatal("no fallback counted")
 	}
 }
 
-// V8: a state that changes a protected name without the guard's signature
+// A state that changes a protected name without the guard's signature
 // is admitted by the host and rendered by no node: each stays on the state
 // before it, and the next state that passes renders.
 func TestRenderGuard(t *testing.T) {
@@ -549,10 +549,10 @@ func TestRenderGuard(t *testing.T) {
 	}
 	not, _ := both(t, a, b, "example.com")
 	if not["example.com"] != render.ReasonCheck || a.zone("example.com") != good || strings.Contains(a.zone("example.com"), "rogue") {
-		t.Fatalf("V8: %v\n%s", not, a.zone("example.com"))
+		t.Fatalf("not rendered: %v\n%s", not, a.zone("example.com"))
 	}
 	if !strings.Contains(strings.Join(a.logs.lines(), "\n"), "guard check") {
-		t.Fatalf("V8: the log does not name the guard check:\n%v", a.logs.lines())
+		t.Fatalf("the log does not name the guard check:\n%v", a.logs.lines())
 	}
 	// The reads apply the guard check as the renderer does: show marks the
 	// state, prints the state that renders, and exits 5; log marks its
@@ -630,7 +630,7 @@ func TestReadFacadeHost(t *testing.T) {
 
 // An advert name whose advertisement names a host: the checker answers a
 // verdict for each address the host name resolves to, the renderer holds
-// each address to B6, and only the one that passes both is answered. A
+// each address to the public-address rule, and only the one that passes both is answered. A
 // checker that cannot judge leaves the last verdicts. Then the zone's
 // record host stops
 // answering records questions: the zone stays as it was for
@@ -673,7 +673,7 @@ func TestRenderAdvertPinned(t *testing.T) {
 	if m := n.metrics(); metric(m, `bdns_render_challenges_total{result="passed",zone="example.com"}`) != 1 ||
 		metric(m, `bdns_render_challenges_total{result="failed",zone="example.com"}`) != 1 ||
 		metric(m, `bdns_render_members_refused{name="shop",reason="address",zone="example.com"}`) != 1 {
-		t.Fatalf("one verdict for each address, B6 applied here:\n%s\n%v", m, n.logs.lines())
+		t.Fatalf("one verdict for each address, the public-address rule applied here:\n%s\n%v", m, n.logs.lines())
 	}
 
 	// A checker that cannot judge (503): the last verdicts stand, for three

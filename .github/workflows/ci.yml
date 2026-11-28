@@ -14,8 +14,7 @@ permissions:
 
 jobs:
   go:
-    # A private repository: the self-hosted pool, as the other private apps.
-    runs-on: [self-hosted, lax]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,8 +36,24 @@ jobs:
       - name: build
         run: make build
 
+  # QUICKSTART.md, run end to end: a stand-in chain, the development host,
+  # a zone, its proofs, the renderer, and dnsmasq answering a change.
+  quickstart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+      - name: dnsmasq and dig
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dnsmasq-base dnsutils
+      - name: quickstart
+        run: make quickstart-check
+
   docker:
-    runs-on: [self-hosted, lax]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

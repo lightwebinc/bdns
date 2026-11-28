@@ -22,7 +22,7 @@ import (
 	"github.com/lightwebinc/bdns/zonerec"
 )
 
-// V4 at the rule itself: every refused range, in both families, and an
+// The public-address rule itself: every refused range, in both families, and an
 // allowed range that lets one through.
 func TestPublic(t *testing.T) {
 	allow := []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")}

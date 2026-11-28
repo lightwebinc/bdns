@@ -1,8 +1,7 @@
 # bdns record specification
 
-Status: draft for versions 1 and 2. Private. Nothing here is published, so nothing
-is frozen yet; everything here freezes when the first token is minted on a
-chain that is kept.
+Status: draft for versions 1 and 2. Nothing here is frozen yet: everything
+here freezes when the first token is minted on a chain that is kept.
 
 This file states the records, their encodings, the root a state commits to
 and its proofs, then admission (which transactions a host accepts, section
@@ -507,8 +506,8 @@ The bounds on expiry limit a writer that is lost: a removal is on sight
 anyway (by the zone's next state, or by a failed challenge at the
 renderer).
 
-**The renderer's own challenge** (build plan W7) is bweb's serving
-challenge, run on the renderer's host by a **local checker** on loopback
+**The renderer's own challenge** is bweb's serving challenge, run on the
+renderer's host by a **local checker** on loopback
 (`bweb check`), never taken from another node. bdns owns the contract,
 stated in [render.md](render.md) section 5.4: `GET /v1/check` with the
 site and the admitted members' addresses that pass the public-address

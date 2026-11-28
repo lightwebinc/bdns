@@ -1,2 +1,6 @@
-bin/
+*.test
+*.out
 *.log
+go.work
+go.work.sum
+/bin/

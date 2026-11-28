@@ -68,7 +68,7 @@ type Config struct {
 // MembersConfig is how the renderer answers a name with a member rule.
 type MembersConfig struct {
 	// TTLSeconds is the lifetime of a member address set and of the records
-	// that follow it (default 60, at most 60, spec B7). A server is
+	// that follow it (default 60, at most 60). A server is
 	// challenged again once a lifetime, or half of one with FreshRecheck.
 	TTLSeconds int `json:"ttl_seconds,omitempty"`
 	// FreshRecheck (default true) asks the checker again, with fresh=1, for
@@ -153,7 +153,7 @@ func (o *OrgConfig) check(ttl int) error {
 	return nil
 }
 
-// MaxMemberTTL is the longest lifetime of a member address set (B7).
+// MaxMemberTTL is the longest lifetime of a member address set.
 const MaxMemberTTL = 60
 
 func (m *MembersConfig) check() error {

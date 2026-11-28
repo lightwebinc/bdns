@@ -5,6 +5,21 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Added
+
+- A quickstart for one machine ([QUICKSTART.md](QUICKSTART.md)), with the
+  two development commands it uses: `cmd/devchain`, a stand-in chain
+  (bcommon devkit's), and `cmd/devhost`, a development overlay host that
+  runs bdns's module in memory. Neither is for a network.
+  `scripts/quickstart.sh` runs the walk and checks every step
+  (`make quickstart-check`, and a CI job). `make build` builds all three
+  binaries.
+
+### Changed
+
+- Documentation and comment wording, and the help text of
+  `bdns_render_last_good_total`. No behavior change.
+
 ## 0.4.1 - 2026-11-27
 
 ### Changed
@@ -128,7 +143,7 @@ until 1.0, a minor release may change the configuration.
   those records from the DNS library's types, never from text, and a
   grant name that cannot build its CAA forbids issuance.
 - An advert name answers, of the checker's verdicts for each
-  advertisement and resolved address, those that passed and pass B6. A record host that does not answer
+  advertisement and resolved address, those that passed and pass the public-address rule. A record host that does not answer
   holds the zone for at most `last_good_seconds`; then its member names
   answer no member.
 - Renderer metrics: `bdns_render_members`, `bdns_render_members_refused`,
@@ -141,7 +156,7 @@ until 1.0, a minor release may change the configuration.
   `member-rule` and `guard`.
 - Publisher commands (`docs/command.md` section 4): `bdns grant` and
   `grant -drop` write a name's member rule; `bdns advert` opens a name to
-  adverts and prints the unprotected mode's warning (B1); `bdns bind`
+  adverts and prints the unprotected mode's warning; `bdns bind`
   writes the `_bweb` binding; `bdns guard new`, `guard set` and
   `guard drop` make and name the guard. Each takes the flags `set` takes.
 - The guard key lives apart from the home: a key file (mode 0600, from
@@ -175,7 +190,7 @@ until 1.0, a minor release may change the configuration.
 ### Changed
 
 - `docs/render.md`: sections 5 to 10 are now 6 to 11. A refused zone gets
-  no Extended DNS Error of the blocked kind (B23): Knot DNS 3.6.2 has no
+  no Extended DNS Error of the blocked kind: Knot DNS 3.6.2 has no
   setting for one, and answers a withdrawn zone `REFUSED` with EDE 20.
 - The member body is `{1: host key}`. The rule moved to the member rule
   leaf, which the zone's owner writes. The host record's key 9 is new.

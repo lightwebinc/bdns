@@ -254,10 +254,10 @@ func mustLeaf(t *testing.T, name, ttl, typ string, records ...string) *zonerec.L
 }
 
 // The renderer end to end against the module: two renderers write the
-// same files (P1); a change is rendered before its block, and the serial
-// rises with the origin's serial and with the record set's seq (P3); an unmined state past its lapse is passed over;
+// same files; a change is rendered before its block, and the serial
+// rises with the origin's serial and with the record set's seq; an unmined state past its lapse is passed over;
 // two origins over one record set render two zones, each with its scoped
-// record (P5); a refused zone is withdrawn (P8); a record set that stops
+// record; a refused zone is withdrawn; a record set that stops
 // listing an origin's commitment stops that zone; a restart keeps what
 // was rendered.
 func TestRender(t *testing.T) {
@@ -307,7 +307,7 @@ func TestRender(t *testing.T) {
 		t.Fatal("a pass with nothing new wrote the file again")
 	}
 
-	// P3: a change, with mining stopped, is in both files after one pass,
+	// A change, with mining stopped, is in both files after one pass,
 	// and the serial follows the origin's.
 	r.chain.SetHold(true)
 	r.ok("set", "-origin", "example.com", "api", "60", "A", "192.0.2.10")
@@ -359,7 +359,7 @@ func TestRender(t *testing.T) {
 	r.ok("confirm")
 	r.ok("confirm", "-origin", "example.com")
 
-	// P5: a second origin over the record set, a record scoped to each,
+	// A second origin over the record set, a record scoped to each,
 	// and a record of the second origin's own. The renderers are started
 	// again with both zones, over the files they wrote.
 	org := created(t, "example.org", r.ok("origin", "add", "-domain", "example.org"))
@@ -389,7 +389,7 @@ func TestRender(t *testing.T) {
 		t.Fatalf("catalog:\n%s", c)
 	}
 
-	// P8: a refused zone is withdrawn from every back end, and the other
+	// A refused zone is withdrawn from every back end, and the other
 	// stays. The list is read again when it changes.
 	refuse := filepath.Join(base, "refuse")
 	if err := os.WriteFile(refuse, []byte("# nothing yet\n"), 0o600); err != nil {
@@ -510,7 +510,7 @@ func (r *rig) commits(id [32]byte, c [32]byte) bool {
 	return s.Origin.Commitment() == c
 }
 
-// P4: a state that fails a check over what the origin answers, written
+// A state that fails a check over what the origin answers, written
 // around the command, is admitted by the host and rendered by no
 // renderer: the last good files stay. A state with a critical extension
 // this version does not know stops the zone the same way.
