@@ -5,6 +5,8 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.4.2 - 2026-11-28
+
 ### Added
 
 - A quickstart for one machine ([QUICKSTART.md](QUICKSTART.md)), with the
