@@ -379,7 +379,7 @@ A key is 66 hexadecimal digits: a web host's writer key, which its home
 prints as `writer` (section 5). The flags place the rule as `set` does, so
 one origin may grant other keys than its siblings (`-scope`, or `-origin`).
 
-**`advert` is the unprotected mode** (B1), and the command says so every
+**`advert` is the unprotected mode**, and the command says so every
 time, in these words:
 
 ```text
@@ -617,7 +617,7 @@ does: a transaction that is never mined, spending one output of the
 home's pool, an attach output for a member, finding or challenge, a host
 output for a host record. Those outputs are made and mined ahead of time
 by `bdns fund` like every other (section 3): a record never makes its
-funding and never waits for a block (B36). A web host's `config.json`
+funding and never waits for a block. A web host's `config.json`
 sets their depths:
 
 ```json
