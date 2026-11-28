@@ -869,8 +869,7 @@ member name answers, and for each change of a server's challenge verdict.
 - **No DNSSEC.** The zone is not signed, and `signing` is not read.
 - **Member changes keep the serial** (section 5.2).
 - **No member rule beyond `grant` and `advert`**, and no admission
-  parameters in a rule: a rule names keys or an organization and nothing
-  more (spec section 4.1).
+  parameters in a rule (spec section 4.1).
 - **The serial can go back.** When an unmined state is passed over at
   its `lapse`, the zone and its serial are the earlier state's. Knot DNS
   as configured above answers the earlier records at once; a secondary by
