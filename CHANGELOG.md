@@ -5,6 +5,13 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- Documentation held to the code. README: the release binaries, the image
+  and the overlay host's repository. `docs/render.md`: the public-address
+  rule's ranges, a checker's 404 at a grant name, the catalog example and
+  the metrics table. No behavior change.
+
 ## 0.4.2 - 2026-11-28
 
 ### Added

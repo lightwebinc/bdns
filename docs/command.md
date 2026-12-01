@@ -12,7 +12,7 @@ bdns <command> [flags] [arguments]
 Every command takes `-home DIR` (default `$BDNS_HOME`, else `~/.bdns`) and
 `-h` for its own flags. Flags come before arguments. The one exception is
 `bdns render`, the renderer, which takes a configuration file and no home:
-[render.md](render.md).
+[render.md](render.md). `bdns version` prints the version.
 
 ## 1. The home
 
@@ -31,9 +31,9 @@ take no lock. A command that finds the home held waits for it, up to
 | `records/` | a web host's: the latest carrier of each record it renews |
 | `lock` | held by the process that has the home open |
 
-Back up the home. The wallet is the identity that every chain it mints is
-signed with, and `state.json` holds the pool, the chains' latest tokens
-and the domain names, which are in no record.
+Back up the home. The wallet makes the publisher key that every chain it
+mints is signed with (below), and `state.json` holds the pool, the chains'
+latest tokens and the domain names, which are in no record.
 
 ### config.json
 
@@ -189,9 +189,9 @@ making a key file.
 ### fund
 
 ```text
-bdns fund [-txid TXID | -beef FILE | -blocks N | -from H [-to H]] [-wait D]
-          [-no-split] [-record-sets N] [-origins N] [-leaves-record-set N]
-          [-leaves-origin N] [-fees N] [-attach N] [-host N]
+bdns fund [-txid TXID | -beef FILE [-refuse-unmined] | -blocks N | -from H [-to H]]
+          [-wait D] [-no-split] [-record-sets N] [-origins N]
+          [-leaves-record-set N] [-leaves-origin N] [-fees N] [-attach N] [-host N]
 ```
 
 Takes a payment to the fund address into the wallet, then tops the pool up
@@ -322,7 +322,7 @@ Names are read in lower case.
 
 **Checks before signing.** The new state is held to the checks of spec
 section 8 (C1 to C7), and then to C3 to C7 over what each origin of this
-home would answer with it (section 6). A state a check refuses is not
+home would answer with it (spec section 6). A state a check refuses is not
 signed: the command prints the check and its label, takes nothing from
 the pool, and exits with code 5. So is a protected change of a chain with
 a guard that the guard does not sign (guard, below).

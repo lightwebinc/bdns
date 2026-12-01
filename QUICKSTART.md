@@ -15,7 +15,7 @@ engine.
 | 6 | Answer it with a DNS server, change a record, and watch the answer follow |
 | 7 | Read the zone's history back |
 
-You need [Go](https://go.dev/dl/) 1.27 or later and this repository. Step 6
+You need [Go](https://go.dev/dl/) 1.27.4 or later and this repository. Step 6
 also uses `dnsmasq` and `dig` (packages `dnsmasq-base` and `dnsutils` on
 Debian and Ubuntu); without them, stop at step 5.
 
@@ -27,7 +27,9 @@ nothing it mines is money and its proofs mean nothing outside it.
 `devhost` keeps everything in memory, carries every zone it is sent and
 has no access control. Both listen on loopback and are for a laptop, never
 for a network. A real host is an overlay engine that mounts this
-repository's `module` package.
+repository's `module` package:
+[overlay-engine](https://github.com/lightwebinc/overlay-engine), whose own
+quickstart publishes a zone to the engine with `bdns`.
 
 ## 1. Start the chain and the host
 
