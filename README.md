@@ -39,6 +39,12 @@ Docker. A stand-in chain (`cmd/devchain`) and a development host
 
 ## Install
 
+| Form | Where |
+| --- | --- |
+| Binary | each [release](https://github.com/lightwebinc/bdns/releases): Linux and macOS, amd64 and arm64, with `SHA256SUMS` and the licenses in every tarball |
+| Image | `ghcr.io/lightwebinc/bdns:<version>` (distroless, non-root; its entry point is `bdns`) |
+| Source | below |
+
 ```console
 $ go install github.com/lightwebinc/bdns/cmd/bdns@latest
 ```
@@ -54,11 +60,11 @@ $ make docker-build   # the image, built locally
 
 | Part | What |
 | --- | --- |
-| an overlay host | a Go overlay host that mounts `module/`, which is written to bcommon's `module` contract, carries each zone's topics and answers `ls_bdns` ([docs/spec.md](docs/spec.md) sections 12 and 13). This repository holds the module and a development host for one machine (`cmd/devhost`), not a host for a network |
+| an overlay host | a Go overlay host that mounts `module/`, which is written to bcommon's `module` contract, carries each zone's topics and answers `ls_bdns` ([docs/spec.md](docs/spec.md) sections 12 and 13): [overlay-engine](https://github.com/lightwebinc/overlay-engine). This repository holds the module and a development host for one machine (`cmd/devhost`), not a host for a network |
 | a header source and a chain view | every proof is checked against block headers from a source the reader names, `woc:main` or a node of its own ([docs/command.md](docs/command.md) section 1, [docs/render.md](docs/render.md) section 1) |
 | coin | a publisher's home keeps a pool of mined outputs, so no publish waits for a block ([docs/command.md](docs/command.md) section 3) |
 | a DNS server | Knot DNS or dnsmasq reads what the renderer writes ([docs/render.md](docs/render.md) sections 4 and 6) |
-| a local checker | only for a name answered from its members: the serving challenge is bweb's, run beside the renderer as `bweb check` ([docs/render.md](docs/render.md) section 5.4) |
+| a local checker | only for a name answered from its members: the serving challenge is [bweb](https://github.com/lightwebinc/bweb)'s, run beside the renderer as `bweb check` ([docs/render.md](docs/render.md) section 5.4) |
 
 ## Documentation
 

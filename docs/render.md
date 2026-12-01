@@ -93,8 +93,8 @@ One JSON file. An unknown key is refused.
 
 Zones are by the operator's configuration in this version. The control
 proof of spec section 11 (`_bdns.<domain>`) is not looked up. One origin is
-one zone here: naming an origin twice is refused. A change of the file
-takes a restart.
+one zone here: naming an origin twice is refused, and one file names at
+most 2,048 zones. A change of the file takes a restart.
 
 `bdns create` and `bdns origin add` print the zone entry ready to paste,
 on the `renderer` line: the domain, the origin's identifier, its genesis
@@ -132,8 +132,9 @@ Every pass, for each zone, the renderer:
    records;
 10. hands the zone to every back end.
 
-A chain is verified from `seq` 0 when the renderer first reads it, and
-from its first state not known mined after that. Nothing a host says is
+A chain is verified from `seq` 0 when the renderer first reads it. After
+that each pass reads what follows the states it holds, and its latest
+state again while that one is not known mined. Nothing a host says is
 taken on its word: the `mined`, `renderable` and `held` members of a lookup
 answer are not read.
 
@@ -203,10 +204,12 @@ kept alive at half its lifetime.
 What it needs:
 
 - The engine on the same host: an engine takes asks from loopback only.
-- An engine with topics on demand and bdns's module mounted, whose
-  `OVERLAY_TOPICS_DYNAMIC_KEYS` lists `OVERLAY_TOPICS` and `BDNS_ZONES`,
-  with room for one ask a zone and a lifetime bound at or above
-  `ask_ttl_seconds`.
+- An engine with topics on demand and bdns's module mounted
+  ([overlay-engine](https://github.com/lightwebinc/overlay-engine), its
+  `docs/configuration.md`, "Topics on demand"): `OVERLAY_TOPICS_DYNAMIC_FILE`
+  set, and `OVERLAY_TOPICS_DYNAMIC_KEYS` listing `OVERLAY_TOPICS` and
+  `BDNS_ZONES`, with room for one ask a zone and a lifetime bound at or
+  above `ask_ttl_seconds`.
 
 An engine that refuses an ask (400, 403, 404, 405, 413) is logged at every
 try (`ENGINE REFUSED`) and asked again at the refresh interval; nothing it
@@ -312,7 +315,7 @@ $ORIGIN bdns.catalog.invalid.
 @ 0 IN SOA invalid. invalid. 4 3600 600 2147483646 0
 @ 0 IN NS invalid.
 version 0 IN TXT "2"
-adrvccseqvzvdawbkxvtwssfqfwr.zones 0 IN PTR example.com.
+aucssaatonmgqtmtmshmcqrisgla.zones 0 IN PTR example.com.
 ```
 
 A member's label is the 28 letters of its origin's topic, so a domain
@@ -444,16 +447,19 @@ file.
    own. Member records at an `advert` name are not read.
 4. **The site** is the checker's: its record, its bucket, its host name
    and its documents (section 5.4). A site the checker does not know
-   answers no member (`no-site`).
+   gives no verdict (`no-site`): a name not answered before answers no
+   member (the 404 row of section 5.4).
 5. **The public-address rule.** An address that is loopback,
-   private, link-local, multicast, documentation, unspecified, 6to4,
-   Teredo, IPv4-compatible, the discard prefix, the 6to4 relay, shared
-   (RFC 6598), reserved, an IETF protocol assignment, benchmarking or
-   in the NAT64 prefix, in either family, is not answered and not
+   private, link-local, multicast, documentation or unspecified, in
+   either family; in IPv4, "this network" (0.0.0.0/8), shared
+   (RFC 6598), an IETF protocol assignment (192.0.0.0/24), the 6to4
+   relay, benchmarking (198.18.0.0/15) or reserved (240.0.0.0/4); or in
+   IPv6, IPv4-compatible, in a NAT64 prefix, the discard prefix, Teredo
+   or 6to4, is not answered and not
    asked about (`address`), unless `allow_ranges` holds it. An advert
    address the checker answers is held to the same rule here. The spec has
    no field for allowed ranges in a zone's records in this version, so
-   the list is the operator's. A host name is resolved by the renderer
+   the list is the operator's. A host name is resolved by the checker
    and written as addresses, never as a CNAME.
 6. **The challenge.** Every node runs its own, through the
    local checker beside it, never another node's word: a server is asked
@@ -539,7 +545,8 @@ renderer's own, from its own passes.
 
 The serving challenge is bweb's, and bdns does not carry bweb's code: a
 **local checker** on the same host runs it and answers verdicts. bdns owns
-the contract below; bweb implements it as `bweb check`. The checker
+the contract below; [bweb](https://github.com/lightwebinc/bweb) implements
+it as `bweb check` (its `docs/check.md`). The checker
 reads the site's record and its advertisements, takes their topics and
 the bucket's, holds the reference store a challenge compares
 with, and challenges each server at its exact address with the site's
@@ -599,7 +606,7 @@ Both answer `200` with:
 | 200 | verdicts | takes each, stamped when its answer arrived |
 | 200, an entry with `unjudged` | that address cannot be judged now | keeps that address's last verdict, three lifetimes at most, as for a 503; the others are taken |
 | 400 | a bad question | logs it; nothing changes |
-| 404 | the checker does not know the site, or the site's record holds no proof that verifies | the name answers no member (`no-site`) |
+| 404 | the checker does not know the site, or the site's record holds no proof that verifies | counts `no-site`. An advert name answers no member. A grant name's servers get no verdict, as for a 503: one never judged is not answered, and one that passed keeps its last verdict, three lifetimes at most, then the `last_good_seconds` bound of section 5.1 |
 | 503, or no answer | the checker cannot judge now (its store, its headers, a site still arriving) | keeps each last verdict, three lifetimes at most; the `last_good_seconds` bound of section 5.1 applies |
 
 **A site still arriving.** The checker asks the engine for a site's topic
@@ -645,7 +652,8 @@ there.
 
 A front-door name costs this renderer two topics of its own, the origin's
 and the record set's (`bdns_render_name_topics`), and one question to the
-checker a lifetime, more on a finding. The site's and the bucket's topics
+checker a lifetime (two for a grant name with `fresh_recheck`), more on a
+finding. The site's and the bucket's topics
 and the challenges themselves are the checker's, and bweb counts them.
 Measure both on the node.
 
@@ -740,7 +748,7 @@ or renamed into place, so the renderer signals nothing. With dnsmasq 2.92
 an address that left a file, and a file that was removed, stop being
 answered at once; check this on an older dnsmasq before relying on it. The
 integration test runs it as
-`dnsmasq --no-daemon --no-resolv --no-hosts --port=<high port> --listen-address=127.0.0.1 --bind-interfaces --hostsdir=<dir>`.
+`dnsmasq --no-daemon --no-resolv --no-hosts --port=<high port> --listen-address=127.0.0.1 --bind-interfaces --hostsdir=<dir> --conf-file=/dev/null --pid-file= --log-facility=-`.
 
 ## 7. The refusal list
 
@@ -765,8 +773,8 @@ The file is read again when its time or size changes, with no restart.
 
 **A line that is not an entry is said, not dropped.** An entry is one of
 the three kinds with a well-formed value: 64 hexadecimal digits, a domain
-name, a compressed public key in 66. Any other line, and a line of more
-than 1,024 bytes, refuses nothing: it is logged once for each load with
+name, a compressed public key in 66. Any other line, and a line of 1,024
+bytes or more, refuses nothing: it is logged once for each load with
 its line number (`REFUSAL LIST`), counted in
 `bdns_render_refusal_list_problems`, and makes `bdns render -once` exit 1.
 Every other line of the list applies. A list that cannot be read leaves
@@ -804,7 +812,8 @@ directory with the configured zones:
   configured under another origin, is withdrawn as a running renderer
   withdraws a zone: at the first pass the catalog stops listing it, the
   reload command runs, and then the file is deleted. Nothing is deleted
-  at start while the catalog on disk still lists it;
+  at start while the catalog on disk still lists it. A hosts file of
+  such a domain is removed at start;
 - a configured zone's file stays, and the catalog lists it: a zone stays
   on the state it was last rendered at until a pass renders it again;
 - a temporary file a stopped renderer left is removed;
@@ -824,13 +833,13 @@ runtime's and the process's own.
 | `bdns_render_build_info` | `version` | the running build |
 | `bdns_render_zone_serial` | `zone` | the SOA serial last rendered since start: the origin state's `serial` plus the record set state's `seq` |
 | `bdns_render_zone_origin_seq`, `bdns_render_zone_record_set_seq` | `zone` | the `seq` of the two states last rendered since start |
-| `bdns_render_zone_last_render_timestamp_seconds` | `zone` | when the zone was last rendered at a new state; 0 before the first since start |
+| `bdns_render_zone_last_render_timestamp_seconds` | `zone` | when the zone was last rendered at a new state, or at a change of what its member names answer; 0 before the first since start |
 | `bdns_render_zone_not_rendered` | `zone`, `reason` | 1 for the reason the zone is not rendered now (section 2), else 0 |
 | `bdns_render_zone_leaves` | `zone` | record sets written at the state last rendered |
 | `bdns_render_zone_leaves_skipped` | `zone` | record sets left out: a name would pass 255 bytes, or the data is not data of its type |
 | `bdns_render_zone_unmined` | `zone` | 1 while a state rendered is not known mined |
 | `bdns_render_zone_lapsed_passed_over` | `zone` | 1 while a later state is passed over, unmined and past its `lapse` |
-| `bdns_render_polls_total` | `zone`, `result` | reads of a zone's chains: `ok`, `error` (no host answered) |
+| `bdns_render_polls_total` | `zone`, `result` | passes over a zone: `error` when the zone was `unreachable` (section 2), else `ok` |
 | `bdns_render_asks_total` | `zone`, `result` | asks sent to the engine: `ok`, `failed` |
 | `bdns_render_ask_ok` | `zone` | 1 when the engine took the zone's last ask |
 | `bdns_render_backend_errors_total` | `backend` | writes, removals and reloads a back end failed |
@@ -840,8 +849,8 @@ runtime's and the process's own.
 | `bdns_render_pass_seconds` | | one pass over every zone |
 | `bdns_render_members` | `zone`, `name`, `state` | members of a member name at the last pass: `admitted` (the rule admits it and it has a host record, or a live advertisement), `answered` (one of its addresses is answered) |
 | `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `org-unread`, `no-host`, `no-binding`, `no-site`, `no-checker`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
-| `bdns_render_challenges_total` | `zone`, `result` | verdicts the local checker answered: `passed`, `failed`; and `error`, a question or an address it could not judge (no answer, a 503, an entry marked `unjudged`) |
-| `bdns_render_challenge_seconds` | `result` | one question to the checker |
+| `bdns_render_challenges_total` | `zone`, `result` | verdicts the local checker answered: `passed`, `failed`; and `error`, a question or an address it could not judge (no answer, an answer that is not verdicts such as a 503 or a 404, an entry marked `unjudged`) |
+| `bdns_render_challenge_seconds` | `result` | the time of the checker's answer, observed once for each verdict it carried and once for a question that failed |
 | `bdns_render_last_good_total` | `zone` | passes in which a name answered its last good set |
 | `bdns_render_name_last_good` | `zone`, `name` | 1 while a name answers its last good set |
 | `bdns_render_name_topics` | `zone`, `name` | bdns topics a member name costs this renderer (section 5.5); the checker's are counted by bweb |
@@ -883,9 +892,10 @@ member name answers, and for each change of a server's challenge verdict.
   (section 7).
 - **The dnsmasq back end answers reverse lookups** for every address a
   rendered zone lists (section 6).
-- **A file removed by hand comes back at the zone's next state or at a
-  restart**, not at the next pass: a pass writes a zone only when its
-  states changed.
+- **A zone file or hosts file removed by hand comes back at the zone's
+  next state, at a change of what its member names answer, or at a
+  restart**, not at the next pass: a pass writes a zone only when what it
+  renders changed. The catalog file comes back at the next pass.
 - **One host is read at a time.** A second host is asked only when the
   first does not answer or holds nothing; hosts are not compared.
 - **A chain is kept in memory whole** and verified from `seq` 0 at every
@@ -915,7 +925,7 @@ fails the addresses a test names, and an allowed range of `127.0.0.0/8`:
 | --- | --- |
 | An ungranted member | a member of a key the grant does not list is never answered, never sent to the checker, and neither its CAA authority nor its challenge texts are written |
 | A failing server, a finding | a server the checker fails is answered within its lifetime and gone at the first pass after it, and back once it passes; a verdict half a lifetime old is asked for again with `fresh=1` and a recent one is not asked for (`fresh_recheck`); a finding against a good member asks for one fresh challenge of its address at once and removes nothing |
-| Refused ranges | a host record of loopback, private, link-local, multicast and documentation addresses in both families answers none of them and none reaches the checker; loopback addresses of the allowed range are answered; an advertised address in a refused range is not answered (`TestPublic` covers every range) |
+| Refused ranges | a host record of loopback, private, link-local, multicast and documentation addresses in both families answers none of them and none reaches the checker; loopback addresses of the allowed range are answered; an advertised address in a refused range is not answered (`TestPublic` holds the rule itself to addresses of most ranges) |
 | The last good set | every server stopped answers the last good set, then nothing past `last_good_seconds`, with `CAA 0 issue ";"` |
 | CAA and challenge texts | CAA names exactly the answered members' authorities, deduplicated; `_acme-challenge` only their texts |
 | HTTPS and the binding | HTTPS records follow each host record's port and protocols; `_bweb.<name>` names the site |
