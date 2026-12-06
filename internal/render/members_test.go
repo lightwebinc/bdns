@@ -329,6 +329,39 @@ func TestMemberNameChecker(t *testing.T) {
 	if len(o.answered) != 3 || o.admitted != 2 {
 		t.Fatalf("advert: answered %d, admitted %d", len(o.answered), o.admitted)
 	}
+
+	// The operator's refusal list (the web node's format): a site: entry
+	// for the bound site, its h: form, or a host: entry for the name, and
+	// the name answers no member, under either rule, and asks no checker.
+	for _, line := range []string{"site:" + hexSite, Hashed("site", hexSite), "host:WWW.example.com.", Hashed("host", "www.example.com")} {
+		path := filepath.Join(t.TempDir(), "deny.txt")
+		if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if r.refuse, err = OpenRefusals(path); err != nil {
+			t.Fatal(err)
+		}
+		asked = nil
+		for _, ru := range []rule{{name: www, mr: mr}, {name: www, mr: adv}} {
+			o = r.memberName(context.Background(), "example.com", st, recs, answer, ru, map[string]bool{}, map[string]bool{}, clock)
+			if len(o.answered) != 0 || o.refused[RefusedDenied] == 0 || len(asked) != 0 {
+				t.Fatalf("%s: answered %d, refused %v, asked %d", line, len(o.answered), o.refused, len(asked))
+			}
+		}
+	}
+	// Another site, or another name, refuses nothing here.
+	path := filepath.Join(t.TempDir(), "deny.txt")
+	if err := os.WriteFile(path, []byte("site:"+strings.Repeat("00", 32)+"\nhost:shop.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if r.refuse, err = OpenRefusals(path); err != nil {
+		t.Fatal(err)
+	}
+	if o = grant(); o.refused[RefusedDenied] != 0 || len(o.answered) == 0 {
+		t.Fatalf("an unrelated entry refused: %v", o.refused)
+	}
 }
 
 // fresh_recheck: a server whose verdict is half a lifetime old is asked

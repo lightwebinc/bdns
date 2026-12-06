@@ -5,6 +5,17 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-06
+
+### Added
+
+- The refusal list reads the bweb web node's deny list format, so one file
+  can serve a renderer and a web node on the same host. `owner:` is the
+  same as `key:`; `site:` refuses every name bound to that site and
+  `host:` one front-door name (they answer no member, reason `denied`);
+  `root:` and `sha256:` are passed over; `h:` is the SHA-256 of any other
+  entry. Everything from a `#` on is a comment, as the web node reads it.
+
 ## 0.4.3 - 2026-12-06
 
 ### Changed

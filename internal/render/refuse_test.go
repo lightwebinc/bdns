@@ -136,3 +136,62 @@ func TestRefusalProblems(t *testing.T) {
 		t.Fatalf("after the list came back: %d problems", d.Problems())
 	}
 }
+
+// TestRefusalsWebNodeList: the web node's deny list, read as is. Its own
+// kinds are entries, not problems; owner: is key:, site: and host: are
+// kept for front-door names, root: and sha256: are passed over, and an h:
+// entry refuses what it hashes.
+func TestRefusalsWebNodeList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "deny.txt")
+	key := "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+	key2 := "03c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+	site, site2 := strings.Repeat("cd", 32), strings.Repeat("ce", 32)
+	body := "# Refused on this node, 2026-11-23, report 41.\n" +
+		"site:spam_qzkxwlrmbn\n" +
+		"site:" + site + "  # a web node's comment, no space needed: x#y\n" +
+		"host:WWW.Bad.Example.\n" +
+		"owner:" + key + "\n" +
+		"root:" + strings.Repeat("11", 32) + "\n" +
+		"sha256:" + strings.Repeat("22", 32) + "#tail\n" +
+		Hashed("owner", key2) + "\n" +
+		Hashed("site", site2) + "\n" +
+		Hashed("domain", "hidden.example") + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenRefusals(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := d.Problems(); n != 0 {
+		t.Fatalf("the web node's list has %d problems: %v", n, d.Report())
+	}
+	for name, got := range map[string]bool{
+		"owner: is a key":            d.HasKey(key),
+		"a hashed owner":             d.HasKey(strings.ToUpper(key2)),
+		"a site by its identifier":   d.Has("site", site),
+		"a hashed site":              d.Has("site", site2),
+		"a site by its bucket name":  d.Has("site", "spam_qzkxwlrmbn"),
+		"a host, dotted, any case":   d.Has("host", "www.bad.example"),
+		"a hashed domain":            d.HasDomain("hidden.example"),
+		"under a hashed domain":      d.HasDomain("a.hidden.example"),
+		"not another host":           !d.Has("host", "bad.example"),
+		"not another key":            !d.HasKey("02" + strings.Repeat("aa", 32)),
+		"content is not a zone rule": !d.HasDomain("example.com"),
+	} {
+		if !got {
+			t.Errorf("%s", name)
+		}
+	}
+	// An entry the web node would refuse is a problem here too.
+	if err := os.WriteFile(path, []byte("owner:nothex\nh:abc\nbogus:x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d2, err := OpenRefusals(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := d2.Problems(); n != 3 {
+		t.Fatalf("problems = %d, want 3: %v", n, d2.Report())
+	}
+}

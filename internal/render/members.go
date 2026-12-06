@@ -37,10 +37,11 @@ const (
 	RefusedNoBinding  = "no-binding"  // the name has no _bweb binding to one site
 	RefusedNoSite     = "no-site"     // the checker does not know the bound site
 	RefusedNoChecker  = "no-checker"  // no local checker is configured
+	RefusedDenied     = "denied"      // the refusal list names the bound site, or the name (site: or host:)
 )
 
 // MemberRefusals are every value of the reason label.
-var MemberRefusals = []string{RefusedNotGranted, RefusedOrgUnread, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoChecker}
+var MemberRefusals = []string{RefusedNotGranted, RefusedOrgUnread, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoChecker, RefusedDenied}
 
 // rule is one member rule the origin answers: a name and its rule.
 type rule struct {
@@ -462,6 +463,17 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 	members := recs.membersAt(ru.name)
 	if !ok {
 		o.refused[RefusedNoBinding] += max(len(members), 1)
+		return o
+	}
+	// The operator's refusal list: a name bound to a refused site, or a
+	// refused front-door name, answers no member (and no CAA issuer, HTTPS
+	// or challenge text, which follow the answered members).
+	full := strings.TrimSuffix(strings.ToLower(domain), ".")
+	if len(ru.name) > 0 {
+		full = strings.Join(ru.name, ".") + "." + full
+	}
+	if r.refuse.Has("site", hex.EncodeToString(site[:])) || r.refuse.Has("host", full) {
+		o.refused[RefusedDenied] += max(len(members), 1)
 		return o
 	}
 	if r.checker == nil {

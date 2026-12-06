@@ -512,7 +512,7 @@ func (r *Renderer) refused(z *zone, keys ...[]byte) (string, bool) {
 		return "domain:" + z.cfg.Domain, true
 	}
 	for _, k := range keys {
-		if h := hex.EncodeToString(k); r.refuse.Has("key", h) {
+		if h := hex.EncodeToString(k); r.refuse.HasKey(h) {
 			return "key:" + h, true
 		}
 	}
