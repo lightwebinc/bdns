@@ -434,9 +434,9 @@ file.
 2. **The binding.** `_bweb.<name> TXT "v=bweb1 site=<id>"` names the site
    (spec section 11). A name with no binding, or one whose texts name two
    sites, answers no member (`no-binding`): there is nothing to challenge
-   against. The binding is the owner's leaf and is written as it stands. A name whose bound site, or the
-   name itself, the refusal list names (`site:`, `host:`, section 7)
-   answers no member (`denied`) and is not challenged.
+   against. The binding is the owner's leaf and is written as it stands. A name
+   whose bound site, or the name itself, the refusal list names (`site:`,
+   `host:`, section 7) answers no member (`denied`) and is not challenged.
 3. **The rule.** For `grant`, a member counts when its writer is one of
    the rule's keys or, for a grant naming a borg organization, holds the
    name's permission in it (section 5.6; else `not-granted`, or
@@ -777,7 +777,7 @@ key:02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5
 | `site:<id>` | every name bound to that site (`_bweb.<name>`, 64 hexadecimal digits): it answers no member, so no address, CAA issuer, HTTPS record or challenge text (`denied`). The rest of the zone is rendered. A site named by its bucket's name is kept for the web node and matches no binding |
 | `host:<name>` | that one front-door name, in full: it answers no member (`denied`) |
 | `root:<hex>`, `sha256:<hex>` | nothing here: content a renderer never serves. Kept so the web node's list reads without problems |
-| `h:<hex>` | any entry above by the SHA-256 of its text, `kind:value` in lower case (bweb `abuse hash` computes it), so a list of the worst content can be shared without being a directory of it |
+| `h:<hex>` | any entry above by the SHA-256 of its text, `kind:value` in lower case, a name written without its trailing dot, so a list of the worst content can be shared without being a directory of it. `bweb abuse hash` computes it for `site:`, `owner:` and `host:`; for `origin:`, `domain:` and `key:` take `printf 'domain:bad.example' \| sha256sum` |
 
 The file is read again when its time or size changes, with no restart.
 
