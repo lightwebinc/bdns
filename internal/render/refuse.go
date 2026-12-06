@@ -2,6 +2,7 @@ package render
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,10 +16,19 @@ import (
 )
 
 // Refusals is what a renderer refuses to render: a zone by its origin's
-// identifier, by its domain, or by an owner key. One entry a line,
-// "origin:<hex>", "domain:<name>" or "key:<hex>"; blank lines and lines
-// starting with # are skipped, and so is what follows " #" on a line. The
-// file is read again when it changes.
+// identifier, by its domain, or by an owner key, and a front-door name by
+// the site it is bound to or by the name itself. One entry a line; blank
+// lines are skipped, and so is everything from a # on. The file is read
+// again when it changes.
+//
+// The file is the bweb web node's deny list, so one file can serve both on
+// a host that runs both: "origin:<hex>", "domain:<name>" and "key:<hex>"
+// are the renderer's own; "owner:<hex>" is the same as "key:", "site:<id>"
+// refuses every name bound to that site, "host:<name>" refuses that one
+// front-door name, "root:" and "sha256:" name content a renderer never
+// serves and are passed over, and "h:<hex>" is the SHA-256 of any other
+// entry's text ("kind:value", lower case), so a list of the worst content
+// can be shared without being a directory of it.
 //
 // A domain entry refuses that domain and every domain under it. A key
 // entry refuses a zone whose origin or record set has that genesis key or
@@ -57,14 +67,13 @@ func OpenRefusals(path string) (*Refusals, error) {
 // entry reads one line: an entry as the set keeps it, "" for a line with
 // none, or why it is not an entry.
 func entry(line string) (string, error) {
-	if i := strings.Index(line, " #"); i >= 0 {
-		line = line[:i]
-	}
-	if i := strings.Index(line, "\t#"); i >= 0 {
+	// No value of any kind holds a #: everything from one on is a comment,
+	// as the web node reads it.
+	if i := strings.IndexByte(line, '#'); i >= 0 {
 		line = line[:i]
 	}
 	line = strings.ToLower(strings.TrimSpace(line))
-	if line == "" || strings.HasPrefix(line, "#") {
+	if line == "" {
 		return "", nil
 	}
 	kind, value, ok := strings.Cut(line, ":")
@@ -77,17 +86,28 @@ func entry(line string) (string, error) {
 		if b, err := hex.DecodeString(value); err != nil || len(b) != 32 {
 			return "", errors.New("an origin is 64 hexadecimal digits")
 		}
-	case "key":
+	case "key", "owner":
 		if b, err := hex.DecodeString(value); err != nil || zonerec.CheckKey(b) != nil {
 			return "", errors.New("a key is a compressed public key, 66 hexadecimal digits")
 		}
-	case "domain":
+	case "domain", "host":
 		value = strings.TrimSuffix(value, ".")
 		if !zonerec.ValidDomain(value) {
 			return "", errors.New("not a domain")
 		}
+	case "site":
+		// A web node names a site by its identifier (64 hexadecimal
+		// digits, what a binding names) or by its bucket's name; only the
+		// first can match a binding, and the other is kept for the web node.
+		if value == "" || len(value) > 253 || strings.ContainsAny(value, " \t") {
+			return "", errors.New("not a site")
+		}
+	case "h", "root", "sha256":
+		if b, err := hex.DecodeString(value); err != nil || len(b) != 32 {
+			return "", fmt.Errorf("%s: is 64 hexadecimal digits", kind)
+		}
 	default:
-		return "", fmt.Errorf("kind %q is not origin, domain or key", kind)
+		return "", fmt.Errorf("kind %q is not origin, domain, key, owner, site, host, root, sha256 or h", kind)
 	}
 	return kind + ":" + value, nil
 }
@@ -182,14 +202,28 @@ func (d *Refusals) Report() []string {
 	return append([]string(nil), d.problems...)
 }
 
-// Has reports whether kind:value is refused.
+// Hashed is the h: form of an entry: the SHA-256 of "kind:value" in lower
+// case, as the web node computes it.
+func Hashed(kind, value string) string {
+	h := sha256.Sum256([]byte(kind + ":" + strings.ToLower(value)))
+	return "h:" + hex.EncodeToString(h[:])
+}
+
+// Has reports whether kind:value is refused, by its entry or by its h:
+// form.
 func (d *Refusals) Has(kind, value string) bool {
-	if value == "" {
+	if d == nil || value == "" {
 		return false
 	}
+	value = strings.ToLower(value)
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.set[kind+":"+strings.ToLower(value)]
+	return d.set[kind+":"+value] || d.set[Hashed(kind, value)]
+}
+
+// HasKey reports whether a key is refused, as key: or as owner:.
+func (d *Refusals) HasKey(key string) bool {
+	return d.Has("key", key) || d.Has("owner", key)
 }
 
 // HasDomain reports whether domain, or a domain it is under, is refused.

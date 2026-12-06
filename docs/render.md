@@ -434,7 +434,9 @@ file.
 2. **The binding.** `_bweb.<name> TXT "v=bweb1 site=<id>"` names the site
    (spec section 11). A name with no binding, or one whose texts name two
    sites, answers no member (`no-binding`): there is nothing to challenge
-   against. The binding is the owner's leaf and is written as it stands.
+   against. The binding is the owner's leaf and is written as it stands. A name
+   whose bound site, or the name itself, the refusal list names (`site:`,
+   `host:`, section 7) answers no member (`denied`) and is not challenged.
 3. **The rule.** For `grant`, a member counts when its writer is one of
    the rule's keys or, for a grant naming a borg organization, holds the
    name's permission in it (section 5.6; else `not-granted`, or
@@ -753,8 +755,11 @@ integration test runs it as
 ## 7. The refusal list
 
 The node's operator decides what it renders. `refuse_file` names a list,
-one entry a line, `kind:value`; blank lines and lines starting with `#`
-are skipped, and so is what follows ` #` on a line.
+one entry a line, `kind:value`; blank lines are skipped, and so is
+everything from a `#` on. It is the bweb web node's deny list format
+(bweb `docs/configuration.md`, "The deny list"), so one file can serve a
+renderer and a web node on the same host: each acts on the kinds that are
+its own and passes over the others.
 
 ```text
 # refused on this node
@@ -768,12 +773,17 @@ key:02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5
 | `origin:<identifier>` | the zone of that origin |
 | `domain:<name>` | that domain, and every configured domain under it |
 | `key:<hex>` | a zone whose pinned key, origin owner, or record set genesis key or owner is that key |
+| `owner:<hex>` | the same as `key:` (the web node's name for a publisher's key) |
+| `site:<id>` | every name bound to that site (`_bweb.<name>`, 64 hexadecimal digits): it answers no member, so no address, CAA issuer, HTTPS record or challenge text (`denied`). The rest of the zone is rendered. A site named by its bucket's name is kept for the web node and matches no binding |
+| `host:<name>` | that one front-door name, in full: it answers no member (`denied`) |
+| `root:<hex>`, `sha256:<hex>` | nothing here: content a renderer never serves. Kept so the web node's list reads without problems |
+| `h:<hex>` | any entry above by the SHA-256 of its text, `kind:value` in lower case, a name written without its trailing dot, so a list of the worst content can be shared without being a directory of it. `bweb abuse hash` computes it for `site:`, `owner:` and `host:`; for `origin:`, `domain:` and `key:` take `printf 'domain:bad.example' \| sha256sum` |
 
 The file is read again when its time or size changes, with no restart.
 
 **A line that is not an entry is said, not dropped.** An entry is one of
-the three kinds with a well-formed value: 64 hexadecimal digits, a domain
-name, a compressed public key in 66. Any other line, and a line of 1,024
+the kinds above with a well-formed value: 64 hexadecimal digits, a domain
+name, a compressed public key in 66, a site. Any other line, and a line of 1,024
 bytes or more, refuses nothing: it is logged once for each load with
 its line number (`REFUSAL LIST`), counted in
 `bdns_render_refusal_list_problems`, and makes `bdns render -once` exit 1.
@@ -848,7 +858,7 @@ runtime's and the process's own.
 | `bdns_render_dnsmasq_not_representable` | `zone` | record sets a hosts file cannot hold |
 | `bdns_render_pass_seconds` | | one pass over every zone |
 | `bdns_render_members` | `zone`, `name`, `state` | members of a member name at the last pass: `admitted` (the rule admits it and it has a host record, or a live advertisement), `answered` (one of its addresses is answered) |
-| `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `org-unread`, `no-host`, `no-binding`, `no-site`, `no-checker`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
+| `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `org-unread`, `no-host`, `no-binding`, `no-site`, `no-checker`, `denied`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
 | `bdns_render_challenges_total` | `zone`, `result` | verdicts the local checker answered: `passed`, `failed`; and `error`, a question or an address it could not judge (no answer, an answer that is not verdicts such as a 503 or a 404, an entry marked `unjudged`) |
 | `bdns_render_challenge_seconds` | `result` | the time of the checker's answer, observed once for each verdict it carried and once for a question that failed |
 | `bdns_render_last_good_total` | `zone` | passes in which a name answered its last good set |
