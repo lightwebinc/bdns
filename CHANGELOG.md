@@ -5,6 +5,14 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.4.3 - 2026-12-06
+
+### Changed
+
+- go-sdk v1.7.11 (was v1.7.8). The SDK now refuses a merkle path that
+  lists one offset twice in a level when it reads a BEEF, as `@bsv/sdk`
+  already did. No bdns code change.
+
 ## 0.4.2 - 2026-11-28
 
 ### Added
