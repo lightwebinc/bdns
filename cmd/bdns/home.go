@@ -19,11 +19,11 @@ import (
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/bwallet"
+	"github.com/lightwebinc/bcommon/chaincfg"
 	"github.com/lightwebinc/bcommon/feepolicy"
 	"github.com/lightwebinc/bcommon/funding"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/wirewallet"
-	"github.com/lightwebinc/bstore/chaincfg"
 
 	"github.com/lightwebinc/bdns/zonerec"
 )

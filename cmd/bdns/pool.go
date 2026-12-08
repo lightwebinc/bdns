@@ -15,13 +15,13 @@ import (
 
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/carrier"
+	"github.com/lightwebinc/bcommon/chaincfg"
 	"github.com/lightwebinc/bcommon/chaintoken"
 	"github.com/lightwebinc/bcommon/chainview"
 	"github.com/lightwebinc/bcommon/funding"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/producer"
-	"github.com/lightwebinc/bstore/chaincfg"
 
 	"github.com/lightwebinc/bdns/zonerec"
 )
