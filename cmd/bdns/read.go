@@ -15,7 +15,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
-	"github.com/lightwebinc/bstore/chaincfg"
+	"github.com/lightwebinc/bcommon/chaincfg"
 
 	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"

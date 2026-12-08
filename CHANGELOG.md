@@ -5,6 +5,15 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- The module reads its header source by bcommon's `headers.ModuleSource`
+  (bcommon v0.43.0, was v0.42.0): the rule is the one it had, `BDNS_HEADERS_URL`,
+  else the host's `OVERLAY_CHAIN_TRACKER_URL` when that is a native source.
+- The chain view, the header source, the settlement leg and the fee policy
+  are read through bcommon's `chaincfg` (it was bstore's). bdns no longer
+  depends on bstore. No setting changes.
+
 ## 0.6.0 - 2026-12-08
 
 ### Changed
