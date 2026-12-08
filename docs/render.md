@@ -73,7 +73,7 @@ One JSON file. An unknown key is refused.
 | Key | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `hosts` | yes | | the overlay hosts whose lookup service (`ls_bdns`) is asked, in order: the first that answers a chain is read |
-| `headers` | yes | | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL`, `arcade:URL`, or the URL of an overlay bridge. Use the source the host's own module checks against (`BDNS_HEADERS_URL`) |
+| `headers` | yes | | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL`, `arcade:URL`, `wallet:URL`, or the URL of an overlay bridge. Use the source the host's own module checks against (`BDNS_HEADERS_URL`) |
 | `network` | no | what the source implies | `main`, `test` or `regtest`: the proof-of-work floor of a source that serves header fields |
 | `chain` | no | none | a chain view (`woc:main`, `woc:test`, `asset:URL`) asked for the proof of a state the host answers without one, and for the transaction of a chain's anchor when a host keeps the first token mined and alone; each proof is checked against `headers`, each transaction against its txid. See section 2. Name it: without it, a chain whose first token a host took mined is not rendered (`verify`) |
 | `engine.url` | no | none | the overlay engine on the same host. Set, the renderer asks it to carry each zone's topics (section 3) |
