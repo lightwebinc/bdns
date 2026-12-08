@@ -25,7 +25,7 @@ func (c *cli) cmdRender(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("render", flag.ContinueOnError)
 	fs.SetOutput(c.errw)
 	fs.Usage = func() {
-		fmt.Fprintf(c.errw, "usage: bdns %s\n", renderSynopsis)
+		_, _ = fmt.Fprintf(c.errw, "usage: bdns %s\n", renderSynopsis)
 		fs.PrintDefaults()
 	}
 	path := fs.String("config", "", "the configuration file")

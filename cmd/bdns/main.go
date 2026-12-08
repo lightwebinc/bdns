@@ -85,8 +85,8 @@ type cli struct {
 	random io.Reader // nil is crypto/rand
 }
 
-func (c *cli) printf(format string, args ...any) { fmt.Fprintf(c.out, format+"\n", args...) }
-func (c *cli) notef(format string, args ...any)  { fmt.Fprintf(c.errw, format+"\n", args...) }
+func (c *cli) printf(format string, args ...any) { _, _ = fmt.Fprintf(c.out, format+"\n", args...) }
+func (c *cli) notef(format string, args ...any)  { _, _ = fmt.Fprintf(c.errw, format+"\n", args...) }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -102,7 +102,7 @@ func (c *cli) run(ctx context.Context, args []string) int {
 	if err == nil || errors.Is(err, errHelp) {
 		return 0
 	}
-	fmt.Fprintln(c.errw, "bdns:", err)
+	_, _ = fmt.Fprintln(c.errw, "bdns:", err)
 	var e *exitError
 	if errors.As(err, &e) {
 		return e.code
@@ -194,7 +194,7 @@ func (c *cli) flagSet(name, synopsis string) *flags {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(c.errw)
 	fs.Usage = func() {
-		fmt.Fprintf(c.errw, "usage: bdns %s\n", synopsis)
+		_, _ = fmt.Fprintf(c.errw, "usage: bdns %s\n", synopsis)
 		fs.PrintDefaults()
 	}
 	return &flags{FlagSet: fs, home: fs.String("home", defaultHome(), "the home directory")}

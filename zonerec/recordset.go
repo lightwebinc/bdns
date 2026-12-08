@@ -194,8 +194,8 @@ func DecodeRecordSet(raw []byte) (*RecordSet, error) {
 }
 
 // readList32 is record's List32 with no values read as nil.
-func readList32(f *record.Fields, k uint64, max int) ([][32]byte, error) {
-	a, err := f.List32(k, max)
+func readList32(f *record.Fields, k uint64, limit int) ([][32]byte, error) {
+	a, err := f.List32(k, limit)
 	if err != nil || len(a) == 0 {
 		return nil, err
 	}

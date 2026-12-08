@@ -267,7 +267,7 @@ func (c *cli) readFlagSet(name, synopsis string) *readFlags {
 
 // source opens the home far enough to read: its configuration, and the
 // chain the flags name. An identifier needs no chain of the home.
-func (c *cli) source(ctx context.Context, f *readFlags) (*source, error) {
+func (c *cli) source(_ context.Context, f *readFlags) (*source, error) {
 	cfg, err := loadConfig(*f.home)
 	if err != nil {
 		return nil, err

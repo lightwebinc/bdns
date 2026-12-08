@@ -94,11 +94,11 @@ func ParseConfig(getenv func(string) string) (*Config, error) {
 			continue
 		}
 		// A topic is named by an identifier's first 16 bytes.
-		if t := zonerec.Topic(zone); topics[t] {
+		t := zonerec.Topic(zone)
+		if topics[t] {
 			return nil, fmt.Errorf("BDNS_ZONES: %q shares the topic %s with another identifier", f, t)
-		} else {
-			topics[t] = true
 		}
+		topics[t] = true
 		seen[zone] = true
 		c.Zones = append(c.Zones, zone)
 	}

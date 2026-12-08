@@ -37,8 +37,8 @@ func run(args []string) int {
 	network := fs.String("network", "regtest", "main, test or regtest")
 	ver := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: devhost -headers SPEC [-listen ADDR] [-network NAME]")
-		fmt.Fprintln(fs.Output(), "A development overlay host for bdns, in memory. For a laptop, never for a network.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: devhost -headers SPEC [-listen ADDR] [-network NAME]")
+		_, _ = fmt.Fprintln(fs.Output(), "A development overlay host for bdns, in memory. For a laptop, never for a network.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

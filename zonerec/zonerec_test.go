@@ -215,7 +215,7 @@ func TestRecordSetRefusals(t *testing.T) {
 	} {
 		s, _ := recordSet(t)
 		tc.edit(s)
-		if _, err := s.Encode(); Reason(err) != tc.reason && !(tc.reason == "" && err == nil) {
+		if _, err := s.Encode(); Reason(err) != tc.reason && (tc.reason != "" || err != nil) {
 			t.Errorf("%s: %v (%s), want %q", tc.name, err, Reason(err), tc.reason)
 		}
 	}

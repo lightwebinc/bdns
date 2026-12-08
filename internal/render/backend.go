@@ -176,7 +176,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	return d.Sync()
 }
 
@@ -187,7 +187,7 @@ func marked(path, comment string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	line, _ := bufio.NewReader(f).ReadString('\n')
 	return strings.CutPrefix(strings.TrimRight(line, "\r\n"), comment+marker)
 }

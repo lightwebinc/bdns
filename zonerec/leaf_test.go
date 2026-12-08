@@ -113,7 +113,7 @@ func TestData(t *testing.T) {
 		{"an absolute name of 128 labels", Data{Part{IsName: true, Absolute: true, Name: Name(strings.Split(strings.Repeat("a.", 127)+"a", "."))}}, "name"},
 	} {
 		raw, err := tc.d.Encode()
-		if Reason(err) != tc.reason && !(tc.reason == "" && err == nil) {
+		if Reason(err) != tc.reason && (tc.reason != "" || err != nil) {
 			t.Errorf("%s: %v (%s), want %s", tc.name, err, Reason(err), tc.reason)
 			continue
 		}

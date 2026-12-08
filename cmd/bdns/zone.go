@@ -519,7 +519,7 @@ func (c *cli) cmdImport(ctx context.Context, args []string) error {
 		if err != nil {
 			return nil, false, usagef("%v", err)
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		read, notes, err := present.Zone(f, dom, rest[0])
 		if err != nil {
 			return nil, false, usagef("%s: %v", rest[0], err)

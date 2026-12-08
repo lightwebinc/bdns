@@ -581,7 +581,8 @@ func TestProofBuiltOnce(t *testing.T) {
 	row := n.st.rows[op]
 	delete(n.st.rows, op)
 	n.st.mu.Unlock()
-	if ask() == nil || ask() == nil || n.m.LS.Builds() != 2 {
+	first, second := ask(), ask()
+	if first == nil || second == nil || n.m.LS.Builds() != 2 {
 		t.Fatalf("a failed build: %d builds", n.m.LS.Builds())
 	}
 	n.st.mu.Lock()

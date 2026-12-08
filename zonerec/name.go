@@ -24,7 +24,7 @@ func ValidLabel(l string) bool {
 		return false
 	}
 	for i := 0; i < len(l); i++ {
-		if c := l[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+		if c := l[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
 			return false
 		}
 	}
@@ -49,9 +49,9 @@ func (n Name) Check() error { return n.check(MaxNameWire) }
 // 255 bytes with the labels' length bytes and the root byte.
 func (n Name) CheckAbsolute() error { return n.check(MaxDNSName - 1) }
 
-func (n Name) check(max int) error {
-	// A label is two bytes at least: no name within max has more labels.
-	if len(n) > max/2 {
+func (n Name) check(limit int) error {
+	// A label is two bytes at least: no name within limit has more labels.
+	if len(n) > limit/2 {
 		return fmt.Errorf("%w: %d labels", ErrName, len(n))
 	}
 	for i, l := range n {
@@ -62,7 +62,7 @@ func (n Name) check(max int) error {
 			return fmt.Errorf("%w: label %d", ErrName, i)
 		}
 	}
-	if w := n.WireLen(); w > max {
+	if w := n.WireLen(); w > limit {
 		return fmt.Errorf("%w: %d bytes", ErrName, w)
 	}
 	return nil
@@ -118,14 +118,14 @@ func DecodeName(raw []byte) (Name, error) {
 	return nameOf(v, MaxNameWire)
 }
 
-// nameOf reads a decoded item as a name of at most max bytes on the wire.
+// nameOf reads a decoded item as a name of at most limit bytes on the wire.
 // No labels is nil.
-func nameOf(v cbor.Value, max int) (Name, error) {
+func nameOf(v cbor.Value, limit int) (Name, error) {
 	a, ok := v.([]cbor.Value)
 	if !ok {
 		return nil, fmt.Errorf("%w: a name is an array", record.ErrType)
 	}
-	if len(a) > max/2 {
+	if len(a) > limit/2 {
 		return nil, fmt.Errorf("%w: %d labels", ErrName, len(a))
 	}
 	var n Name
@@ -136,7 +136,7 @@ func nameOf(v cbor.Value, max int) (Name, error) {
 		}
 		n = append(n, l)
 	}
-	if err := n.check(max); err != nil {
+	if err := n.check(limit); err != nil {
 		return nil, err
 	}
 	return n, nil

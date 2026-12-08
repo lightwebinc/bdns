@@ -32,6 +32,7 @@ func NewDnsmasq(c BackendConfig, skipped func(domain string, n int)) *Dnsmasq {
 	return &Dnsmasq{dir: c.HostsDir, skipped: skipped}
 }
 
+// Name is the back end's name.
 func (d *Dnsmasq) Name() string { return "dnsmasq" }
 
 func (d *Dnsmasq) path(domain string) string { return filepath.Join(d.dir, domain+hostsSuffix) }
@@ -93,6 +94,7 @@ func (d *Dnsmasq) Reconcile(zones []ZoneConfig) error {
 	return nil
 }
 
+// Render writes the zone's hosts file when it differs from the one there.
 func (d *Dnsmasq) Render(z *Zone) error {
 	file, skipped := HostsFile(z)
 	d.skipped(z.Domain, skipped)
@@ -100,6 +102,7 @@ func (d *Dnsmasq) Render(z *Zone) error {
 	return err
 }
 
+// Remove withdraws the domain's hosts file, if this back end wrote it.
 func (d *Dnsmasq) Remove(domain string) error {
 	if _, ok := marked(d.path(domain), "#"); !ok {
 		return nil
@@ -109,4 +112,5 @@ func (d *Dnsmasq) Remove(domain string) error {
 	return err
 }
 
+// Flush does nothing: dnsmasq reads its hosts directory by itself.
 func (d *Dnsmasq) Flush(context.Context) error { return nil }
