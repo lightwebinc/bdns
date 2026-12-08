@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -163,6 +164,12 @@ func (h *Host) submit(topic string, beef []byte) (admit, retain []uint32, status
 	}
 	ai, err := tm.IdentifyAdmissibleOutputs(ctx, nil, nil, held)
 	if err != nil {
+		// As overlay-engine answers: a refusal the host may lift later is
+		// "send it again", every other one a refusal of the object.
+		var def bmodule.Deferral
+		if errors.As(err, &def) && def.Deferred() {
+			return nil, nil, http.StatusServiceUnavailable, err.Error()
+		}
 		return nil, nil, http.StatusBadRequest, err.Error()
 	}
 	h.shown[seen] = true

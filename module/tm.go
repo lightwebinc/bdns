@@ -15,22 +15,16 @@ import (
 )
 
 // Refused is raised for every refusal, so the engine stores nothing and
-// marks nothing spent. A refusal returned as empty instructions would be
-// recorded as applied, and a later submission of the same txid never shown
-// to a manager again: a state refused while its leaves were still on their
-// way, or while the host's headers lagged, would stay refused.
-type Refused struct {
-	Reason string
-	Detail string
-}
-
-func (r *Refused) Error() string { return "bdns: refused, " + r.Reason + ": " + r.Detail }
-
-// Refused says the error is a refusal of what was submitted, not a fault
-// of the host. Hosts that know the convention (an error with Refused()
-// true) answer it as a refusal, a 4xx, so a publisher can tell refused
-// from broken.
-func (r *Refused) Refused() bool { return true }
+// marks nothing spent (bcommon module.Refused). A refusal returned as
+// empty instructions would be recorded as applied, and a later submission
+// of the same txid never shown to a manager again.
+//
+// A host answers a final refusal as a refusal of the object (400), and
+// catch-up does not ask for it again. One the host may admit later
+// (zonerec.Later: a state refused while its leaves were still on their
+// way, or while the host's headers lagged) is NotYet: answered "send it
+// again" (503), and asked again by catch-up, so it does not stay refused.
+type Refused = bmodule.Refused
 
 // TopicManager is tm_bdns_<z>, one chain's topic. The rules are
 // zonerec.Admit's, on the submission's own bytes, the host's headers and
@@ -72,7 +66,12 @@ func (t *TopicManager) Admit(ctx context.Context, raw []byte, held []int) (overl
 		t.host.Metrics().Inc("bdns_refused_total", map[string]string{"reason": reason}, 1)
 		detail := strings.TrimPrefix(strings.TrimPrefix(err.Error(), "zonerec: "), "chaintoken: ")
 		t.host.Log("tm_bdns refused", map[string]any{"topic": t.Topic, "reason": reason, "detail": detail})
-		return overlay.AdmittanceInstructions{}, &Refused{Reason: reason, Detail: detail}
+		if reason == "host-config" {
+			// A fault of this host (a bound below its floor, no view, a
+			// previous coin out of range), not a verdict on the object.
+			return overlay.AdmittanceInstructions{}, err
+		}
+		return overlay.AdmittanceInstructions{}, &Refused{App: "bdns", Reason: reason, Detail: detail, NotYet: zonerec.Later(err)}
 	}
 	t.host.Metrics().Inc("bdns_admitted_total", map[string]string{"kind": string(a.Kind)}, 1)
 	if a.State != nil {
