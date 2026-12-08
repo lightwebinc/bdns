@@ -63,7 +63,9 @@ func (l later) Unwrap() error { return l.error }
 // Later reports whether a refusal is of something the host may admit
 // later, not a final verdict on the object: a proof the host's headers do
 // not reach yet (ErrUnmined), a state or a leaves object not held yet
-// (ErrOrphan, ErrNoLeaves), a writer a later state may name (ErrWriter), a
+// (ErrOrphan, ErrNoLeaves), a leaves object whose held pieces do not match
+// the state (ErrMismatch: a piece with other bytes holds the place until
+// its carrier is swept), a writer a later state may name (ErrWriter), a
 // bound that is full for now (ErrFull), an expiry the clock has not come
 // near yet (ErrExpiry), a member not held yet (ErrUnnamed), an unmined
 // state past its lapse time, and a fork against an unmined rival. A host
@@ -74,7 +76,7 @@ func Later(err error) bool {
 	if errors.As(err, &l) {
 		return true
 	}
-	for _, e := range []error{ErrUnmined, ErrOrphan, ErrNoLeaves, ErrWriter, ErrFull, ErrExpiry, ErrUnnamed} {
+	for _, e := range []error{ErrUnmined, ErrOrphan, ErrNoLeaves, ErrMismatch, ErrWriter, ErrFull, ErrExpiry, ErrUnnamed} {
 		if errors.Is(err, e) {
 			return true
 		}

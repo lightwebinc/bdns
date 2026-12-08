@@ -8,12 +8,12 @@ import (
 // TestLater: which refusals a host may admit later, wrapped or not, and
 // that the two a reason alone does not decide keep their label.
 func TestLater(t *testing.T) {
-	for _, e := range []error{ErrUnmined, ErrOrphan, ErrNoLeaves, ErrWriter, ErrFull, ErrExpiry, ErrUnnamed} {
+	for _, e := range []error{ErrUnmined, ErrOrphan, ErrNoLeaves, ErrMismatch, ErrWriter, ErrFull, ErrExpiry, ErrUnnamed} {
 		if !Later(e) || !Later(fmt.Errorf("%w: detail", e)) {
 			t.Fatalf("%v is final", e)
 		}
 	}
-	for _, e := range []error{ErrLapsed, ErrFork, ErrHeld, ErrMismatch, ErrFieldSig, ErrScript, ErrBEEF, ErrNotBdns, ErrHostConfig} {
+	for _, e := range []error{ErrLapsed, ErrFork, ErrHeld, ErrFieldSig, ErrScript, ErrBEEF, ErrNotBdns, ErrHostConfig} {
 		if Later(e) || Later(fmt.Errorf("%w: detail", e)) {
 			t.Fatalf("%v is not final", e)
 		}

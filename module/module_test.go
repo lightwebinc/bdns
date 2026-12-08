@@ -1055,7 +1055,7 @@ func TestUnknownCritical(t *testing.T) {
 		n.must(p.Tx, p.BEEF)
 	}
 	txX, beefX := r.Token(stX, tx0, 0, r.Owner, true)
-	n.refused("mismatch", txX, beefX)
+	n.notYet("mismatch", txX, beefX)
 	// The first piece of an object and an index is the one kept.
 	for _, p := range r.Pieces(stX, oX, r.Owner) {
 		n.refused("held", p.Tx, p.BEEF)

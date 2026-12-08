@@ -167,10 +167,14 @@ func (h *Host) submit(topic string, beef []byte) (admit, retain []uint32, status
 		// As overlay-engine answers: a refusal the host may lift later is
 		// "send it again", every other one a refusal of the object.
 		var def bmodule.Deferral
-		if errors.As(err, &def) && def.Deferred() {
+		var ref bmodule.Refusal
+		switch {
+		case errors.As(err, &def) && def.Deferred():
 			return nil, nil, http.StatusServiceUnavailable, err.Error()
+		case errors.As(err, &ref) && ref.Refused():
+			return nil, nil, http.StatusBadRequest, err.Error()
 		}
-		return nil, nil, http.StatusBadRequest, err.Error()
+		return nil, nil, http.StatusInternalServerError, err.Error()
 	}
 	h.shown[seen] = true
 	atomic := beef
