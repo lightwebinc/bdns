@@ -5,6 +5,8 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-08
+
 ### Changed
 
 - A refusal is bcommon's `module.Refused` (bcommon v0.42.0, was v0.40.0), and
@@ -20,6 +22,7 @@ until 1.0, a minor release may change the configuration.
 - `host-config` (a bound below its floor, a previous coin out of range) is a
   fault of the host and no longer a refusal: it is still counted and logged,
   and answered `500`.
+- borg v0.10.0 (was v0.9.0), bstore v0.42.0 (was v0.40.0).
 
 ## 0.5.0 - 2026-12-06
 
