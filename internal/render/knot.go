@@ -225,6 +225,7 @@ func runCommand(ctx context.Context, argv []string, limit time.Duration) error {
 	return fmt.Errorf("%s: %w: %s", strings.Join(argv, " "), err, s)
 }
 
+// Name is the back end's name.
 func (k *Knot) Name() string { return "knot" }
 
 func (k *Knot) path(domain string) string { return filepath.Join(k.dir, domain+zoneSuffix) }

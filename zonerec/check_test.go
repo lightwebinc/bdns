@@ -99,7 +99,7 @@ func TestCheckLeaves(t *testing.T) {
 		{"C5 before C6", []*Leaf{typed(nil, TypeMX, nil), ns(nil, Abs("ns")), typed(sub, 16, nil)}, "cut"},
 	} {
 		err := CheckLeaves(tc.leaves)
-		if got := Reason(err); got != tc.reason && !(tc.reason == "" && err == nil) {
+		if got := Reason(err); got != tc.reason && (tc.reason != "" || err != nil) {
 			t.Errorf("%s: %v (%s), want %q", tc.name, err, got, tc.reason)
 		}
 		number := map[string]string{"renderer-type": "C3", "cname": "C4", "cut": "C5", "no-name": "C6"}[tc.reason]

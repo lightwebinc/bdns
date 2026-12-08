@@ -261,7 +261,7 @@ func TestMemberRuleCheck(t *testing.T) {
 	} {
 		SortLeaves(tc.leaves)
 		err := CheckLeaves(tc.leaves)
-		if Reason(err) != tc.reason && !(tc.reason == "" && err == nil) {
+		if Reason(err) != tc.reason && (tc.reason != "" || err != nil) {
 			t.Errorf("%s: %v (%s), want %q", tc.name, err, Reason(err), tc.reason)
 		}
 		if err != nil && checkNumber(err) != "C7" {

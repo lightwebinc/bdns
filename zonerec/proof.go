@@ -104,7 +104,7 @@ func (r keyRange) below(k []byte) bool { return bytes.Compare(k, r.key) < 0 }
 
 // above reports whether k sorts after every key of the range.
 func (r keyRange) above(k []byte) bool {
-	return bytes.Compare(k, r.key) > 0 && !(r.prefix && bytes.HasPrefix(k, r.key))
+	return bytes.Compare(k, r.key) > 0 && (!r.prefix || !bytes.HasPrefix(k, r.key))
 }
 
 // ProveAbsent proves that no leaf has key, or returns ErrPresent.

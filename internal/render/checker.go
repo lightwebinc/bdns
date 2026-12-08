@@ -139,7 +139,7 @@ func (c *checker) ask(ctx context.Context, path string, q url.Values, fresh bool
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnjudged, err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxCheckAnswer+1))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnjudged, err)

@@ -79,7 +79,7 @@ func (r *rig) node(dir string, zones []zoneArg, change func(cfg map[string]any))
 	n.m = render.NewMetrics("test")
 	n.r.Metrics = n.m
 	n.r.Now = func() time.Time { return n.now() }
-	n.r.Logf = func(format string, args ...any) { fmt.Fprintf(n.logs, format+"\n", args...) }
+	n.r.Logf = func(format string, args ...any) { _, _ = fmt.Fprintf(n.logs, format+"\n", args...) }
 	if err := n.r.Start(); err != nil {
 		r.t.Fatal(err)
 	}
@@ -804,7 +804,7 @@ func TestRenderAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || string(body) != "ok\n" {
 		t.Fatalf("health: %d %q", resp.StatusCode, body)
 	}
@@ -813,7 +813,7 @@ func TestRenderAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if !strings.Contains(string(body), `bdns_render_zone_not_rendered{reason="verify",zone="example.com"} 0`) || !strings.Contains(string(body), "bdns_render_build_info") {
 		t.Fatalf("metrics:\n%s", body)
 	}
