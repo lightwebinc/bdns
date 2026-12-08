@@ -19,7 +19,7 @@ The commands and what they do are in [command.md](command.md) and
 ## 1. The overlay module
 
 A Go overlay host mounts the module and hands it the host's environment.
-The module reads five variables. A value it cannot use stops the module
+The module reads six variables. A value it cannot use stops the module
 from mounting: the factory returns the error, and the host decides what a
 failed module means.
 
@@ -29,6 +29,7 @@ failed module means.
 | `BDNS_HEADERS_URL` | none | the header source every proof is checked against: the base URL of a native source, one that answers `/v1/root/<height>` and `/v1/tip` (an overlay bridge, or `devchain`) | not an `http` or `https` URL: refused. The forms a home takes (`woc:main`, `bhs:URL` and the others) are not URLs and are refused here |
 | `OVERLAY_CHAIN_TRACKER_URL` | none | the host's own setting. The module uses it as the header source when `BDNS_HEADERS_URL` is empty and this is an `http` or `https` URL | neither is usable: `BDNS_HEADERS_URL is required` |
 | `BDNS_MAX_BEEF` | `262144` | the largest submission the module reads, in bytes | not a whole number, or below 262144: refused. A larger value admits nothing more: a state token, a leaves piece and a record carrier are each bounded at 196,608 bytes whatever this is ([limits.md](limits.md) section 2) |
+| `BDNS_CHAIN` | none | a chain view an ordered replay reads a chain's first parent from (its chain tree, which no host stores): `woc:main`, `woc:test` or `asset:URL` (a node's asset API), as the renderer's `chain` (section 3.1). Every proof it gives is checked against the header source | another form: refused, `BDNS_CHAIN: ...`. Absent: a host that holds nothing of a chain is not given its first state by replay, and so none after it; a host that holds the first state needs no chain view |
 | `OVERLAY_SYNC_PEERS` | none | the host's own setting, read only to refuse it: entries separated by `;`, each `topic=...` | an entry that names a topic starting `tm_bdns_` is refused. A bdns topic is never synchronized as unspent outputs: a state is admitted only after the state before it and its leaves |
 
 A source that is wrong but answers is not noticed at start. A proof that
@@ -54,6 +55,44 @@ Fixed in the module, with no setting:
 
 The module keeps no state of its own on disk: it rebuilds its index from
 the host's storage at start.
+
+### Ordered replay
+
+A bdns topic is never synchronized as unspent outputs. A host that missed
+something on a chain is repaired by ordered replay instead: the module's
+lookup service is a replayer (bcommon `module.Replayer`), and an overlay
+engine that runs catch-up calls it for each `tm_bdns_` topic and each peer.
+The module asks the peer's `ls_bdns` the questions of
+[spec.md](spec.md) section 13 and answers what to submit, in order. The
+engine submits each object through the topic's ordinary admission, so
+every rule of spec.md section 12 holds for a replayed object as for a
+published one.
+
+| Phase | Asks the peer | Answers |
+| --- | --- | --- |
+| states | `log` from the host's latest state (from the one before it while the latest is not known mined), 64 states a question; `leaves` at the `seq` of each state whose leaves object the host does not hold whole | for each state above the host's own, in `seq` order: the leaves pieces the host lacks, then the token. A mined token comes in the BEEF of the token and its parent, which the module assembles |
+| members | `members`, 256 records a question | each live member the host does not keep |
+| records | `challenges`, `findings` and `hosts`, 256 records a question | each live record the host does not keep and admits now |
+
+Each phase ends before the next begins, so a member is admitted before
+the records that need it. Everything is held to the admission rules before
+it is answered. The module stops a chain at the first state it cannot
+answer and reports it as a gap, with a line for the host's log; the next
+walk tries again. The engine bounds the questions and objects of one call;
+a walk that needs more goes on from its cursor in the next call.
+
+What replay does not repair:
+
+| Case | Why |
+| --- | --- |
+| a chain's first state, on a host with no `BDNS_CHAIN` | its token needs the chain tree as its parent, and a peer stores a mined token alone. A peer whose answer carries the tree needs no chain view |
+| a state whose leaves object the peer does not answer whole | a state is admitted only after its leaves |
+| a mined state whose parent no answer and no storage proves | a peer that took the parent before it mined may still store it without its proof |
+| a mined state where the host keeps another mined state at that `seq` | a host does not follow a reorganization ([limits.md](limits.md) section 6) |
+| a record past its expiry, or one the host keeps a later record in the place of | the host would refuse it |
+
+A mined state the peer holds where the host's latest state is unmined is
+answered: admission replaces the unmined one by it.
 
 ### Metrics
 

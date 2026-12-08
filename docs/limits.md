@@ -100,6 +100,8 @@ when half its lifetime or less is left.
 | piece bytes kept in memory before the host's storage can be read | 64 MiB | none |
 | a lookup question | 4,096 bytes | none |
 | outputs in one lookup answer (`limit`) | 0 to 1,000; 0 is 1,000 | none |
+| states an ordered replay asks a peer for in one question | 64 | none |
+| records an ordered replay asks a peer for in one question | 256 | none |
 | leaves at one name in one proof | 64 | none |
 | a proof, encoded | 2 MiB | none |
 | failed carrier deletions kept to try again | 1,024; the oldest beyond are given up until the next restart | none |
@@ -323,7 +325,7 @@ Each of these is a to-do or a seam. None has a date.
 | types with a name in their data, beyond those in section 2.6 | refused by `bdns set` and `bdns import`: there is no layout for them |
 | `$INCLUDE` in a master file | not followed by `bdns import` |
 | payment to a host | none. The module has no price and no payment: a host carries the chains its operator lists. What a publisher pays is miner fees ([user-guide.md](user-guide.md) section 13) |
-| a host joining a chain late | by replay from seq 0, each state's pieces and then its token. A bdns topic is never synchronized as unspent outputs |
+| a host joining a chain late, or one that missed states | by replay, each state's pieces and then its token. A bdns topic is never synchronized as unspent outputs. An overlay engine that runs catch-up repairs a host from its peers through the module's replayer ([configuration.md](configuration.md) section 1, "Ordered replay"); `bdns confirm` does the same from the publisher. A chain's first state comes by replay only to a host with a chain view (`BDNS_CHAIN`) |
 | pruning | a host cannot drop a piece it admitted, and keeps every state |
 | reorganizations | a host does not follow one: a mined state it admitted is never replaced |
 | a host for a network | this repository holds the module and a development host for one machine. A host for a network is an overlay engine that mounts the module |
