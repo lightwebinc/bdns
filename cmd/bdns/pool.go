@@ -424,9 +424,21 @@ func (h *home) feeInput(ctx context.Context, coin bwallet.Output) (mint.Input, e
 	if parent.MerklePath, err = chaintoken.Minimal(parent.MerklePath, *parent.TxID()); err != nil {
 		return mint.Input{}, fmt.Errorf("wallet output %s: its proof: %w", coin.Outpoint(), err)
 	}
+	// The coin is signed for with this home's key: one paid to another key
+	// (the home's wallet or context changed since it was funded) would make
+	// a transaction nobody takes.
 	unlock := h.fund.FundUnlocker()
+	want, err := h.fund.FundScript()
 	if coin.Derivation != nil {
 		unlock = h.fund.DerivedUnlocker(coin.Derivation)
+		want, err = h.fund.DerivedScript(cctx, coin.Derivation)
+	}
+	if err != nil {
+		return mint.Input{}, fmt.Errorf("wallet output %s: its key: %w", coin.Outpoint(), err)
+	}
+	if int(coin.Vout) >= len(parent.Outputs) || parent.Outputs[coin.Vout].LockingScript == nil || !parent.Outputs[coin.Vout].LockingScript.Equals(want) {
+		return mint.Input{}, fmt.Errorf("wallet output %s is not locked to the key this home signs with (%s): it was paid to another key, so the home's wallet or context changed since it was funded",
+			coin.Outpoint(), contextName(h.cfg.Context))
 	}
 	return mint.Input{Tx: parent, Vout: coin.Vout, Unlocker: unlock}, nil
 }

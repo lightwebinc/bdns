@@ -5,6 +5,31 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- A context is one name: a `/` in it is refused at `init -context` and when
+  `config.json` is read. 0.10.0 took one, and made a key label of more
+  segments from it; a home made that way is now refused, and takes a new
+  home with a context of one name.
+- A home's publisher key and context are kept in `state.json` from the
+  first command that opens the home, not from its first write. A `context`
+  changed, added or taken away after that is refused, so a home that was
+  paid before it wrote cannot leave its coin under another key.
+- `init -context NAME` on a home that exists exits 2 when NAME is not the
+  home's context. It changed nothing before, without saying so.
+- A guard that is the identity key of the home's own wallet is refused
+  (exit 2) in a home whose publisher key is not that identity: a state
+  names its guard, so it would publish the identity.
+
+### Fixed
+
+- A coin is checked where it is spent: one locked to another key than the
+  home signs with is refused with its cause, where the transaction would
+  have failed at the node. This covers a home paid under 0.10.0 whose
+  context changed before its first write.
+- The documents say that `-guard` and `guard` take `json+http://` as
+  `wallet_url` does.
+
 ## 0.10.0 - 2026-12-08
 
 ### Added

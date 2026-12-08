@@ -161,7 +161,7 @@ func (c *Config) check() error {
 	}
 	if c.Context != "" {
 		if _, err := contextLabel(c.Context); err != nil {
-			return fmt.Errorf("context %q: lowercase letters, digits, and . _ - between them, 255 at most (a domain without its last dot): %w", c.Context, err)
+			return fmt.Errorf("context %q: one name of lowercase letters, digits, and . _ - between them, 255 at most (a domain without its last dot): %w", c.Context, err)
 		}
 	}
 	return c.Pool.check()
@@ -291,9 +291,13 @@ type State struct {
 	// Publisher is the key every chain of this home is written under
 	// (publisherKey). Empty in a home written before it existed: such a
 	// home goes on writing under the identity.
-	Publisher string            `json:"publisher,omitempty"`
-	Splits    []*Split          `json:"splits,omitempty"`
-	Chains    map[string]*Chain `json:"chains,omitempty"`
+	Publisher string `json:"publisher,omitempty"`
+	// Context is the context Publisher was made for, kept from the first
+	// command that opens the home so that a later change of config.json is
+	// refused by name. Empty for a home with no context.
+	Context string            `json:"context,omitempty"`
+	Splits  []*Split          `json:"splits,omitempty"`
+	Chains  map[string]*Chain `json:"chains,omitempty"`
 	// Taken are wallet coins a command took and has not yet recorded a
 	// signed transaction for (pool.go, reserve).
 	Taken []*Intent `json:"taken,omitempty"`
@@ -407,6 +411,7 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 			h.st.Chains = map[string]*Chain{}
 		}
 	}
+	pin := false
 	if h.st.Publisher == "" && (len(h.st.Chains) > 0 || len(h.st.Splits) > 0) {
 		if cfg.Context != "" {
 			return fail(usagef("%s: context is set, and this home already writes its chains under its identity key; a context takes a new home", configPath(dir)))
@@ -423,9 +428,11 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 		}
 		pk := hex.EncodeToString(h.pubKey.Compressed())
 		if h.st.Publisher != "" && h.st.Publisher != pk {
-			return fail(fmt.Errorf("%s names publisher key %s, and this wallet gives %s for %s: the wallet or the home's context changed", statePath(dir), h.st.Publisher, pk, contextName(cfg.Context)))
+			return fail(fmt.Errorf("%s names publisher key %s (%s), and this wallet gives %s for %s: the wallet or the home's context changed. A home keeps the context it was made with",
+				statePath(dir), h.st.Publisher, contextName(h.st.Context), pk, contextName(cfg.Context)))
 		}
-		h.st.Publisher = pk
+		pin = h.st.Publisher == ""
+		h.st.Publisher, h.st.Context = pk, cfg.Context
 		h.fund = h.signer
 		if cfg.Context != "" {
 			h.fund = &bwallet.Signer{Interface: h.pub, Identity: h.pubKey, Originator: Originator, Mainnet: h.signer.Mainnet, Profile: Profile}
@@ -433,6 +440,15 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 	}
 	if err := h.reconcile(); err != nil {
 		return fail(err)
+	}
+	// The key is kept from the first command that opens the home, not the
+	// first that writes: the home is paid at this key's address before it
+	// writes anything, and a context changed in between would leave that
+	// coin under a key the home no longer signs with.
+	if pin {
+		if err := h.save(); err != nil {
+			return fail(err)
+		}
 	}
 	return h, nil
 }
@@ -465,7 +481,13 @@ const (
 )
 
 // contextLabel is the context key label of a home's context.
+// A context is exactly one segment of the label: a name with a "/" would
+// be a label of more segments, and the label of a home is frozen as
+// bdns/zone/<context>.
 func contextLabel(name string) (string, error) {
+	if strings.Contains(name, "/") {
+		return "", errors.New("a context is one name, with no /")
+	}
 	return contextkey.Label("bdns", "zone", name)
 }
 
@@ -623,8 +645,13 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	cfg := &Config{Network: *network, Chain: *chain, Settle: *settle, Headers: *hdr, Hosts: splitList(*hosts), WalletURL: *walletURL, Context: strings.ToLower(*contextFlag), Pool: defaultDepths}
 	_, statErr := os.Stat(configPath(dir))
 	if statErr == nil {
+		asked := cfg.Context
 		if cfg, err = loadConfig(dir); err != nil {
 			return err
+		}
+		if asked != "" && asked != cfg.Context {
+			return usagef("%s exists and is kept: this home is %s, and -context %s was not applied. A home keeps the context it was made with; a context takes a new home",
+				configPath(dir), contextName(cfg.Context), asked)
 		}
 	} else if err := cfg.check(); err != nil {
 		return usagef("%v", err)

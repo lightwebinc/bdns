@@ -43,9 +43,9 @@ An unknown key is refused.
 | --- | --- | --- |
 | `arcade_key` | the bearer token of an arcade or ARC leg | none |
 | `chain` | the chain view: `woc:main`, `woc:test` or `asset:URL` (a node) | `woc:<network>` |
-| `context` | this home's context, set by `init -context`: the publisher key is then the wallet's key for it and for no other home (below). It cannot change once the home has written | none: the key a wallet gives every home with no context |
+| `context` | this home's context, set by `init -context`: the publisher key is then the wallet's key for it and for no other home (below). It is kept in `state.json` from the first command that opens the home and cannot change after that | none: the key a wallet gives every home with no context |
 | `fee` | the miner fee policy, as bcommon's fee block | 100 satoshis per 1,000 bytes |
-| `guard` | where the guard key is when `-guard` names none: a key file or a wallet URL (section 4, guard). Kept here, the guard is on the home's machine: it then guards against a theft of the wallet alone | none |
+| `guard` | where the guard key is when `-guard` names none: a key file or a wallet URL, `http://` or `json+http://` (section 4, guard). Kept here, the guard is on the home's machine: it then guards against a theft of the wallet alone | none |
 | `headers` | the header source that proofs are checked against | `woc:<network>` |
 | `hosts` | the overlay hosts: every state is submitted to each, and a read asks the first that answers. A host a read asks must answer the lookup service `ls_bdns` (an overlay engine): an overlay-bridge facade takes submissions and answers `/lookup` with 404, so a home whose only host is a facade cannot read; name an engine too, or read with `-host` | none |
 | `lapse_seconds` | how long a state is believed before it mines (spec section 5, `lapse`) | 21600 |
@@ -92,7 +92,8 @@ refused.
 
 A context is a name of the publisher's choosing for what the home holds,
 usually the zone's domain without its last dot: lowercase letters, digits
-and `.`, `_`, `-` between them, 255 at most. It is in no record. Two homes
+and `.`, `_`, `-` between them, 255 at most. It is one name: a `/` is
+refused. It is in no record. Two homes
 with different contexts write under keys nobody but the wallet can tie
 together, on one wallet or on two, and each is paid at its own fund
 address. Coin still tells what coin tells: two homes funded from one
@@ -105,7 +106,12 @@ other. A set of domains that must not be grouped takes a home of its own,
 **with a context of its own when the homes share a wallet**: a wallet gives
 every home that has no context the same publisher key.
 
-A home keeps the context it was made with. One made without a context
+A home keeps the context it was made with. The first command that opens
+the home writes its publisher key and context to `state.json`; from then
+on a `context` that is changed, added or taken away in `config.json` makes
+every command exit 1, before the home is paid as well as after. A coin is
+checked again where it is spent: one paid to another key than the home
+signs with is refused, and names the cause. One made without a context
 keeps the key it has; to move a zone to a context, make a new home and
 publish the zone from it.
 
@@ -208,7 +214,8 @@ kept and an existing `config.json` is not overwritten. Prints the identity
 key. `-wallet URL` names a BRC-100 wallet on this machine instead of
 making a key file. `-context NAME` gives the home a context (section 1,
 the publisher key): use one for each home, the zone's domain for a home
-that holds one zone.
+that holds one zone. On a home that exists, `-context` changes nothing:
+a NAME that is not the home's context exits 2 and says so.
 
 ### fund
 
@@ -449,7 +456,14 @@ needs:
 | KEY | The guard is |
 | --- | --- |
 | a file | a private key, 64 hexadecimal digits on one line, mode 0600 or tighter (`bdns guard new` makes one); a regular file, never a symbolic link. Kept on a removable disk or another machine, it is on this one only while a protected change is signed. A key file inside the home is used with a warning: a thief of the home has it too |
-| `http://127.0.0.1:PORT` | a BRC-100 wallet on this machine, a desktop wallet say: the guard is its identity key, and it is asked for the signature |
+| `http://127.0.0.1:PORT` | a BRC-100 service wallet on this machine, on the wallet wire: the guard is its identity key, and it is asked for the signature |
+| `json+http://127.0.0.1:PORT` | a desktop wallet application's JSON interface on this machine, the same way |
+
+A guard wallet is never the home's own wallet (`wallet_url`). A state
+names its guard key, and a wallet's guard key is its identity key: the
+state would publish the identity that the publisher key keeps off the
+chain, and it would guard nothing the wallet cannot sign alone. Such a
+guard exits 2; use a key file or another wallet.
 
 `guard new FILE` makes a key file, never over an existing one, and prints
 its public key. `guard set NEWKEY` names a guard on the record set (or
