@@ -5,8 +5,13 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-08
+
 ### Changed
 
+- A header source may be a BRC-100 wallet: `wallet:URL` asks the wallet's HTTP
+  interface for the headers the wallet itself follows, each held to its proof of
+  work (bcommon v0.44.0, was v0.43.0).
 - The module reads its header source by bcommon's `headers.ModuleSource`
   (bcommon v0.43.0, was v0.42.0): the rule is the one it had, `BDNS_HEADERS_URL`,
   else the host's `OVERLAY_CHAIN_TRACKER_URL` when that is a native source.
