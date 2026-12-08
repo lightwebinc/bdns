@@ -135,7 +135,7 @@ host refuses to carry both.
 | tokens the home keeps of each chain | the latest two; earlier ones are read back from the chain view | none |
 | earlier states sent to one host in one run to bring it level | 1,000 | none; run `bdns confirm` again |
 | processes that have one home open for writing | 1; another waits 60 seconds, then exits 1 | `lock_wait_seconds` |
-| keys a home writes its chains under | 1, the publisher key | none; a second set of chains that must not be grouped with the first takes a second home |
+| keys a home writes its chains under | 1, the publisher key | none; a second set of chains that must not be grouped with the first takes a second home, with its own `context` when the two share a wallet |
 | hosts one web host's home writes a host record for | 1 | none |
 | record types with a name in their data that `bdns set` and `bdns import` write | NS, CNAME, PTR, DNAME, MX, SRV, SVCB, HTTPS. Another such type is refused; a type with no name in its data is written from its wire bytes | none |
 

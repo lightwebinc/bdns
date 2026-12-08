@@ -43,6 +43,7 @@ An unknown key is refused.
 | --- | --- | --- |
 | `arcade_key` | the bearer token of an arcade or ARC leg | none |
 | `chain` | the chain view: `woc:main`, `woc:test` or `asset:URL` (a node) | `woc:<network>` |
+| `context` | this home's context, set by `init -context`: the publisher key is then the wallet's key for it and for no other home (below). It cannot change once the home has written | none: the key a wallet gives every home with no context |
 | `fee` | the miner fee policy, as bcommon's fee block | 100 satoshis per 1,000 bytes |
 | `guard` | where the guard key is when `-guard` names none: a key file or a wallet URL (section 4, guard). Kept here, the guard is on the home's machine: it then guards against a theft of the wallet alone | none |
 | `headers` | the header source that proofs are checked against | `woc:<network>` |
@@ -53,7 +54,7 @@ An unknown key is refused.
 | `pool` | the pool's depths, section 3 | section 3 |
 | `rpc_pass_file`, `rpc_user` | the credentials of an `rpc:` leg | none |
 | `settle` | the settlement leg: `arcade:main`, `arcade:test`, `arcade:URL`, `arc:URL`, `rpc:URL` or `tcp:host:port` | the network's public arcade |
-| `wallet_url` | a BRC-100 wallet on this machine that holds the identity | none: a key file in the home |
+| `wallet_url` | a BRC-100 wallet on this machine that holds the identity: `http://127.0.0.1:PORT` for a service wallet on the wallet wire, `json+http://127.0.0.1:3321` for a desktop wallet application | none: a key file in the home |
 
 A regtest chain has no public services: it names `chain`, `settle` and
 `headers`.
@@ -62,13 +63,16 @@ A regtest chain has no public services: it names `chain`, `settle` and
 
 By default the identity is a key file in the home, `wallet/identity.json`,
 made by `bdns init`. With `wallet_url` the identity is a BRC-100 wallet
-reached over the wallet wire on a loopback address (a daemon's wallet):
-every key and every signature is asked of it, and only the coin is kept
-in the home.
+on a loopback address: a service wallet reached over the wallet wire, or,
+with the `json+` prefix, a desktop wallet application reached over the
+JSON form of the same interface. Every key and every signature is asked of
+it, and only the coin is kept in the home.
 
 The wallet's own key, which the fee coins and the change are paid to, is
 derived under the protocol `[1, "bdns fund"]`, key id `fund`, counterparty
-self. It appears in no record.
+self. It appears in no record. In a home with a `context` (below) that key
+is derived from the context's key and not from the identity, so each such
+home has a fund address of its own.
 
 ### The publisher key
 
@@ -76,16 +80,34 @@ The identity appears in no chain. Every record set and origin a home
 writes names the **publisher key** as its genesis and owner, and every lock
 and signature of the chain is derived from that key as the specification
 says. The publisher key is a private key made from an HMAC the wallet
-computes under its own root: protocol `[2, "bdns publisher"]`, key id `1`,
-counterparty self, over the bytes `bdns publisher key v1`. Only the wallet
-makes it again, and nobody without the wallet's root can tie it to the
-identity. `state.json` records its public half, and a wallet that gives
-another is refused.
+computes under its own root, with counterparty self. Only the wallet makes
+it again, and nobody without the wallet's root can tie it to the identity.
+`state.json` records its public half, and a wallet that gives another is
+refused.
 
-What this hides, exactly: the identity. The chains of one home share the
-publisher key, and their pool outputs come from shared transactions, so
-they can be grouped with each other. A set of domains that must not be
-grouped takes a home of its own.
+| Home | The HMAC |
+| --- | --- |
+| with a `context` | bcommon's context key for the label `bdns/zone/<context>`: protocol `[2, "bstack context key"]`, key id `1`, over the bytes `bstack context key v1`, a line feed and the label |
+| with none | protocol `[2, "bdns publisher"]`, key id `1`, over the bytes `bdns publisher key v1` |
+
+A context is a name of the publisher's choosing for what the home holds,
+usually the zone's domain without its last dot: lowercase letters, digits
+and `.`, `_`, `-` between them, 255 at most. It is in no record. Two homes
+with different contexts write under keys nobody but the wallet can tie
+together, on one wallet or on two, and each is paid at its own fund
+address. Coin still tells what coin tells: two homes funded from one
+payment, or from one wallet's coins, are tied by that.
+
+What this hides, exactly: the identity, and with contexts, one home from
+another. The chains of one home share the publisher key, and their pool
+outputs come from shared transactions, so they can be grouped with each
+other. A set of domains that must not be grouped takes a home of its own,
+**with a context of its own when the homes share a wallet**: a wallet gives
+every home that has no context the same publisher key.
+
+A home keeps the context it was made with. One made without a context
+keeps the key it has; to move a zone to a context, make a new home and
+publish the zone from it.
 
 A home written before the publisher key existed (bdns 0.2.0 and earlier)
 goes on writing its chains under the identity, since its chains and pool
@@ -178,13 +200,15 @@ belong together go in one state: `bdns import`.
 
 ```text
 bdns init -hosts URLS [-network main|test|regtest] [-chain SPEC] [-settle SPEC]
-          [-headers SPEC] [-wallet URL]
+          [-headers SPEC] [-wallet URL] [-context NAME]
 ```
 
 Creates the home: the identity and `config.json`. An existing identity is
 kept and an existing `config.json` is not overwritten. Prints the identity
 key. `-wallet URL` names a BRC-100 wallet on this machine instead of
-making a key file.
+making a key file. `-context NAME` gives the home a context (section 1,
+the publisher key): use one for each home, the zone's domain for a home
+that holds one zone.
 
 ### fund
 

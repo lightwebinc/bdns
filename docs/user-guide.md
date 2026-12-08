@@ -69,7 +69,8 @@ config /home/you/.bdns/config.json
 | another home directory | `-home DIR`, or `BDNS_HOME` in the environment |
 | the test network | `-network test` |
 | your own node, broadcaster or header source | `-chain`, `-settle`, `-headers` |
-| the identity in a BRC-100 wallet on this machine, not a key file | `-wallet http://127.0.0.1:PORT` |
+| the identity in a BRC-100 wallet on this machine, not a key file | `-wallet http://127.0.0.1:PORT` (a service wallet), or `-wallet json+http://127.0.0.1:3321` (a desktop wallet application) |
+| a publisher key of this home's own, which matters when several homes share a wallet | `-context example.com` |
 
 `init` never overwrites an existing wallet or `config.json`. To change a
 setting later, edit `config.json`.

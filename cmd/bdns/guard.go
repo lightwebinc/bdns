@@ -19,6 +19,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/chaintoken"
+	"github.com/lightwebinc/bcommon/jsonwallet"
 	"github.com/lightwebinc/bcommon/pushdrop"
 	"github.com/lightwebinc/bcommon/wirewallet"
 
@@ -48,11 +49,11 @@ import (
 // inside the home is noted: there it guards nothing a thief of the home
 // cannot sign.
 func (c *cli) openGuard(ctx context.Context, src, homeDir string) (wallet.Interface, []byte, error) {
-	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
-		if err := wirewallet.CheckURL(src); err != nil {
+	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") || strings.HasPrefix(src, jsonwallet.Scheme) {
+		if err := wirewallet.CheckURL(strings.TrimPrefix(src, jsonwallet.Scheme)); err != nil {
 			return nil, nil, usagef("the guard wallet %s: %v", src, err)
 		}
-		w, err := wirewallet.Dial(Originator, src, 30*time.Second)
+		w, err := jsonwallet.Open(Originator, src, 30*time.Second)
 		if err != nil {
 			return nil, nil, fmt.Errorf("the guard wallet %s: %w", src, err)
 		}

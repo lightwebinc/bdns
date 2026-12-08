@@ -18,9 +18,12 @@ import (
 	"testing"
 	"time"
 
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/bwallet"
+	"github.com/lightwebinc/bcommon/contextkey"
 	"github.com/lightwebinc/bcommon/testchain"
 	"github.com/lightwebinc/bcommon/wirewallet"
 
@@ -435,9 +438,25 @@ func TestWireWallet(t *testing.T) {
 		t.Fatal("a key file was made beside a wallet that holds the identity")
 	}
 	r.fund()
-	_, pub, err := publisherKey(context.Background(), e)
+	_, pub, err := publisherKey(context.Background(), e, "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The key of a home with no context is the one bdns has made since
+	// 0.3.0: this HMAC, taken as a private key.
+	res, err := e.CreateHMAC(context.Background(), wallet.CreateHMACArgs{
+		EncryptionArgs: wallet.EncryptionArgs{
+			ProtocolID:   wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryAppAndCounterparty, Protocol: "bdns publisher"},
+			KeyID:        "1",
+			Counterparty: wallet.Counterparty{Type: wallet.CounterpartyTypeSelf},
+		},
+		Data: []byte("bdns publisher key v1"),
+	}, Originator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, was := ec.PrivateKeyFromBytes(res.HMAC[:]); !was.IsEqual(pub) {
+		t.Fatal("the publisher key of a home with no context changed: its chains are stranded")
 	}
 	out = r.ok("create")
 	// The chains are under the publisher key the wallet makes, and the
@@ -449,6 +468,77 @@ func TestWireWallet(t *testing.T) {
 	r.ok("set", "www", "300", "A", "192.0.2.1")
 	if out := r.ok("show"); !strings.Contains(out, "www 300 A 192.0.2.1\n") {
 		t.Fatalf("show:\n%s", out)
+	}
+}
+
+// A home with a context writes under the wallet's key for that context:
+// not the identity, not the key of a home with none, and not another
+// context's. The context cannot change once the home has written.
+func TestContextHome(t *testing.T) {
+	r := newRig(t)
+	e, err := bwallet.Create(filepath.Join(t.TempDir(), "wallet"), Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(wirewallet.Serve(e))
+	t.Cleanup(srv.Close)
+	base := []string{"init", "-network", "regtest", "-chain", "asset:" + r.url, "-settle", "arcade:" + r.url + "/arcade",
+		"-headers", r.url, "-hosts", r.engURL, "-wallet", srv.URL}
+	if _, errw, code := r.runIn(filepath.Join(t.TempDir(), "bad"), append(base[:len(base):len(base)], "-context", "not a label")...); code != exitUsage || !strings.Contains(errw, "context") {
+		t.Fatalf("a bad context: %d %s", code, errw)
+	}
+	if out, errw, code := r.runIn(r.home, append(base[:len(base):len(base)], "-context", "Example.COM")...); code != 0 {
+		t.Fatalf("init -context: %d %s%s", code, out, errw)
+	}
+	ctx := context.Background()
+	want, err := contextkey.Derive(ctx, e, Originator, "bdns/zone/example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, none, err := publisherKey(ctx, e, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, err := publisherKey(ctx, e, "example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want.Public.IsEqual(none) || want.Public.IsEqual(other) || want.Hex() == e.Signer().IdentityHex() {
+		t.Fatal("two contexts share a key")
+	}
+	// The home is paid at an address of the context's own: not the
+	// address a home with no context on this wallet is paid at.
+	plain, err := e.Signer().FundAddress(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := r.ok("fund", "-no-split"); strings.Contains(out, plain) {
+		t.Fatalf("a context home is paid at the identity's fund address:\n%s", out)
+	}
+	r.fund()
+	out := r.ok("create")
+	if strings.Count(out, "admitted") != 2 || !strings.Contains(out, "key="+want.Hex()) ||
+		strings.Contains(out, e.Signer().IdentityHex()) || strings.Contains(out, hex.EncodeToString(none.Compressed())) {
+		t.Fatalf("create in a context:\n%s", out)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	if out := r.ok("show"); !strings.Contains(out, "www 300 A 192.0.2.1\n") {
+		t.Fatalf("show:\n%s", out)
+	}
+
+	// The context is part of what the home is.
+	raw, err := os.ReadFile(configPath(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"context": "example.com"`) {
+		t.Fatalf("config.json: %s", raw)
+	}
+	if err := os.WriteFile(configPath(r.home), []byte(strings.Replace(string(raw), `"context": "example.com"`, `"context": "example.org"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "context changed") {
+		t.Fatalf("a changed context: %d %s%s", code, out, errw)
 	}
 }
 
