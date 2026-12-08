@@ -5,8 +5,11 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-08
+
 ### Changed
 
+- bcommon v0.46.1 (was v0.45.0).
 - The refusal list is read by bcommon's `denylist`, the one parser the web
   node and the storage provider use too. The entries and their meaning are
   unchanged. A `host:` entry may be a single label or an address, as a web
