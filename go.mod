@@ -7,7 +7,7 @@ require (
 	github.com/lightwebinc/bcommon v0.49.0
 	github.com/lightwebinc/bcommon/devkit v0.2.3
 	github.com/lightwebinc/borg v0.10.0
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/prometheus/client_golang v1.25.0
 )
 
