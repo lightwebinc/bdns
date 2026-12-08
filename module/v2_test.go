@@ -55,6 +55,12 @@ func (n *node) admit(rec any, writer zonetest.Party) zonetest.Submission {
 func (n *node) refuse(label string, rec any, writer zonetest.Party) {
 	n.t.Helper()
 	s := n.rec(rec, writer)
+	// A record the host may admit later (a member not held yet, a bound
+	// full for now, an expiry the clock has not come near) is not final.
+	if label == "unnamed" || label == "full" || label == "expiry" {
+		n.notYet(label, s.Tx, s.BEEF)
+		return
+	}
 	n.refused(label, s.Tx, s.BEEF)
 }
 

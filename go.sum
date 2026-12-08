@@ -14,8 +14,8 @@ github.com/klauspost/compress v1.20.1 h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLM
 github.com/klauspost/compress v1.20.1/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0SNc=
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
-github.com/lightwebinc/bcommon v0.40.0 h1:rSJfZ/33OoIxYm7fyQ35uXPNwmzurz0x7wdJxIR8RlI=
-github.com/lightwebinc/bcommon v0.40.0/go.mod h1:kMoIVqhef5gwW8HaYP/m8k/0xs2r18ZQKEArMRGRKxU=
+github.com/lightwebinc/bcommon v0.42.0 h1:UWXAG01YlCRb65FF3gWpBBo3Vd9YB3A4UE61OrOvtYQ=
+github.com/lightwebinc/bcommon v0.42.0/go.mod h1:yAJo9Ad9sCQH/e3sgNYaGtjo0hmSiO2c2EITvLB5W9w=
 github.com/lightwebinc/bcommon/devkit v0.2.3 h1:AJkWA98evtwNWlnq5IOACa5Rlyqudvudr9qGIogJ/mE=
 github.com/lightwebinc/bcommon/devkit v0.2.3/go.mod h1:Ria1zGxn4Nrj/9XqqWjje8DYB0OcJ51B8AtCAcIfJ1g=
 github.com/lightwebinc/borg v0.9.0 h1:r/0NcPgRiKT5TU96Umon+aT/V3G6VjVTTVawvibjxdY=

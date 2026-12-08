@@ -53,6 +53,37 @@ var (
 	ErrHostConfig  = errors.New("zonerec: host configuration or previous coins out of range")
 )
 
+// later marks a refusal as not final where its reason is final elsewhere:
+// an unmined state past its lapse time (mined, it is admitted), and a fork
+// against a rival that is not mined (mined, this one replaces it).
+type later struct{ error }
+
+func (l later) Unwrap() error { return l.error }
+
+// Later reports whether a refusal is of something the host may admit
+// later, not a final verdict on the object: a proof the host's headers do
+// not reach yet (ErrUnmined), a state or a leaves object not held yet
+// (ErrOrphan, ErrNoLeaves), a leaves object whose held pieces do not match
+// the state (ErrMismatch: a piece with other bytes holds the place until
+// its carrier is swept), a writer a later state may name (ErrWriter), a
+// bound that is full for now (ErrFull), an expiry the clock has not come
+// near yet (ErrExpiry), a member not held yet (ErrUnnamed), an unmined
+// state past its lapse time, and a fork against an unmined rival. A host
+// answers these "send it again", and catch-up asks again; every other
+// refusal is final for what the topic holds.
+func Later(err error) bool {
+	var l later
+	if errors.As(err, &l) {
+		return true
+	}
+	for _, e := range []error{ErrUnmined, ErrOrphan, ErrNoLeaves, ErrMismatch, ErrWriter, ErrFull, ErrExpiry, ErrUnnamed} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
 // Bounds on what a host admits.
 const (
 	MaxTokenBEEF   = 196608 // a token with its parent, or with what its inputs spend
@@ -392,7 +423,7 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 			return err
 		}
 		if past(h.Now, s.Lapse()) {
-			return fmt.Errorf("%w: %d", ErrLapsed, s.Lapse())
+			return later{fmt.Errorf("%w: %d", ErrLapsed, s.Lapse())}
 		}
 	}
 	a.State, a.Mined = s, mined
@@ -404,8 +435,12 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 		}
 	}
 	if cur := h.View.At(s.Seq()); cur != nil && cur.Outpoint.Txid != txid {
-		if cur.Mined || !mined {
+		if cur.Mined {
 			return fmt.Errorf("%w: %s at seq %d", ErrFork, cur.Outpoint.Txid.String(), s.Seq())
+		}
+		if !mined {
+			// Neither is mined: the one that is mined first wins.
+			return later{fmt.Errorf("%w: %s at seq %d", ErrFork, cur.Outpoint.Txid.String(), s.Seq())}
 		}
 		rival := cur.Outpoint
 		a.Replaces = &rival

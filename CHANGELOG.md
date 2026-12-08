@@ -5,6 +5,22 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- A refusal is bcommon's `module.Refused` (bcommon v0.42.0, was v0.40.0), and
+  no longer always final. overlay-engine answers a final one `400`, and
+  catch-up does not ask for it again. One the host may admit later is "not
+  yet", which an engine that reads deferrals answers `503` and asks for
+  again: `unmined`, `orphan`, `no-leaves`, `mismatch`, `writer`, `full`,
+  `expiry`,
+  `unnamed`, an unmined state that is `lapsed`, and a `fork` against a rival
+  that is not mined. Before, every one of these was final, so a state that
+  arrived before its leaves, or while the host's headers lagged, was never
+  asked for again by catch-up.
+- `host-config` (a bound below its floor, a previous coin out of range) is a
+  fault of the host and no longer a refusal: it is still counted and logged,
+  and answered `500`.
+
 ## 0.5.0 - 2026-12-06
 
 ### Added

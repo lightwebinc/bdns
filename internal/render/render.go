@@ -227,7 +227,7 @@ func (r *Renderer) Run(ctx context.Context) error {
 	if err := r.Start(); err != nil {
 		return err
 	}
-	r.keep = keepAsking
+	r.keep = engineask.Keep // one ask at a time an origin, a replaced one settled first
 	if r.cfg.Listen != "" {
 		ln, err := net.Listen("tcp", r.cfg.Listen)
 		if err != nil {
@@ -278,34 +278,6 @@ func (r *Renderer) Reasons() map[string]string {
 		}
 	}
 	return out
-}
-
-// askSettle is how long after a replacing ask the ask is sent once more:
-// past the 10 s an ask of the replaced one, already on its way when it was
-// stopped, could still take to reach the engine and put the old settings
-// back.
-const askSettle = 12 * time.Second
-
-// keepAsking is keep for a running renderer.
-func keepAsking(ctx context.Context, a *engineask.Asker, after <-chan struct{}) <-chan struct{} {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if after != nil {
-			<-after
-			if a.Ask(ctx) == nil {
-				t := time.NewTimer(askSettle)
-				select {
-				case <-ctx.Done():
-					t.Stop()
-					return
-				case <-t.C:
-				}
-			}
-		}
-		a.Run(ctx)
-	}()
-	return done
 }
 
 // askFor keeps the engine carrying z's topics: the origin's from the

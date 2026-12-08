@@ -230,14 +230,28 @@ func (n *node) must(tx *transaction.Transaction, beef []byte) {
 	}
 }
 
-// refused holds a submission to a refusal with label.
+// refused holds a submission to a final refusal with label: a host that
+// knows the convention (bcommon module Refusal) answers it 4xx, so a
+// publisher can tell refused from broken.
 func (n *node) refused(label string, tx *transaction.Transaction, beef []byte) {
 	n.t.Helper()
 	err := n.submit(tx, beef)
 	var r *Refused
-	var ref interface{ Refused() bool }
-	if !errors.As(err, &r) || r.Reason != label || !errors.As(err, &ref) || !ref.Refused() {
-		n.t.Fatalf("got %v, want a refusal labeled %s", err, label)
+	var ref bmodule.Refusal
+	if !errors.As(err, &r) || r.Reason != label || !errors.As(err, &ref) || !ref.Refused() || r.Deferred() {
+		n.t.Fatalf("got %v, want a final refusal labeled %s", err, label)
+	}
+}
+
+// notYet holds a submission to a refusal with label that is not final
+// (bcommon module Deferral): the host may admit the same object later.
+func (n *node) notYet(label string, tx *transaction.Transaction, beef []byte) {
+	n.t.Helper()
+	err := n.submit(tx, beef)
+	var r *Refused
+	var def bmodule.Deferral
+	if !errors.As(err, &r) || r.Reason != label || !errors.As(err, &def) || !def.Deferred() || r.Refused() {
+		n.t.Fatalf("got %v, want a refusal labeled %s that is not final", err, label)
 	}
 }
 
@@ -412,7 +426,7 @@ func TestChain(t *testing.T) {
 		n.must(tx3, beef3)
 		st4, o4 := r.State(4, r.Other, zonetest.Leaves(5), lapse+86400)
 		for _, p := range r.Pieces(st4, o4, r.Owner) {
-			n.refused("writer", p.Tx, p.BEEF) // the owner before no longer writes
+			n.notYet("writer", p.Tx, p.BEEF) // the owner before no longer writes
 		}
 		tx4 := n.publish(st4, o4, tx3, 0, r.Other, false)
 		n.wantState(4, tx4, false)
@@ -537,7 +551,7 @@ func TestWriterBound(t *testing.T) {
 	n.clock = time.Unix(lapse+1, 0)
 	sB, oB := r.State(1, r.Owner, zonetest.Leaves(4), lapse)
 	for _, p := range r.Pieces(sB, oB, r.Owner) {
-		n.refused("writer", p.Tx, p.BEEF)
+		n.notYet("writer", p.Tx, p.BEEF)
 	}
 	sC, oC := r.State(2, r.Other, zonetest.Leaves(5), lapse+86400)
 	n.pieces(sC, oC, r.Other) // the tip's owner writes whatever the clock says
@@ -620,7 +634,7 @@ func TestLoosePiecesBound(t *testing.T) {
 	}
 	extra, oExtra := r.State(1, r.Owner, zonetest.Leaves(77), lapse)
 	for _, p := range r.Pieces(extra, oExtra, r.Owner) {
-		n.refused("full", p.Tx, p.BEEF)
+		n.notYet("full", p.Tx, p.BEEF)
 	}
 	// A state is admitted: its piece stops counting, and one more fits.
 	tx1, beef1 := r.Token(loose[9].st, tx0, 0, r.Owner, true)
@@ -631,7 +645,7 @@ func TestLoosePiecesBound(t *testing.T) {
 	n.pieces(extra, oExtra, r.Owner)
 	again, oAgain := r.State(1, r.Owner, zonetest.Leaves(78), lapse)
 	for _, p := range r.Pieces(again, oAgain, r.Owner) {
-		n.refused("full", p.Tx, p.BEEF)
+		n.notYet("full", p.Tx, p.BEEF)
 	}
 	// The count is the same after a restart.
 	if got := newNode(t, r, n.st, true).tm.h.View.Loose(); got != zonerec.MaxLoosePieces {
@@ -914,7 +928,7 @@ func TestFork(t *testing.T) {
 	stB, oB := r.State(1, r.Owner, zonetest.Leaves(3), lapse)
 	n.pieces(stB, oB, r.Owner)
 	txB, beefB := r.Token(stB, tx0, 0, r.Owner, false)
-	n.refused("fork", txB, beefB)
+	n.notYet("fork", txB, beefB)
 	n.wantState(1, txA, false)
 	// Past the first one's lapse time the place is still taken for an
 	// unmined rival, and the host answers the state before.
@@ -922,7 +936,7 @@ func TestFork(t *testing.T) {
 	stC, oC := r.State(1, r.Owner, zonetest.Leaves(4), lapse+86400)
 	n.pieces(stC, oC, r.Owner)
 	txC, beefC := r.Token(stC, tx0, 0, r.Owner, false)
-	n.refused("fork", txC, beefC)
+	n.notYet("fork", txC, beefC)
 	n.wantState(0, tx0, true)
 
 	// A second first token is a rival too.
@@ -1041,7 +1055,7 @@ func TestUnknownCritical(t *testing.T) {
 		n.must(p.Tx, p.BEEF)
 	}
 	txX, beefX := r.Token(stX, tx0, 0, r.Owner, true)
-	n.refused("mismatch", txX, beefX)
+	n.notYet("mismatch", txX, beefX)
 	// The first piece of an object and an index is the one kept.
 	for _, p := range r.Pieces(stX, oX, r.Owner) {
 		n.refused("held", p.Tx, p.BEEF)
@@ -1230,7 +1244,7 @@ func TestLargeObject(t *testing.T) {
 	}
 	tx1, beef1 := r.Token(st, tx0, 0, r.Owner, true)
 	n.must(subs[1].Tx, subs[1].BEEF)
-	n.refused("no-leaves", tx1, beef1)
+	n.notYet("no-leaves", tx1, beef1)
 	n.must(subs[0].Tx, subs[0].BEEF)
 	n.must(tx1, beef1)
 	if !bytes.Equal(n.object(nil), o) {
