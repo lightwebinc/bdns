@@ -225,8 +225,27 @@ func (s *Service) replayStates(c *chain) replay.Phase {
 
 // leavesPage is the page of a call that stopped before it asked for the
 // leaves of the state at a seq: the next call asks for them first, so that
-// a call of one question still answers something.
+// a call of one question still answers something. It names the object the
+// state commits to ("leaves:<seq>:<data hex>:<size>"), so the peer's answer
+// does not choose it.
 const leavesPage = "leaves:"
+
+func parseLeavesPage(at string) (seq uint64, key objKey, err error) {
+	f := strings.Split(at, ":")
+	if len(f) != 3 {
+		return 0, key, errors.New("not seq:data:size")
+	}
+	if seq, err = strconv.ParseUint(f[0], 10, 64); err != nil {
+		return 0, key, err
+	}
+	data, err := hex.DecodeString(f[1])
+	if err != nil || len(data) != 32 {
+		return 0, key, errors.New("data is 64 hexadecimal digits")
+	}
+	copy(key.data[:], data)
+	key.size, err = strconv.ParseUint(f[2], 10, 64)
+	return seq, key, err
+}
 
 // chainWalk is one call's work on one chain.
 type chainWalk struct {
@@ -249,7 +268,7 @@ func (x *chainWalk) run(ctx context.Context, page *string) (bool, error) {
 	x.held, x.tipMined = x.s.keptStates(x.c)
 	n := uint64(len(x.held))
 	if at, ok := strings.CutPrefix(*page, leavesPage); ok {
-		seq, err := strconv.ParseUint(at, 10, 64)
+		seq, key, err := parseLeavesPage(at)
 		if err != nil {
 			return false, fmt.Errorf("ls_bdns: a replay page %q", *page)
 		}
@@ -257,7 +276,7 @@ func (x *chainWalk) run(ctx context.Context, page *string) (bool, error) {
 			x.w.Gap(fmt.Sprintf("%s: the state at seq %d was offered and is not held; the chain waits for the next walk", x.name, seq-1))
 			return true, nil
 		}
-		whole, err := x.leaves(ctx, seq, nil, nil)
+		whole, err := x.leaves(ctx, seq, key, nil)
 		if err != nil || !whole {
 			return err == nil, err
 		}
@@ -283,7 +302,7 @@ func (x *chainWalk) run(ctx context.Context, page *string) (bool, error) {
 		for _, o := range outs {
 			st, at, err := zonerec.ReadState(o.Tx)
 			if err != nil || at != int(o.Vout) || st.ID() != x.c.zone || st.Seq() != seq {
-				x.w.Note(fmt.Sprintf("%s: the peer's log does not answer the chain's state at seq %d", x.name, seq))
+				x.w.Gap(fmt.Sprintf("%s: the peer's log does not answer the chain's state at seq %d", x.name, seq))
 				return true, nil
 			}
 			if !x.w.SentNow(o.Txid) && (seq >= n || x.held[seq].Txid != o.Txid) {
@@ -355,15 +374,24 @@ func (x *chainWalk) state(ctx context.Context, o *replay.Output, st *zonerec.Sta
 			return false, nil
 		}
 	}
-	if err := x.s.admissible(ctx, x.c, beef, true); err != nil {
-		x.w.Gap(fmt.Sprintf("%s breaks the topic's rules here (%s): %v", what, zonerec.Reason(err), err))
-		return false, nil
+	if err := x.s.admissible(ctx, x.c, beef, false); err != nil {
+		// Of the refusals a host may lift, two are lifted by nothing this
+		// answer carries: a proof this host's headers do not bear out, on a
+		// token answered as mined, and a state before that is neither held
+		// nor answered first.
+		lifted := zonerec.Later(err) &&
+			(!mined || !errors.Is(err, zonerec.ErrUnmined)) &&
+			(len(after) > 0 || !errors.Is(err, zonerec.ErrOrphan))
+		if !lifted {
+			x.w.Gap(fmt.Sprintf("%s breaks the topic's rules here (%s): %v", what, zonerec.Reason(err), err))
+			return false, nil
+		}
 	}
 	key := objKey{st.Data(), st.Size()}
 	if !x.whole(key) {
-		whole, err := x.leaves(ctx, seq, &key, after)
+		whole, err := x.leaves(ctx, seq, key, after)
 		if errors.Is(err, replay.ErrBudget) {
-			*page = leavesPage + strconv.FormatUint(seq, 10)
+			*page = fmt.Sprintf("%s%d:%x:%d", leavesPage, seq, key.data, key.size)
 		}
 		if err != nil || !whole {
 			return false, err
@@ -447,29 +475,20 @@ func (x *chainWalk) whole(k objKey) bool {
 
 // leaves asks the peer for the leaves of its state at seq and answers each
 // piece this host does not hold, as the peer gave it, after the objects
-// after. want is the object the state commits to, nil to take it from the
-// first piece answered. whole is false, with a gap counted, when the object
+// after. key is the object the state commits to. whole is false, with a gap counted, when the object
 // is then neither held nor answered whole.
-func (x *chainWalk) leaves(ctx context.Context, seq uint64, want *objKey, after []chainhash.Hash) (whole bool, err error) {
+func (x *chainWalk) leaves(ctx context.Context, seq uint64, key objKey, after []chainhash.Hash) (whole bool, err error) {
 	outs, err := x.w.Ask(ctx, zonerec.LookupService, map[string]string{"kind": KindLeaves, "zone": x.zone, "seq": strconv.FormatUint(seq, 10)})
 	if err != nil {
 		return false, err
 	}
 	what := fmt.Sprintf("%s: the leaves of the state at seq %d", x.name, seq)
-	var key objKey
-	if want != nil {
-		key = *want
-	}
-	found := want != nil
 	for _, o := range outs {
 		p, err := pieceOf(o.Tx, transaction.Outpoint{Txid: o.Txid, Index: o.Vout})
 		if err != nil || p.Zone != x.c.zone {
 			continue
 		}
 		k := objKey{p.Data, p.Size}
-		if !found {
-			key, found = k, true
-		}
 		if k != key || x.c.HasPiece(p.Data, p.Size, p.Index) {
 			continue
 		}
@@ -501,7 +520,7 @@ func (x *chainWalk) leaves(ctx context.Context, seq uint64, want *objKey, after 
 		}
 		x.pieces[k][p.Index] = o.Txid
 	}
-	if !found || !x.whole(key) {
+	if !x.whole(key) {
 		x.w.Gap(what + ": the peer does not answer the whole object")
 		return false, nil
 	}
