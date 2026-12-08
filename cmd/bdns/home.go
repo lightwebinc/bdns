@@ -20,8 +20,10 @@ import (
 
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/chaincfg"
+	"github.com/lightwebinc/bcommon/contextkey"
 	"github.com/lightwebinc/bcommon/feepolicy"
 	"github.com/lightwebinc/bcommon/funding"
+	"github.com/lightwebinc/bcommon/jsonwallet"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/wirewallet"
 
@@ -65,6 +67,12 @@ type Config struct {
 	// Chain is the chain view (woc:main, woc:test, asset:URL); empty is
 	// woc:<network>.
 	Chain string `json:"chain,omitempty"`
+	// Context names this home's context: its publisher key is then the
+	// wallet's context key bdns/zone/<context> (bcommon contextkey), so
+	// two homes on one wallet write under unrelated keys. Empty is the
+	// publisher key a home had before contexts. It cannot change once the
+	// home has written.
+	Context string `json:"context,omitempty"`
 	// Fee is the miner fee policy; absent is 100 satoshis per 1,000 bytes.
 	Fee *feepolicy.Config `json:"fee,omitempty"`
 	// Guard is where the guard key is when -guard names none: a key file
@@ -147,8 +155,13 @@ func (c *Config) check() error {
 		}
 	}
 	if c.WalletURL != "" {
-		if err := wirewallet.CheckURL(c.WalletURL); err != nil {
+		if err := wirewallet.CheckURL(strings.TrimPrefix(c.WalletURL, jsonwallet.Scheme)); err != nil {
 			return fmt.Errorf("wallet_url: %w", err)
+		}
+	}
+	if c.Context != "" {
+		if _, err := contextLabel(c.Context); err != nil {
+			return fmt.Errorf("context %q: lowercase letters, digits, and . _ - between them, 255 at most (a domain without its last dot): %w", c.Context, err)
 		}
 	}
 	return c.Pool.check()
@@ -300,7 +313,11 @@ type home struct {
 	cfg    *Config
 	w      wallet.Interface // signs: the embedded wallet, or one over the wire
 	signer *bwallet.Signer
-	coin   *bwallet.Pool
+	// fund holds the coin: the identity's fund key, or in a home with a
+	// context the context key's, so that two homes on one wallet are paid
+	// at, and spend from, unrelated addresses.
+	fund *bwallet.Signer
+	coin *bwallet.Pool
 	// pub signs for the chains: the publisher key, never the identity
 	// but in a home written before it existed. pubKey is its public half.
 	pub    wallet.Interface
@@ -332,7 +349,7 @@ func identity(ctx context.Context, dir string, cfg *Config) (wallet.Interface, *
 		e.Mainnet, e.Originator = mainnet, Originator
 		return e, e.Signer(), e.Pool, nil
 	}
-	w, err := wirewallet.Dial(Originator, cfg.WalletURL, 30*time.Second)
+	w, err := jsonwallet.Open(Originator, cfg.WalletURL, 30*time.Second)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("wallet_url: %w", err)
 	}
@@ -391,21 +408,28 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 		}
 	}
 	if h.st.Publisher == "" && (len(h.st.Chains) > 0 || len(h.st.Splits) > 0) {
+		if cfg.Context != "" {
+			return fail(usagef("%s: context is set, and this home already writes its chains under its identity key; a context takes a new home", configPath(dir)))
+		}
 		// Written before the publisher key: its chains and pool outputs
 		// are under the identity, and stay there. Splits are the only
 		// record of pool outputs, so a home with neither has nothing under
 		// the identity to keep.
-		h.pub, h.pubKey = h.w, h.signer.Identity
+		h.pub, h.pubKey, h.fund = h.w, h.signer.Identity, h.signer
 		c.notef("this home writes its chains under its identity key %s; a new home writes them under a publisher key that does not name the identity", h.st.Identity)
 	} else {
-		if h.pub, h.pubKey, err = publisherKey(ctx, h.w); err != nil {
+		if h.pub, h.pubKey, err = publisherKey(ctx, h.w, cfg.Context); err != nil {
 			return fail(err)
 		}
 		pk := hex.EncodeToString(h.pubKey.Compressed())
 		if h.st.Publisher != "" && h.st.Publisher != pk {
-			return fail(fmt.Errorf("%s names publisher key %s, and this wallet gives %s", statePath(dir), h.st.Publisher, pk))
+			return fail(fmt.Errorf("%s names publisher key %s, and this wallet gives %s for %s: the wallet or the home's context changed", statePath(dir), h.st.Publisher, pk, contextName(cfg.Context)))
 		}
 		h.st.Publisher = pk
+		h.fund = h.signer
+		if cfg.Context != "" {
+			h.fund = &bwallet.Signer{Interface: h.pub, Identity: h.pubKey, Originator: Originator, Mainnet: h.signer.Mainnet, Profile: Profile}
+		}
 	}
 	if err := h.reconcile(); err != nil {
 		return fail(err)
@@ -429,35 +453,52 @@ func (h *home) save() error {
 // genesis is the publisher key as a record names it.
 func (h *home) genesis() []byte { return h.pubKey.Compressed() }
 
-// publisherProtocol and publisherKeyID name the HMAC the publisher key is
-// made from.
+// publisherProtocol, publisherKeyID and publisherMessage name the HMAC the
+// publisher key of a home with no context is made from. They are older
+// than bcommon's context keys and stay as they are: a home made under them
+// keeps its key.
 var publisherProtocol = wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryAppAndCounterparty, Protocol: "bdns publisher"}
 
-const publisherKeyID = "1"
+const (
+	publisherKeyID   = "1"
+	publisherMessage = "bdns publisher key v1"
+)
+
+// contextLabel is the context key label of a home's context.
+func contextLabel(name string) (string, error) {
+	return contextkey.Label("bdns", "zone", name)
+}
+
+// contextName says which key a home's publisher key is, for a message.
+func contextName(name string) string {
+	if name == "" {
+		return "a home with no context"
+	}
+	return "context " + name
+}
 
 // publisherKey is the key a home's chains are written under: a private key
 // made from an HMAC the wallet computes under its own root, so the wallet
 // alone makes it again and nobody without the root can tie it to the
-// identity. Every lock and signature of a chain is derived from it with
+// identity. With a context it is the wallet's context key
+// bdns/zone/<context>; with none it is the one key a wallet gives every
+// such home. Every lock and signature of a chain is derived from it with
 // BRC-42 as the specification says; the identity appears in no chain.
-func publisherKey(ctx context.Context, w wallet.Interface) (wallet.Interface, *ec.PublicKey, error) {
-	res, err := w.CreateHMAC(ctx, wallet.CreateHMACArgs{
-		EncryptionArgs: wallet.EncryptionArgs{ProtocolID: publisherProtocol, KeyID: publisherKeyID,
-			Counterparty: wallet.Counterparty{Type: wallet.CounterpartyTypeSelf}},
-		Data: []byte("bdns publisher key v1"),
-	}, Originator)
+func publisherKey(ctx context.Context, w wallet.Interface, name string) (wallet.Interface, *ec.PublicKey, error) {
+	var k *contextkey.Key
+	var err error
+	if name == "" {
+		k, err = contextkey.From(ctx, w, Originator, publisherProtocol, publisherKeyID, []byte(publisherMessage))
+	} else {
+		var label string
+		if label, err = contextLabel(name); err == nil {
+			k, err = contextkey.Derive(ctx, w, Originator, label)
+		}
+	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("the publisher key (an HMAC from the wallet): %w", err)
+		return nil, nil, fmt.Errorf("the publisher key: %w", err)
 	}
-	key, pub := ec.PrivateKeyFromBytes(res.HMAC[:])
-	if key == nil || key.D.Sign() == 0 || key.D.Cmp(ec.S256().Params().N) >= 0 {
-		return nil, nil, errors.New("the publisher key: the wallet's HMAC is not a private key")
-	}
-	pw, err := wallet.NewProtoWallet(wallet.ProtoWalletArgs{Type: wallet.ProtoWalletArgsTypePrivateKey, PrivateKey: key})
-	if err != nil {
-		return nil, nil, err
-	}
-	return &bwallet.Embedded{ProtoWallet: pw, Originator: Originator}, pub, nil
+	return k.Wallet, k.Public, nil
 }
 
 // feePolicy is the fee policy in force, read once.
@@ -553,7 +594,8 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	settle := fs.String("settle", "", "the settlement leg: arcade:main, arcade:test, arcade:URL, arc:URL, rpc:URL or tcp:host:port (default the network's public arcade)")
 	hdr := fs.String("headers", "", "the header source proofs are checked against (default woc:<network>)")
 	hosts := fs.String("hosts", "", "overlay hosts, comma separated")
-	walletURL := fs.String("wallet", "", "a BRC-100 wallet on this machine that holds the identity (default: a key file in the home)")
+	walletURL := fs.String("wallet", "", "a BRC-100 wallet on this machine that holds the identity: a wallet wire URL, or json+http://127.0.0.1:3321 for a desktop wallet application (default: a key file in the home)")
+	contextFlag := fs.String("context", "", "this home's context, such as the zone's domain: the publisher key is then the wallet's key for it and no other home's (default: the one key a wallet gives every home with no context)")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -578,7 +620,7 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 		return err
 	}
 	defer unlock()
-	cfg := &Config{Network: *network, Chain: *chain, Settle: *settle, Headers: *hdr, Hosts: splitList(*hosts), WalletURL: *walletURL, Pool: defaultDepths}
+	cfg := &Config{Network: *network, Chain: *chain, Settle: *settle, Headers: *hdr, Hosts: splitList(*hosts), WalletURL: *walletURL, Context: strings.ToLower(*contextFlag), Pool: defaultDepths}
 	_, statErr := os.Stat(configPath(dir))
 	if statErr == nil {
 		if cfg, err = loadConfig(dir); err != nil {

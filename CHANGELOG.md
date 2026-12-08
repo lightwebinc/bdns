@@ -5,6 +5,26 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-08
+
+### Added
+
+- `context` in `config.json`, set by `bdns init -context NAME`. A home with
+  a context writes its chains under the wallet's context key for
+  `bdns/zone/<context>` (bcommon `contextkey`), so two homes on one wallet
+  write under keys only the wallet can tie together. A wallet gave every
+  home the same publisher key before, whatever the home; a home with no
+  context still gets that key, unchanged, and keeps its chains. A home with
+  a context also holds its coin under the context's key, so its fund
+  address is its own.
+- `wallet_url` and `-guard` take `json+http://127.0.0.1:3321`: a desktop
+  wallet application reached over the JSON form of the BRC-100 interface
+  (bcommon `jsonwallet`). A plain `http` URL is the wallet wire, as before.
+
+### Changed
+
+- bcommon v0.49.0 (was v0.46.1).
+
 ## 0.9.0 - 2026-12-08
 
 ### Added

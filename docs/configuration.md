@@ -154,7 +154,8 @@ check refuses, makes every command exit 2 and name the file.
 | `headers` | `woc:<network>` on `main` and `test` | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL`, `arcade:URL`, `wallet:URL` (a BRC-100 wallet's HTTP interface: the headers the wallet itself follows), or the base URL of a native source | another form: refused. On `regtest` with none: refused. A source for another chain: proofs do not verify, and reads exit 6 |
 | `arcade_key` | none | the bearer token sent to an `arcade:` or `arc:` leg | the leg refuses what is sent |
 | `rpc_user`, `rpc_pass_file` | none | the user of an `rpc:` leg, and a file that holds its password | a file that cannot be read: refused |
-| `wallet_url` | none: the identity is a key file in the home | a BRC-100 wallet on this machine that holds the identity. Only the coin is then kept in the home | not `localhost` or a loopback address: refused |
+| `wallet_url` | none: the identity is a key file in the home | a BRC-100 wallet on this machine that holds the identity: a plain `http` URL is a service wallet on the wallet wire, `json+http://127.0.0.1:3321` a desktop wallet application's JSON interface. Only the coin is then kept in the home | not `localhost` or a loopback address: refused |
+| `context` | none: the publisher key a wallet gives every home with no context | set by `init -context`. The publisher key is the wallet's context key for `bdns/zone/<context>` ([command.md](command.md) section 1) | not a label segment: refused. Changed after the home has written: every command exits 1, `the wallet or the home's context changed`. Set on a home that writes under its identity key: refused |
 | `guard` | none | where the guard key is when `-guard` names none: a key file or a loopback wallet URL ([command.md](command.md) section 4, guard) | a file that is a symbolic link, is readable by group or others, or does not hold 64 hexadecimal digits: the command exits 2 |
 | `lapse_seconds` | `21600` (6 hours) | how long a state this home publishes is believed before it mines. Each new state carries the time it was built plus this | `0` reads as the default. Too short for the state to mine in: hosts and renderers go back to the state before it until they learn that it mined ([limits.md](limits.md) section 3) |
 | `lock_wait_seconds` | `60` | how long a command waits for a home another `bdns` process holds | `0` reads as the default. Past it the command exits 1: `the home is in use by another bdns process` |
@@ -239,6 +240,7 @@ the code.
 | | `-network` | `main` | `main`, `test` or `regtest` |
 | | `-chain`, `-settle`, `-headers` | section 2.2 | written to `config.json` |
 | | `-wallet` | none | written as `wallet_url` |
+| | `-context` | none | written as `context`, lowercased |
 | `fund` | `-txid` | none | take a mined payment to the fund address by its txid |
 | | `-beef` | none | take a payment handed over as BEEF: a file, or `-` for standard input |
 | | `-refuse-unmined` | off | with `-beef`, take a mined payment only |

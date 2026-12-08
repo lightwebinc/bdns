@@ -405,7 +405,7 @@ func (h *home) reconcile() error {
 
 // payer rebuilds a wallet coin's parent, with its proof.
 func (h *home) payer(ctx context.Context) *producer.Payer {
-	return &producer.Payer{Pool: h.coin, Keys: map[string]*bwallet.Signer{h.signer.IdentityHex(): h.signer},
+	return &producer.Payer{Pool: h.coin, Keys: map[string]*bwallet.Signer{h.fund.IdentityHex(): h.fund},
 		Settler: h.view.Settler, Chain: h.view.Chain, Async: true, Fees: h.feePolicy(ctx), Tip: h.height(ctx)}
 }
 
@@ -424,9 +424,9 @@ func (h *home) feeInput(ctx context.Context, coin bwallet.Output) (mint.Input, e
 	if parent.MerklePath, err = chaintoken.Minimal(parent.MerklePath, *parent.TxID()); err != nil {
 		return mint.Input{}, fmt.Errorf("wallet output %s: its proof: %w", coin.Outpoint(), err)
 	}
-	unlock := h.signer.FundUnlocker()
+	unlock := h.fund.FundUnlocker()
 	if coin.Derivation != nil {
-		unlock = h.signer.DerivedUnlocker(coin.Derivation)
+		unlock = h.fund.DerivedUnlocker(coin.Derivation)
 	}
 	return mint.Input{Tx: parent, Vout: coin.Vout, Unlocker: unlock}, nil
 }
@@ -453,7 +453,7 @@ func (h *home) lotLock(ctx context.Context, kind string) (*script.Script, error)
 	case lotHost:
 		return carrier.FundingLock(ctx, h.pub, Originator, recordParams(zonerec.KeyIDHost))
 	}
-	return h.signer.FundScript()
+	return h.fund.FundScript()
 }
 
 // refused reports a settlement leg's answer that these bytes never mine.
@@ -627,7 +627,7 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 		return nil, err
 	}
 	if best == nil || best.Satoshis < total+room {
-		addr, _ := h.signer.FundAddress(h.cfg.Network == "main")
+		addr, _ := h.fund.FundAddress(h.cfg.Network == "main")
 		return nil, failf(exitPool, "the wallet has no mined coin of %d satoshis to build the pool from: pay %s, then bdns fund -txid or -beef\n  %s",
 			total+room, addr, strings.Join(h.depthLines(ctx), "\n  "))
 	}
@@ -682,7 +682,7 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 	}
 	// The fee is measured on the signed transaction with its change output;
 	// change under the dust threshold is left to the fee.
-	change, err := h.signer.FundScript()
+	change, err := h.fund.FundScript()
 	if err != nil {
 		return back(err)
 	}
@@ -805,11 +805,11 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 					return usagef("%s is this home's own split: its outputs enter the wallet when it mines", s.Txid)
 				}
 			}
-			res, err = h.view.FundTxid(ctx, h.signer, h.coin, *txid)
+			res, err = h.view.FundTxid(ctx, h.fund, h.coin, *txid)
 		} else {
 			var raw []byte
 			if raw, err = chaincfg.ReadBEEF(*beef, c.stdin); err == nil {
-				res, err = h.view.FundBEEF(ctx, h.signer, h.coin, raw, *refuse)
+				res, err = h.view.FundBEEF(ctx, h.fund, h.coin, raw, *refuse)
 			}
 		}
 		if errors.Is(err, chaincfg.ErrUnmined) {
@@ -828,7 +828,7 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 		if h.view.RPC == nil || h.view.Asset == nil || h.cfg.Network != "regtest" {
 			return usagef("fund -blocks is coinbase: only on a regtest chain you run, with settle rpc:URL and chain asset:URL")
 		}
-		n, _, err := bwallet.FundFromCoinbase(ctx, h.signer, h.coin, h.view.RPC, h.view.Asset, *blocks, 50)
+		n, _, err := bwallet.FundFromCoinbase(ctx, h.fund, h.coin, h.view.RPC, h.view.Asset, *blocks, 50)
 		if err != nil {
 			return err
 		}
@@ -843,7 +843,7 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 				return errors.New("the header source does not answer the chain's height")
 			}
 		}
-		n, err := bwallet.Rescan(ctx, h.signer, h.coin, h.view.Asset, uint32(*from), top) //nolint:gosec // a block height
+		n, err := bwallet.Rescan(ctx, h.fund, h.coin, h.view.Asset, uint32(*from), top) //nolint:gosec // a block height
 		if err != nil {
 			return err
 		}
@@ -872,7 +872,7 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	addr, err := h.signer.FundAddress(h.cfg.Network == "main")
+	addr, err := h.fund.FundAddress(h.cfg.Network == "main")
 	if err != nil {
 		return err
 	}

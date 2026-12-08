@@ -48,7 +48,7 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 		return h.shallow(ctx, lotFees, fees)
 	}
 	policy := h.feePolicy(ctx)
-	change, err := h.signer.FundScript()
+	change, err := h.fund.FundScript()
 	if err != nil {
 		return err
 	}
@@ -307,7 +307,7 @@ func (h *home) confirm(ctx context.Context, id string, c *Chain) (bool, []hostLi
 		// Its change is the wallet's, and proven. The token is recorded
 		// mined only once the change is in the wallet.
 		bump := funding.BumpHex(mp)
-		fund, err := h.signer.FundScript()
+		fund, err := h.fund.FundScript()
 		if err != nil {
 			return false, nil, err
 		}
