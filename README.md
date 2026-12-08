@@ -71,10 +71,13 @@ $ make docker-build   # the image, built locally
 | If you want to | Read |
 | --- | --- |
 | Try it on one machine | [QUICKSTART.md](QUICKSTART.md) |
+| Run a zone step by step, with costs and troubleshooting | [docs/user-guide.md](docs/user-guide.md) |
 | Publish a zone, change its records and read them back | [docs/command.md](docs/command.md) |
 | Serve a site behind a publisher's name | [docs/command.md](docs/command.md) section 5 |
 | Run the renderer beside a DNS server | [docs/render.md](docs/render.md) |
 | Follow a zone's changes from another program | [docs/follow.md](docs/follow.md) |
+| Look up a setting, its default and what a wrong value does | [docs/configuration.md](docs/configuration.md) |
+| See every bound, every refusal label and what is not built | [docs/limits.md](docs/limits.md) |
 | Implement a compatible publisher, host or renderer | [docs/spec.md](docs/spec.md) |
 | See what changed in a release | [CHANGELOG.md](CHANGELOG.md) |
 

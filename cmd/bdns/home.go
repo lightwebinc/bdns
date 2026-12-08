@@ -543,13 +543,14 @@ const initSynopsis = `init -hosts URLS [-network main|test|regtest] [flags]
 
 Create the home: the identity's wallet and config.json. An existing wallet
 is kept; an existing config.json is not overwritten. Back up the home: the
-wallet is the identity every chain it mints is signed with.`
+wallet is the identity, and the key every chain is signed under is derived
+from it.`
 
 func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	fs := c.flagSet("init", initSynopsis)
 	network := fs.String("network", "main", "main, test, or regtest (a chain you run)")
 	chain := fs.String("chain", "", "the chain view: woc:main, woc:test or asset:URL (default woc:<network>)")
-	settle := fs.String("settle", "", "the settlement leg: arcade:URL, arc:URL or rpc:URL (default the network's public arcade)")
+	settle := fs.String("settle", "", "the settlement leg: arcade:main, arcade:test, arcade:URL, arc:URL, rpc:URL or tcp:host:port (default the network's public arcade)")
 	hdr := fs.String("headers", "", "the header source proofs are checked against (default woc:<network>)")
 	hosts := fs.String("hosts", "", "overlay hosts, comma separated")
 	walletURL := fs.String("wallet", "", "a BRC-100 wallet on this machine that holds the identity (default: a key file in the home)")

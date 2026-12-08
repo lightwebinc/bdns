@@ -52,7 +52,7 @@ An unknown key is refused.
 | `network` | `main`, `test` or `regtest` | set by `init` |
 | `pool` | the pool's depths, section 3 | section 3 |
 | `rpc_pass_file`, `rpc_user` | the credentials of an `rpc:` leg | none |
-| `settle` | the settlement leg: `arcade:URL`, `arc:URL` or `rpc:URL` | the network's public arcade |
+| `settle` | the settlement leg: `arcade:main`, `arcade:test`, `arcade:URL`, `arc:URL`, `rpc:URL` or `tcp:host:port` | the network's public arcade |
 | `wallet_url` | a BRC-100 wallet on this machine that holds the identity | none: a key file in the home |
 
 A regtest chain has no public services: it names `chain`, `settle` and
@@ -621,8 +621,13 @@ funding and never waits for a block. A web host's `config.json`
 sets their depths:
 
 ```json
-{"pool": {"attach": 64, "host": 8}}
+{"pool": {"chain_sats": 1000, "fee_sats": 1000, "fees": 8,
+          "leaves_origin": 16, "leaves_record_set": 16,
+          "origins": 2, "record_sets": 1, "attach": 64, "host": 8}}
 ```
+
+A `pool` block replaces the defaults whole: a key left out is 0, and a
+block without `chain_sats` and `fee_sats` is refused.
 
 A member is written again about every 30 minutes, so one name takes about
 48 attach outputs a day, and a host record 2 host outputs a day for each

@@ -1,0 +1,410 @@
+# Configuration
+
+Every setting of bdns, read from the code. bdns has three places where
+settings live, and they do not overlap:
+
+| Part | Where its settings are | Section |
+| --- | --- | --- |
+| the overlay module (`module/`), mounted by an overlay host | the host's environment | 1 |
+| the `bdns` command, a publisher's or a web host's tool | a home directory, `config.json` in it, and flags | 2 |
+| `bdns render`, the renderer | one JSON file named by `-config` | 3 |
+
+`bdns follow` has flags only (section 4). The two development commands,
+`devchain` and `devhost`, are in section 5.
+
+The commands and what they do are in [command.md](command.md) and
+[render.md](render.md). The bounds that no setting changes are in
+[limits.md](limits.md).
+
+## 1. The overlay module
+
+A Go overlay host mounts the module and hands it the host's environment.
+The module reads five variables. A value it cannot use stops the module
+from mounting: the factory returns the error, and the host decides what a
+failed module means.
+
+| Variable | Default | Meaning | When it is wrong |
+| --- | --- | --- | --- |
+| `BDNS_ZONES` | none | the chains this host carries: identifiers of record sets and origins, each 64 lower-case hexadecimal digits, comma separated. Each is one topic, `tm_bdns_<28 letters>`. An identifier named twice counts once | upper-case digits or another length: `BDNS_ZONES: "..." is not an identifier, 64 lower-case hex digits`. More than 4,096: refused. Two identifiers whose first 16 bytes agree share a topic and are refused. Empty: the module mounts with no topic, and `ls_bdns` answers for no chain |
+| `BDNS_HEADERS_URL` | none | the header source every proof is checked against: the base URL of a native source, one that answers `/v1/root/<height>` and `/v1/tip` (an overlay bridge, or `devchain`) | not an `http` or `https` URL: refused. The forms a home takes (`woc:main`, `bhs:URL` and the others) are not URLs and are refused here |
+| `OVERLAY_CHAIN_TRACKER_URL` | none | the host's own setting. The module uses it as the header source when `BDNS_HEADERS_URL` is empty and this is an `http` or `https` URL | neither is usable: `BDNS_HEADERS_URL is required` |
+| `BDNS_MAX_BEEF` | `262144` | the largest submission the module reads, in bytes | not a whole number, or below 262144: refused. A larger value admits nothing more: a state token, a leaves piece and a record carrier are each bounded at 196,608 bytes whatever this is ([limits.md](limits.md) section 2) |
+| `OVERLAY_SYNC_PEERS` | none | the host's own setting, read only to refuse it: entries separated by `;`, each `topic=...` | an entry that names a topic starting `tm_bdns_` is refused. A bdns topic is never synchronized as unspent outputs: a state is admitted only after the state before it and its leaves |
+
+A source that is wrong but answers is not noticed at start. A proof that
+does not verify against it is refused with the label `unmined`, which a
+host answers "send it again" ([limits.md](limits.md) section 4). A
+renderer and a publisher should name the same chain's headers as the host.
+
+Two more things an overlay host sets for bdns are the host's own, not the
+module's. With topics on demand, `bdns render` asks the engine for
+`OVERLAY_TOPICS` and `BDNS_ZONES` itself ([render.md](render.md) section
+3). Without, the operator lists every origin and record set in
+`BDNS_ZONES` and their topics in the engine's `OVERLAY_TOPICS`.
+`bdns create` prints the `BDNS_ZONES` value for a new zone.
+
+Fixed in the module, with no setting:
+
+| What | Value |
+| --- | --- |
+| how often records past their expiry are dropped, and their carriers deleted from the host's storage | every 10 seconds |
+| how often the host's storage is asked whether an unmined latest state has mined | at most every 30 seconds for each chain |
+| the module's name in a host's module list | `bdns` |
+| the lookup service | `ls_bdns` |
+
+The module keeps no state of its own on disk: it rebuilds its index from
+the host's storage at start.
+
+### Metrics
+
+The module registers these with the host. Each label value is preset at
+zero.
+
+| Metric | Labels | Counts |
+| --- | --- | --- |
+| `bdns_admitted_total` | `kind` | admissions: `record-set`, `origin`, `leaves`, `member`, `finding`, `challenge`, `host` |
+| `bdns_refused_total` | `reason` | refusals, by label ([limits.md](limits.md) section 4) |
+| `bdns_unrenderable_total` | `check` | states admitted and marked not renderable: `scope`, `renderer-type`, `cname`, `cut`, `no-name`, `member-rule`, `guard` |
+| `bdns_expired_total` | `kind` | records dropped at their expiry: `member`, `finding`, `challenge`, `host` |
+| `bdns_carriers_deleted_total` | `result` | carriers of replaced or expired records deleted from the host's storage: `ok`, `error` |
+| `bdns_lookups_total` | `kind` | questions: `state`, `log`, `leaves`, `proof`, `members`, `hosts`, `findings`, `challenges` |
+| `bdns_zones`, `bdns_states`, `bdns_pieces` | | gauges: chains carried, states kept, leaves pieces held |
+| `bdns_members`, `bdns_findings`, `bdns_challenges`, `bdns_hosts` | | gauges: live records of each kind |
+
+## 2. The bdns command
+
+### 2.1 The home
+
+Every command but `render` works in a home: one directory, mode 0700.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `-home DIR` | `$BDNS_HOME`, else `~/.bdns` | the home this command uses |
+| `BDNS_HOME` | none | the home when `-home` is not given. It is the only environment variable the command reads |
+
+A command run on a directory with no `config.json` exits 2:
+`no home at DIR: bdns init creates it`.
+
+| Path | Holds | Made by |
+| --- | --- | --- |
+| `config.json` | the settings of section 2.2 | `bdns init` |
+| `wallet/identity.json` | the identity key, when the home holds it | `bdns init` |
+| `wallet/wallet.json` | the wallet's coin | `bdns init`, `bdns fund` |
+| `state.json` | the pool, the chains this home writes with their domains, a web host's host record and the records it renews | `bdns fund` and every later command that changes it |
+| `objects/` | each state's leaves object, named by its SHA-256 | a publishing command |
+| `pieces/` | the carriers of the latest two states' leaves pieces, and those `confirm -repiece` made | a publishing command |
+| `records/` | a web host's: the latest carrier of each record it renews | `bdns member`, `host`, `challenge`, `finding` |
+| `lock` | held by the process that has the home open | any command |
+
+One process at a time opens a home for writing. Files are written with
+mode 0600. A home holds spend state: use it from one machine at a time,
+and back it up ([command.md](command.md) section 1).
+
+### 2.2 config.json
+
+One JSON object. `bdns init` writes it once and never overwrites it:
+later changes are made by editing the file. An unknown key, or a value a
+check refuses, makes every command exit 2 and name the file.
+
+| Key | Default | Meaning | When it is wrong |
+| --- | --- | --- | --- |
+| `network` | set by `init -network` (`main`) | `main`, `test` or `regtest`: the fund address form and the defaults below | another value: `network is main, test or regtest` |
+| `hosts` | set by `init -hosts` | the overlay hosts, `http` or `https` URLs. Every state and record is submitted to each. A read asks them in order and takes the first that answers | not a URL: refused. Empty: a publish is built, sent for mining and submitted nowhere (`config.json names no overlay host`), and a read exits 2. A host that takes submissions but does not answer `ls_bdns` cannot be read from: name one that does, or read with `-host` |
+| `chain` | `woc:<network>` on `main` and `test` | the chain view, where transactions, proofs and spends are read: `woc:main`, `woc:test` or `asset:URL` (a node's asset API) | on `regtest` with none: `a regtest chain has no public chain view: set chain asset:URL` |
+| `settle` | `arcade:<network>` on `main` and `test`, a public arcade | the settlement leg tokens and splits are sent to for mining: `arcade:main`, `arcade:test`, `arcade:URL`, `arc:URL` or `rpc:URL` (a node) | another form: refused. On `regtest` with none: refused, set `rpc:URL` |
+| `headers` | `woc:<network>` on `main` and `test` | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL`, `arcade:URL`, or the base URL of a native source | another form: refused. On `regtest` with none: refused. A source for another chain: proofs do not verify, and reads exit 6 |
+| `arcade_key` | none | the bearer token sent to an `arcade:` or `arc:` leg | the leg refuses what is sent |
+| `rpc_user`, `rpc_pass_file` | none | the user of an `rpc:` leg, and a file that holds its password | a file that cannot be read: refused |
+| `wallet_url` | none: the identity is a key file in the home | a BRC-100 wallet on this machine that holds the identity. Only the coin is then kept in the home | not `localhost` or a loopback address: refused |
+| `guard` | none | where the guard key is when `-guard` names none: a key file or a loopback wallet URL ([command.md](command.md) section 4, guard) | a file that is a symbolic link, is readable by group or others, or does not hold 64 hexadecimal digits: the command exits 2 |
+| `lapse_seconds` | `21600` (6 hours) | how long a state this home publishes is believed before it mines. Each new state carries the time it was built plus this | `0` reads as the default. Too short for the state to mine in: hosts and renderers go back to the state before it until they learn that it mined ([limits.md](limits.md) section 3) |
+| `lock_wait_seconds` | `60` | how long a command waits for a home another `bdns` process holds | `0` reads as the default. Past it the command exits 1: `the home is in use by another bdns process` |
+| `pool` | section 2.3 | the pool's depths | section 2.3 |
+| `fee` | section 2.4 | the miner fee policy | section 2.4 |
+
+`init` checks the same rules before it writes the file, so a regtest home
+names `-chain`, `-settle` and `-headers`:
+
+```console
+$ bdns init -network regtest -chain asset:http://127.0.0.1:8480 \
+    -settle rpc:http://127.0.0.1:8480/rpc -headers http://127.0.0.1:8480 \
+    -hosts http://127.0.0.1:8481
+```
+
+The public services a `main` or `test` home defaults to are WhatsOnChain
+(`woc:`) for the chain view and the headers, and a public arcade for
+settlement. Each is a setting. Every proof is checked against the header
+source whichever chain view gave it. What cannot be checked is a chain
+view's word that an output is unspent.
+
+### 2.3 The pool block
+
+`bdns fund` builds the pool to these depths in one transaction, a split
+([command.md](command.md) section 3). `init` writes the defaults.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `record_sets` | `1` | record set chain outputs kept ready: one for each new record set |
+| `origins` | `2` | origin chain outputs: one for each new origin |
+| `leaves_record_set` | `16` | record set leaves outputs: one for each 128 KiB of a published state's leaves object |
+| `leaves_origin` | `16` | origin leaves outputs, the same for an origin's own leaves |
+| `fees` | `8` | fee coins: one pays for each state after a chain's first |
+| `attach` | `0` | a web host's: one for each member, finding or challenge written or renewed |
+| `host` | `0` | a web host's: one for each host record written or renewed |
+| `chain_sats` | `1000` | satoshis a chain output holds: a first token's satoshi and its fee |
+| `fee_sats` | `1000` | satoshis a fee coin holds |
+
+A leaves, attach or host output holds 1 satoshi. That is fixed.
+
+| Wrong value | Result |
+| --- | --- |
+| a negative depth | `pool: a depth is not negative` |
+| depths that add up to more than 1000 | `pool: N outputs, at most 1000` |
+| `chain_sats` below 200 or `fee_sats` below 100 | `pool: chain_sats is at least 200 and fee_sats at least 100` |
+| every key absent or zero | read as the defaults above, not as an empty pool |
+| a block that names some keys and leaves out `chain_sats` or `fee_sats` | refused, as those then read as 0. Keep every key `init` wrote |
+| a depth too low for the work | the command that needs an output exits 4 and prints the depths; `bdns fund` builds more |
+
+The depth flags of `bdns fund` (section 2.5) replace a depth for one run
+and are held to the same checks.
+
+### 2.4 The fee block
+
+Optional. Absent, a transaction pays 100 satoshis per 1,000 bytes, at
+least 100 satoshis, and change under 100 satoshis goes to the fee.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `rate` | `{"satoshis": 100, "bytes": 1000}` | the miner fee rate |
+| `floor` | `100` | the least fee one transaction pays, in satoshis |
+| `dust` | `100` | the least change kept as an output, in satoshis |
+| `max_rate` | `{"satoshis": 100, "bytes": 1000}` | the most the rate may be; a rate above it is lowered to it |
+| `max_tx` | none | the most fee one transaction may pay, in satoshis |
+| `source` | `static` | `static`, the rates above, or `arc`: the policy a broadcaster publishes |
+| `policy_urls` | the `settle` leg, when it is `arcade:` or `arc:` | with `source` `arc`, the broadcasters whose policy is read |
+| `min_rate` | `{"satoshis": 100, "bytes": 1000}` | with `source` `arc`, the least a live rate is taken as |
+
+A `source` that is neither, or `arc` with no `policy_urls` and an `rpc:`
+leg, is refused when the home is opened.
+
+### 2.5 Flags
+
+Flags come before arguments. Every command below also takes `-home`
+(section 2.1) and `-h`. What each command does, and what its arguments
+are, is in [command.md](command.md) section 4; the flag lists there match
+the code.
+
+| Command | Flag | Default | Meaning |
+| --- | --- | --- | --- |
+| `init` | `-hosts` | none; required for a new home | overlay hosts, comma separated |
+| | `-network` | `main` | `main`, `test` or `regtest` |
+| | `-chain`, `-settle`, `-headers` | section 2.2 | written to `config.json` |
+| | `-wallet` | none | written as `wallet_url` |
+| `fund` | `-txid` | none | take a mined payment to the fund address by its txid |
+| | `-beef` | none | take a payment handed over as BEEF: a file, or `-` for standard input |
+| | `-refuse-unmined` | off | with `-beef`, take a mined payment only |
+| | `-blocks` | `0` | regtest only, with `settle` `rpc:URL` and `chain` `asset:URL`: blocks to mine to the fund address |
+| | `-from`, `-to` | `0`; `-to` defaults to the tip | regtest only: block heights to take coinbase from |
+| | `-no-split` | off | take the payment and build nothing |
+| | `-wait` | `0`: do not wait | wait this long for the split's block; exit 3 if it has none by then |
+| | `-record-sets`, `-origins`, `-leaves-record-set`, `-leaves-origin`, `-fees`, `-attach`, `-host` | the `pool` block | a depth for this run |
+| `pool` | `-json` | off | print one JSON object |
+| `create` | `-domain` | none | the origin's domain, kept in the home only |
+| | `-recovery` | none | a public key, 66 hexadecimal digits; its SHA-256 goes in the origin |
+| `origin add` | `-zone` | the one record set the home holds | the record set |
+| | `-domain`, `-recovery` | none | as `create` |
+| | `-wait` | `0` | wait this long for the record set's latest state to mine |
+| `set`, `delete`, `import`, `grant`, `advert`, `bind` | `-zone` | the one record set the home holds | the record set: its identifier, or an origin's domain |
+| | `-origin` | none | write an origin's own leaves; takes no `-zone` and no `-scope` |
+| | `-scope` | none | write a record set leaf only one origin answers |
+| | `-wait` | `0` | wait this long for the latest state to mine; without it the command exits 3 |
+| | `-guard` | `guard` in `config.json` | the guard key for a protected change |
+| `import` | `-domain` | the domain the home keeps | the domain the file is for |
+| `grant` | `-org`, `-hall` | none | a borg organization's identity key and its hall; they go together |
+| | `-drop` | off | take keys, or with `-org` the organization, off the grant; with neither, remove the member rule |
+| `bind` | `-ttl` | `300` | the binding's TTL in seconds |
+| | `-drop` | off | remove the binding |
+| `guard set`, `guard drop` | `-zone`, `-origin`, `-wait`, `-guard` | as `set` | no `-scope`: a guard is a chain's |
+| `confirm` | `-zone`, `-origin` | every chain of the home | one chain |
+| | `-wait` | `0` | wait this long for a block |
+| | `-repiece` | off | mint an earlier state's leaves pieces again for a host that lacks them, one leaves output each |
+| `show`, `log`, `follow`, `prove` | `-zone`, `-origin` | the one record set the home holds | the chain to read |
+| | `-host` | `hosts` in `config.json`, in order | the one overlay host to ask |
+| `show`, `pool` | `-json` | off | one JSON object |
+| `log` | `-from` | `0` | the first seq to print |
+| | `-json` | off | one JSON object a line |
+| `follow` | `-from`, `-interval`, `-once` | `0`, `30s`, off | section 4 |
+| `prove` | `-scope` | none | the leaf's scope: an origin |
+| | `-out`, `-state-out` | none | write the proof's bytes, and the state token's BEEF, to files |
+| | `-verify`, `-state` | none | check a kept proof against a kept state; needs no home |
+| `host` | `-addr` | none; required the first time | the server's addresses, comma separated |
+| | `-port` | `443` | the HTTPS port |
+| | `-alpn`, `-ca`, `-account`, `-methods`, `-location` | none | ALPN protocols, the certificate authority's CAA domain, the account URI there, ACME validation methods, an IATA metro code |
+| | `-force` | off | write the record again although it is live, unchanged and not due |
+| | `-drop` | off | stop renewing the host record |
+| `member` | `-host` | this home's publisher key | another host's key |
+| | `-force`, `-drop` | off | as `host` |
+| `challenge` | `-force`, `-drop` | off | as `host` |
+| `keep` | `-interval` | `30s` | the time between passes |
+| | `-once` | off | run one pass and exit; exit 7 when a host did not take a record |
+| `render` | `-config` | none; required | the renderer's configuration file (section 3) |
+| | `-once` | off | render every zone once and exit 1 when a zone was not rendered |
+
+`guard new FILE` and `finding ZONE NAME HOST` take no flag of their own.
+A duration is written as Go writes one: `30s`, `10m`, `2h`.
+
+Exit codes are in [command.md](command.md) section 2.
+
+## 3. The renderer
+
+`bdns render -config FILE` reads one JSON file. It takes no home and
+reads no environment variable. An unknown key or a refused value stops it
+at start with exit 2 and the file's name. A change of the file takes a
+restart. What each key does is in [render.md](render.md) section 1; this
+table adds the bounds and what a wrong value does.
+
+### 3.1 Top level
+
+| Key | Default | Bounds | When it is wrong |
+| --- | --- | --- | --- |
+| `hosts` | none; required | one or more `http` or `https` URLs | empty, or not a URL: refused |
+| `headers` | none; required | the forms of `headers` in section 2.2 | another form: refused. The wrong chain's: every zone is `verify` |
+| `network` | what `headers` implies | `main`, `test`, `regtest` | another value: refused |
+| `chain` | none | `woc:main`, `woc:test`, `asset:URL` | another form: refused. Absent: a chain whose first token a host took mined is not rendered, and `members.org` is refused |
+| `engine.url` | none | an `http` or `https` URL | not a URL: refused. Absent: the operator names the topics in the engine's own settings |
+| `engine.ask_ttl_seconds` | `600` | 10 to 604800 | outside: refused. Set without `engine.url`: refused. Above the engine's own bound: the engine refuses each ask, logged as `ENGINE REFUSED` |
+| `zones` | none; required | 1 to 2,048 entries | none, or more: refused |
+| `backends` | none; required | one or more | none: refused |
+| `refuse_file` | none | a path | a file that cannot be read at start: refused. Section 3.5 |
+| `listen` | none | `address:port` | not an address and a port: refused. Absent: no `/metrics` and no `/health` |
+| `poll_ms` | `2000` | at least 100 | below 100: refused |
+| `workers` | `8` | 1 to 256 | outside: refused |
+| `zone_timeout_seconds` | `30` | 1 to 3600 | outside: refused. Too low for a slow host: the zone is `unreachable` for the pass |
+| `members` | section 3.3 | | |
+
+`0` for `poll_ms`, `workers`, `zone_timeout_seconds` and
+`engine.ask_ttl_seconds` reads as the default.
+
+### 3.2 zones
+
+| Key | Default | Bounds | When it is wrong |
+| --- | --- | --- | --- |
+| `domain` | none; required | a lower-case domain of at least two labels, at most 240 bytes, with or without a trailing dot | not a domain, too long, or named twice: refused |
+| `origin` | none; required | 64 lower-case hexadecimal digits | malformed, or named by two zones: refused. A record set's identifier: the zone is `not-origin` |
+| `key` | none; required | the origin's genesis key, 66 hexadecimal digits | malformed: refused. Not the chain's genesis key: the zone is `key` and never rendered |
+| `record_set` | none | 64 lower-case hexadecimal digits, not the origin's | malformed: refused. Not the origin's `base`: the zone is `no-record-set` |
+| `soa.mname`, `soa.rname` | the first apex NS target, or `ns.<domain>`; `hostmaster.<domain>` | full domain names | not a domain: refused |
+| `soa.ttl`, `soa.refresh`, `soa.retry`, `soa.expire`, `soa.minimum` | `3600`, `3600`, `600`, `604800`, `300` | at most 2147483647 | above: refused. `0` reads as the default |
+
+`bdns create` and `bdns origin add` print a zone entry ready to paste, on
+the `renderer` line.
+
+### 3.3 members
+
+How a name with a member rule is answered ([render.md](render.md)
+section 5).
+
+| Key | Default | Bounds | When it is wrong |
+| --- | --- | --- | --- |
+| `ttl_seconds` | `60` | 1 to 60 | outside: refused |
+| `fresh_recheck` | `true` | `true`, `false` | |
+| `last_good_seconds` | `600` | 0 to 86400 | outside: refused. `0` answers nothing when every admitted server fails |
+| `allow_ranges` | none | CIDR ranges, either family | not a CIDR range: refused |
+| `challenge_port` | `80` | 1 to 65535 | outside: refused |
+| `checker` | none | an `http` or `https` URL on a loopback address, with a port, no path, no userinfo, no query, no fragment | any other: refused. Absent: every member name answers no member (`no-checker`) |
+| `checker_token_file` | none | a file not readable by group or others, not empty | a looser mode, an empty file, or set without `checker`: refused |
+| `checker_timeout_seconds` | `30` | 1 to 600 | outside: refused |
+| `org.hosts` | none | `http` or `https` URLs | not a URL: refused. Set without `chain`: refused. Absent: a grant that names an organization admits its listed keys only |
+| `org.allow_seconds` | half of `ttl_seconds`, at least 1 | 1 to `ttl_seconds` | outside, or set without `org.hosts`: refused |
+| `org.deny_seconds` | 10, or `allow_seconds` when that is less | 1 to `allow_seconds` | outside, or set without `org.hosts`: refused |
+| `org.timeout_seconds` | `10` | 1 to 120 | outside, or set without `org.hosts`: refused |
+
+### 3.4 backends
+
+| Key | Kind | Default | When it is wrong |
+| --- | --- | --- | --- |
+| `kind` | | none; required | not `knot` or `dnsmasq`: refused |
+| `dir` | `knot` | none; required | not an absolute path, or another back end's directory: refused. On a `dnsmasq` back end: refused |
+| `catalog` | `knot` | `false` | without it, a withdrawn zone stays loaded in a server that has it |
+| `catalog_zone` | `knot` | `bdns.catalog.invalid` | not a domain, also a configured zone, or set without `catalog`: refused |
+| `reload` | `knot` | `["knotc", "zone-reload"]` | `[]` runs nothing. A command that fails is run again after 1 second, doubling to a minute |
+| `reload_timeout_seconds` | `knot` | `60` | below 0 or above 3600: refused. `0` reads as the default |
+| `hostsdir` | `dnsmasq` | none; required | not an absolute path, or another back end's directory: refused. On a `knot` back end: refused |
+
+### 3.5 The refusal list
+
+`refuse_file` names the operator's deny list: what this renderer will not
+render. One entry a line, `kind:value`. Blank lines are skipped, and so
+is everything from a `#` on. The file is read again when its time or size
+changes.
+
+| Entry | Value | Refuses |
+| --- | --- | --- |
+| `origin:` | 64 hexadecimal digits | the zone of that origin |
+| `domain:` | a domain | that domain and every configured domain under it |
+| `key:`, `owner:` | a compressed public key, 66 hexadecimal digits | a zone whose pinned key, origin owner, or record set genesis key or owner is that key |
+| `site:` | a bweb site: its identifier, 64 hexadecimal digits, matches a binding | every name bound to that site answers no member |
+| `host:` | a domain | that one name answers no member |
+| `root:`, `sha256:` | 64 hexadecimal digits | nothing here; they are a web node's |
+| `h:` | 64 hexadecimal digits | any entry above, named by the SHA-256 of its text `kind:value` in lower case |
+
+| Wrong | Result |
+| --- | --- |
+| a line that is not an entry, or a line of 1,024 bytes or more | it refuses nothing. It is logged with its line number, counted in `bdns_render_refusal_list_problems`, and makes `render -once` exit 1. Every other line applies |
+| a file that cannot be read after start | the last list read stays in force, and that is reported the same way |
+
+The file has the format of the bweb web node's deny list, so one file can
+serve both on one host ([render.md](render.md) section 7). The overlay
+module has no deny list: a host carries the chains its operator names in
+`BDNS_ZONES` and no others.
+
+### 3.6 Fixed in the renderer
+
+| What | Value |
+| --- | --- |
+| how often the chain view is asked for one unmined token's proof | at most every 30 seconds |
+| addresses in one question to the local checker | at most 16 |
+| how long a server keeps its last verdict when the checker cannot judge | three times `ttl_seconds` |
+| output kept from one run of the reload command | 64 KiB |
+| a zone file's and a hosts file's mode | 0644 |
+
+## 4. The follower
+
+`bdns follow` prints a chain's changes as JSON lines for another program
+to read ([follow.md](follow.md)). It reads the home's `config.json` for
+its hosts, header source and chain view, takes no lock, and has no
+settings file of its own.
+
+| Flag | Default | Meaning | When it is wrong |
+| --- | --- | --- | --- |
+| `-zone`, `-origin` | the one record set the home holds | the chain | a home with several and none named: exit 2 |
+| `-host` | `hosts` in `config.json`, in order | the one host to ask | a host that does not answer: noted on standard error and asked again at the next interval |
+| `-from` | `0` | the first seq to print. The whole chain is verified from seq 0 whatever this is | |
+| `-interval` | `30s` | how often the host is asked | zero or less: exit 2 |
+| `-once` | off | print what the host holds now and stop | with it, any failure ends the command |
+
+A record set and each origin over it are separate chains: run one
+`follow` for each.
+
+## 5. The development commands
+
+`devchain` and `devhost` stand in for a chain and an overlay host on one
+machine ([QUICKSTART.md](../QUICKSTART.md)). They are for a laptop, never
+for a network.
+
+| Command | Flag | Default | Meaning |
+| --- | --- | --- | --- |
+| `devchain` | `-listen` | `:8080`, every interface | the address to serve on. Name a loopback address, as the quickstart does |
+| | `-height` | `700` | the height of the tip before anything is mined |
+| | `-journal` | none | a file every accepted RPC call is appended to, and replayed from at start |
+| | `-version` | | print the version and exit |
+| `devhost` | `-headers` | none; required | the header source, in the forms of `headers` in section 2.2 |
+| | `-listen` | `127.0.0.1:8481` | the address to serve on |
+| | `-network` | `regtest` | `main`, `test` or `regtest` |
+| | `-version` | | print the version and exit |
+
+`devhost` carries every chain it is sent, keeps everything in memory, and
+has no access control. It serves `/submit`, `/lookup` and `/healthz`.
+
+One variable is read by the tests only: `BDNS_TEST_KNOT=1` runs the back
+ends against real servers ([render.md](render.md) section 11).
