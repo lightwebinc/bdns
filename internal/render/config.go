@@ -479,7 +479,7 @@ func (c *Config) check() error {
 				b.Reload = &[]string{"knotc", "zone-reload"}
 			}
 			if b.ReloadTimeoutSeconds < 0 || b.ReloadTimeoutSeconds > 3600 {
-				return fmt.Errorf("backend %d: reload_timeout_seconds is from 1 to 3600", i)
+				return fmt.Errorf("backend %d: reload_timeout_seconds is 0 (the default, 60) or from 1 to 3600", i)
 			}
 		case "dnsmasq":
 			if b.Dir != "" || b.Catalog || b.CatalogZone != "" || b.Reload != nil || b.ReloadTimeoutSeconds != 0 {

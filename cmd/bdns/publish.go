@@ -462,7 +462,7 @@ func (h *home) report(lines []hostLine) error {
 		h.c.printf("host %s: %s: %s", l.host, l.what, l.text)
 	}
 	if failed > 0 {
-		return failf(exitHosts, "%d submission(s) were not taken; the state is kept, and bdns confirm sends it again", failed)
+		return failf(exitHosts, "%d submission(s) were not taken; what was built is kept: bdns confirm sends it again, bdns keep for a web host's records", failed)
 	}
 	if len(h.cfg.Hosts) == 0 {
 		h.c.notef("config.json names no overlay host: nothing was submitted")

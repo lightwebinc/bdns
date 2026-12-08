@@ -828,8 +828,8 @@ state's pieces and then its token in its mined shape.
 | Variable | Meaning |
 | --- | --- |
 | `BDNS_ZONES` | the identifiers of the record sets and origins the host carries, each 64 lower-case hexadecimal digits, comma separated; at most 4,096. Two identifiers that give one topic are refused |
-| `BDNS_HEADERS_URL` | a header source proofs are checked against; else `OVERLAY_CHAIN_TRACKER_URL` when it is an http or https URL |
-| `BDNS_MAX_BEEF` | the host's BEEF bound, at least 262,144 (the default) |
+| `BDNS_HEADERS_URL` | the http or https URL of a native header source (`/v1/root/<height>`, `/v1/tip`) proofs are checked against; else `OVERLAY_CHAIN_TRACKER_URL` when it is an http or https URL |
+| `BDNS_MAX_BEEF` | the largest submission the module reads, at least 262,144 (the default). A token, a piece and a record each keep their own bound of 196,608 |
 
 ### 12.7 Attached and host records
 

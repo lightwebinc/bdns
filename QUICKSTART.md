@@ -25,8 +25,8 @@ Debian and Ubuntu); without them, stop at step 5.
 **What this is not.** `devchain` has no proof of work and no peers:
 nothing it mines is money and its proofs mean nothing outside it.
 `devhost` keeps everything in memory, carries every zone it is sent and
-has no access control. Both listen on loopback and are for a laptop, never
-for a network. A real host is an overlay engine that mounts this
+has no access control. The quickstart runs both on loopback; they are for
+a laptop, never for a network. A real host is an overlay engine that mounts this
 repository's `module` package:
 [overlay-engine](https://github.com/lightwebinc/overlay-engine), whose own
 quickstart publishes a zone to the engine with `bdns`.
