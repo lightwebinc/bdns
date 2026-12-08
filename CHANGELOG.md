@@ -5,6 +5,20 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Added
+
+- The module's lookup service is an ordered replayer (bcommon
+  `module.Replayer`). An overlay engine that runs catch-up now repairs a host
+  that missed states of a chain from its peers: for each state above the
+  host's own, the leaves pieces it lacks and then the token, in `seq` order,
+  then the live members and the challenges, findings and host records. It
+  asks the peer's `ls_bdns` only the questions that already exist. See
+  [docs/configuration.md](docs/configuration.md) section 1, "Ordered replay".
+- `BDNS_CHAIN`, an optional chain view (`woc:main`, `woc:test`, `asset:URL`)
+  for the module. A replay reads a chain tree from it, the parent of a
+  chain's first token, so a host that holds nothing of a chain can be
+  leveled too. Without it, replay repairs every state but the first.
+
 ## 0.8.0 - 2026-12-08
 
 ### Changed

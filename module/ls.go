@@ -24,6 +24,7 @@ import (
 	"github.com/lightwebinc/bcommon/chaintoken"
 	bmodule "github.com/lightwebinc/bcommon/module"
 	"github.com/lightwebinc/bcommon/pushdrop"
+	"github.com/lightwebinc/bcommon/replay"
 
 	"github.com/lightwebinc/bdns/zonerec"
 )
@@ -164,6 +165,11 @@ type Service struct {
 	headers chaintracker.ChainTracker
 	now     func() time.Time
 	builds  atomic.Int64
+	// maxBEEF is the bound a replay holds a submission to before it answers
+	// it, zero for zonerec.DefaultMaxBEEF; trees is where a replay reads a
+	// chain tree, nil for nowhere. Both are set before the service is used.
+	maxBEEF int
+	trees   replay.TreeSource
 
 	mu       sync.Mutex
 	chains   map[[32]byte]*chain

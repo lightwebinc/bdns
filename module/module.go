@@ -8,6 +8,8 @@
 // | BDNS_HEADERS_URL          | a native header source proofs are checked against; else         |
 // |                           | OVERLAY_CHAIN_TRACKER_URL when it is an http or https URL        |
 // | BDNS_MAX_BEEF             | the BEEF bound, at least 262144 (the default)                    |
+// | BDNS_CHAIN                | a chain view (woc:main, woc:test, asset:URL) an ordered replay   |
+// |                           | reads a chain's first parent from; none by default               |
 //
 // Metrics, each label value preset at zero:
 //
@@ -42,6 +44,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/headers"
 	bmodule "github.com/lightwebinc/bcommon/module"
+	"github.com/lightwebinc/bcommon/nodeapi"
 
 	"github.com/lightwebinc/bdns/zonerec"
 )
@@ -64,6 +67,9 @@ type Config struct {
 	Zones      [][32]byte
 	HeadersURL string
 	MaxBEEF    int
+	// Chain is the chain view an ordered replay reads a chain tree from
+	// (bcommon nodeapi.ParseChain), "" for none.
+	Chain string
 }
 
 // ParseZone reads an identifier: 64 lower-case hex digits.
@@ -117,6 +123,7 @@ func ParseConfig(getenv func(string) string) (*Config, error) {
 		}
 		c.MaxBEEF = n
 	}
+	c.Chain = strings.TrimSpace(getenv("BDNS_CHAIN"))
 	return c, nil
 }
 
@@ -173,6 +180,14 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 		now = time.Now
 	}
 	ls := NewService(host, hdrs, now)
+	ls.maxBEEF = c.MaxBEEF
+	if c.Chain != "" {
+		view, err := nodeapi.ParseChain(c.Chain, nodeapi.ChainOptions{Headers: hdrs})
+		if err != nil {
+			return nil, fmt.Errorf("BDNS_CHAIN: %w", err)
+		}
+		ls.trees = view
+	}
 	m.Gauge("bdns_zones", func() float64 { return float64(len(c.Zones)) })
 	m.Gauge("bdns_states", func() float64 { return float64(ls.States()) })
 	m.Gauge("bdns_pieces", func() float64 { return float64(ls.Pieces()) })

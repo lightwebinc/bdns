@@ -821,7 +821,11 @@ not check `recovery` beyond its staying the same, or `signing`.
 A host never synchronizes a bdns topic as unspent outputs: a state is
 admitted only after the state before it and its pieces, which such a sync
 carries in no order. A host joins a chain by taking, from `seq` 0, each
-state's pieces and then its token in its mined shape.
+state's pieces and then its token in its mined shape. A host that holds a
+chain up to some `seq` is brought level the same way, from the state after
+it: the module's lookup service is an ordered replayer that asks a sibling
+host `log`, `leaves` and the records questions of section 13 for what its
+own host lacks.
 
 ### 12.6 Configuration
 
@@ -830,6 +834,7 @@ state's pieces and then its token in its mined shape.
 | `BDNS_ZONES` | the identifiers of the record sets and origins the host carries, each 64 lower-case hexadecimal digits, comma separated; at most 4,096. Two identifiers that give one topic are refused |
 | `BDNS_HEADERS_URL` | the http or https URL of a native header source (`/v1/root/<height>`, `/v1/tip`) proofs are checked against; else `OVERLAY_CHAIN_TRACKER_URL` when it is an http or https URL |
 | `BDNS_MAX_BEEF` | the largest submission the module reads, at least 262,144 (the default). A token, a piece and a record each keep their own bound of 196,608 |
+| `BDNS_CHAIN` | optional: a chain view (`woc:main`, `woc:test`, `asset:URL`) a replay reads a chain tree from, the parent of a chain's first token |
 
 ### 12.7 Attached and host records
 

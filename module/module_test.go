@@ -1371,6 +1371,17 @@ func TestConfig(t *testing.T) {
 	if _, err := New(h, nil); err == nil {
 		t.Fatal("no environment")
 	}
+	// A chain view, which a replay reads a chain tree from, is optional.
+	if m.LS.trees != nil {
+		t.Fatal("a chain view with none configured")
+	}
+	viewed, err := New(h, env(map[string]string{"BDNS_ZONES": a, "BDNS_HEADERS_URL": "https://headers.example", "BDNS_CHAIN": " asset:http://node.example:8090 "}))
+	if err != nil || viewed.LS.trees == nil {
+		t.Fatalf("a chain view: %v", err)
+	}
+	if _, err := New(h, env(map[string]string{"BDNS_ZONES": a, "BDNS_HEADERS_URL": "https://headers.example", "BDNS_CHAIN": "somewhere"})); err == nil {
+		t.Fatal("a chain view of no known form")
+	}
 	if _, err := New(h, env(map[string]string{"OVERLAY_SYNC_PEERS": "tm_bdns_x=https://peer.example"})); err == nil {
 		t.Fatal("sync was not checked")
 	}
