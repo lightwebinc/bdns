@@ -93,6 +93,9 @@ func TestRepinOnlyAHomeThatHoldsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := func(more ...string) []string { return append(base[:len(base):len(base)], more...) }
+	if _, errw, code := r.run(args("-repin")...); code != exitUsage || !strings.Contains(errw, "-repin takes -context") {
+		t.Fatalf("-repin with no -context: %d %s", code, errw)
+	}
 	if _, errw, code := r.run(args("-context", "a/b", "-repin")...); code != exitUsage || !strings.Contains(errw, "no /") {
 		t.Fatalf("-repin to a context with a slash: %d %s", code, errw)
 	}

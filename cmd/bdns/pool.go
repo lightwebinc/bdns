@@ -425,12 +425,17 @@ func (h *home) restoreAside() error {
 	if len(h.aside) == 0 {
 		return nil
 	}
-	err := h.coin.ReturnAll(h.aside)
+	// A coin that did not go back keeps its intent, so the next command's
+	// reconciliation returns it.
+	if err := h.coin.ReturnAll(h.aside); err != nil {
+		h.aside = nil
+		return err
+	}
 	for _, c := range h.aside {
 		h.unintend(c)
 	}
 	h.aside = nil
-	return errors.Join(err, h.save())
+	return h.save()
 }
 
 // feeInput is a wallet coin as an input: its parent with a minimal proof,

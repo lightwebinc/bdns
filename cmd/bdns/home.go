@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -717,7 +718,11 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 		if cfg, err = loadConfig(dir); err != nil {
 			return err
 		}
+		given := false
+		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "context" })
 		switch {
+		case *repinFlag && !given:
+			return usagef("-repin takes -context NAME, or -context \"\" for no context")
 		case *repinFlag && asked != cfg.Context:
 			was := contextName(cfg.Context)
 			if err := repin(dir, cfg, asked); err != nil {
