@@ -5,8 +5,14 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-09
+
 ### Changed
 
+- bcommon v0.50.0 (was v0.49.0). A desktop wallet application
+  (`json+http://`) is sent the `Originator` header as `bdns`, as the Go SDK
+  sends it; 0.10.0 sent `http://bdns`. A wallet that keeps its grants by
+  originator asks for them once again.
 - A context is one name: a `/` in it is refused at `init -context`, and in
   the `config.json` of a home that has no key on record and holds no coin.
   0.10.0 took one, and made a key label of more segments from it; a home
