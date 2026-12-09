@@ -40,22 +40,30 @@ import (
 //   - a BRC-100 wallet's URL (http://127.0.0.1:PORT on the wallet wire,
 //     json+http://127.0.0.1:PORT for a desktop wallet's JSON interface):
 //     the guard key is that wallet's identity key, and the wallet is asked
-//     for the signature. It is never the home's own wallet (ownWallet).
+//     for the signature. A new guard is never the home's own wallet
+//     (ownWallet); a chain that already names it goes on being signed, so
+//     that it can be changed for another.
 //
 // The guard key a state names is that key's public half. Its signature is
 // under derive(guard, "guard") of the chain's own protocol.
 
-// ownWallet refuses a guard that is the identity key of the home's own
-// wallet. A state names its guard, so that guard would put the identity on
+// ownWallet refuses, as a chain's new guard, the identity key of the home's
+// own wallet. It is asked where a guard is set and nowhere else: a chain
+// that names that key already is signed with it as before, which is also
+// how its guard is changed. A state names its guard, so that guard would put the identity on
 // the chain beside a publisher key made so that it does not name the
 // identity, and tie every home of the wallet together; and a key the
 // home's wallet already holds guards against nothing.
 func (h *home) ownWallet(key []byte) error {
-	if !bytes.Equal(key, h.signer.Identity.Compressed()) || h.pubKey.IsEqual(h.signer.Identity) {
+	if testOwnGuard || !bytes.Equal(key, h.signer.Identity.Compressed()) || h.pubKey.IsEqual(h.signer.Identity) {
 		return nil
 	}
 	return usagef("the guard is the identity key of this home's own wallet: a state names its guard, so it would name the identity this home's publisher key keeps off the chain, and it guards nothing the wallet cannot sign alone. Use a guard key file (bdns guard new) or another wallet")
 }
+
+// testOwnGuard, in a test, lets a chain name the home's own wallet as its
+// guard, as a release before the refusal did.
+var testOwnGuard bool
 
 // openGuard opens a guard key: a key file or a wallet URL. It returns the
 // signer and the public key. A key file is never a symbolic link, and one
@@ -194,9 +202,6 @@ func (h *home) guardFor(ctx context.Context, p *place, src string, old []byte, b
 	}
 	w, key, err := h.c.openGuard(ctx, src, h.dir)
 	if err != nil {
-		return nil, err
-	}
-	if err := h.ownWallet(key); err != nil {
 		return nil, err
 	}
 	if !bytes.Equal(key, old) {

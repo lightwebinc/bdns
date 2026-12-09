@@ -7,22 +7,36 @@ until 1.0, a minor release may change the configuration.
 
 ### Changed
 
-- A context is one name: a `/` in it is refused at `init -context` and when
-  `config.json` is read. 0.10.0 took one, and made a key label of more
-  segments from it; a home made that way is now refused, and takes a new
-  home with a context of one name.
+- A context is one name: a `/` in it is refused at `init -context`, and in
+  the `config.json` of a home that has no key on record and holds no coin.
+  0.10.0 took one, and made a key label of more segments from it; a home
+  made that way, with its key in `state.json` or coin in its wallet, keeps
+  opening on that key, with a note. Its coin and chains stay reachable.
 - A home's publisher key and context are kept in `state.json` from the
   first command that opens the home, not from its first write. A `context`
   changed, added or taken away after that is refused, so a home that was
   paid before it wrote cannot leave its coin under another key.
 - `init -context NAME` on a home that exists exits 2 when NAME is not the
   home's context. It changed nothing before, without saying so.
-- A guard that is the identity key of the home's own wallet is refused
-  (exit 2) in a home whose publisher key is not that identity: a state
-  names its guard, so it would publish the identity.
+- `init -context NAME -repin` gives a home that holds nothing another
+  context: no chain, pool output, record or coin. It is the way back from
+  a first command run with a mistaken `context`. A home that holds any of
+  those keeps its context (exit 2).
+- A new guard that is the identity key of the home's own wallet is refused
+  at `guard set` (exit 2) in a home whose publisher key is not that
+  identity: a state names its guard, so it would publish the identity. A
+  chain that already names that key as its guard is written as before,
+  signed by it: change it for a guard of its own with
+  `bdns guard set -guard WALLETURL NEWKEY`.
 
 ### Fixed
 
+- A coin locked to another key than the home signs with no longer stops
+  every write: it is passed over with a note, left in the wallet, and the
+  next coin is tried.
+- A context mismatch in a home whose `state.json` names a key and no
+  context no longer says the home was made with no context, unless that is
+  the key of one.
 - A coin is checked where it is spent: one locked to another key than the
   home signs with is refused with its cause, where the transaction would
   have failed at the node. This covers a home paid under 0.10.0 whose

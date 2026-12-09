@@ -572,11 +572,11 @@ func TestContextHome(t *testing.T) {
 	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "context changed") {
 		t.Fatalf("a context taken away: %d %s%s", code, out, errw)
 	}
-	// A context named by hand with a slash is refused when it is read.
+	// A context named by hand with a slash is another key: refused.
 	if err := os.WriteFile(configPath(r.home), []byte(strings.Replace(string(raw), `"context": "example.com"`, `"context": "example.com/www"`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "no /") {
+	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "context changed") {
 		t.Fatalf("a context with a slash in config.json: %d %s%s", code, out, errw)
 	}
 	if err := os.WriteFile(configPath(r.home), raw, 0o600); err != nil {
