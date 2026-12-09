@@ -487,6 +487,10 @@ func TestContextHome(t *testing.T) {
 	if _, errw, code := r.runIn(filepath.Join(t.TempDir(), "bad"), append(base[:len(base):len(base)], "-context", "not a label")...); code != exitUsage || !strings.Contains(errw, "context") {
 		t.Fatalf("a bad context: %d %s", code, errw)
 	}
+	// A context is one name: a "/" would make a label of more segments.
+	if _, errw, code := r.runIn(filepath.Join(t.TempDir(), "slash"), append(base[:len(base):len(base)], "-context", "a/b")...); code != exitUsage || !strings.Contains(errw, "no /") {
+		t.Fatalf("a context with a slash: %d %s", code, errw)
+	}
 	if out, errw, code := r.runIn(r.home, append(base[:len(base):len(base)], "-context", "Example.COM")...); code != 0 {
 		t.Fatalf("init -context: %d %s%s", code, out, errw)
 	}
@@ -512,10 +516,31 @@ func TestContextHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out := r.ok("fund", "-no-split"); strings.Contains(out, plain) {
-		t.Fatalf("a context home is paid at the identity's fund address:\n%s", out)
+	own := &bwallet.Signer{Interface: want.Wallet, Identity: want.Public, Originator: Originator, Profile: Profile}
+	addr, err := own.FundAddress(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := r.ok("fund", "-no-split"); strings.Contains(out, plain) || !strings.Contains(out, "fund address "+addr) {
+		t.Fatalf("a context home is paid at its context key's address %s:\n%s", addr, out)
+	}
+	// The first command that opened the home kept its key and context.
+	var kept State
+	if raw, err := os.ReadFile(statePath(r.home)); err != nil || json.Unmarshal(raw, &kept) != nil || kept.Publisher != want.Hex() || kept.Context != "example.com" {
+		t.Fatalf("state.json after the first command: %+v, %v", kept, err)
+	}
+	// init again with another context changes nothing and says so.
+	if _, errw, code := r.runIn(r.home, append(base[:len(base):len(base)], "-context", "example.org")...); code != exitUsage || !strings.Contains(errw, "was not applied") {
+		t.Fatalf("init -context on a home that exists: %d %s", code, errw)
+	}
+	if out, errw, code := r.runIn(r.home, append(base[:len(base):len(base)], "-context", "example.com")...); code != 0 {
+		t.Fatalf("init with the home's own context: %d %s%s", code, out, errw)
 	}
 	r.fund()
+	// The guard is never the home's own wallet: a state names its guard.
+	if _, errw, code := r.run("guard", "set", srv.URL); code != exitUsage || !strings.Contains(errw, "own wallet") {
+		t.Fatalf("the home's wallet as its guard: %d %s", code, errw)
+	}
 	out := r.ok("create")
 	if strings.Count(out, "admitted") != 2 || !strings.Contains(out, "key="+want.Hex()) ||
 		strings.Contains(out, e.Signer().IdentityHex()) || strings.Contains(out, hex.EncodeToString(none.Compressed())) {
@@ -537,8 +562,166 @@ func TestContextHome(t *testing.T) {
 	if err := os.WriteFile(configPath(r.home), []byte(strings.Replace(string(raw), `"context": "example.com"`, `"context": "example.org"`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "context changed") {
+	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "context changed") || !strings.Contains(errw, "context example.com") {
 		t.Fatalf("a changed context: %d %s%s", code, out, errw)
+	}
+	// Taken away, the same.
+	if err := os.WriteFile(configPath(r.home), []byte(strings.Replace(string(raw), `"context": "example.com",`, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "context changed") {
+		t.Fatalf("a context taken away: %d %s%s", code, out, errw)
+	}
+	// A context named by hand with a slash is another key: refused.
+	if err := os.WriteFile(configPath(r.home), []byte(strings.Replace(string(raw), `"context": "example.com"`, `"context": "example.com/www"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "context changed") {
+		t.Fatalf("a context with a slash in config.json: %d %s%s", code, out, errw)
+	}
+	if err := os.WriteFile(configPath(r.home), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Every coin the home holds after its writes, change and fee coin
+	// alike, is locked to the context key.
+	lock, err := own.FundScript()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := bwallet.OpenPool(walletDir(r.home), Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outs := pool.Outputs()
+	if len(outs) == 0 {
+		t.Fatal("the home holds no coin")
+	}
+	for _, o := range outs {
+		if o.Derivation != nil || o.LockingScript != hex.EncodeToString(*lock) {
+			t.Fatalf("coin %s is not locked to the context key", o.Outpoint())
+		}
+	}
+
+	// A home that writes under its identity key takes no context.
+	st, err := os.ReadFile(statePath(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy map[string]any
+	if err := json.Unmarshal(st, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	delete(legacy, "publisher")
+	delete(legacy, "context")
+	old, _ := json.Marshal(legacy)
+	if err := os.WriteFile(statePath(r.home), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errw, code := r.run("pool"); code != exitUsage || !strings.Contains(errw, "a context takes a new home") {
+		t.Fatalf("a context on a home that writes under its identity: %d %s%s", code, out, errw)
+	}
+}
+
+// A home is paid before it writes. Its context is kept from the first
+// command, so a context changed between the payment and the first write is
+// refused; and a coin paid to another key is refused where it would be
+// spent, for a home whose state does not say (one funded by a release that
+// did not keep the context until the first write).
+func TestContextKeptFromTheFirstCommand(t *testing.T) {
+	r := newRig(t)
+	e, err := bwallet.Create(filepath.Join(t.TempDir(), "wallet"), Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(wirewallet.Serve(e))
+	t.Cleanup(srv.Close)
+	if out, errw, code := r.run("init", "-network", "regtest", "-chain", "asset:"+r.url, "-settle", "arcade:"+r.url+"/arcade",
+		"-headers", r.url, "-hosts", r.engURL, "-wallet", srv.URL, "-context", "one.example"); code != 0 {
+		t.Fatalf("init: %d %s%s", code, out, errw)
+	}
+	m := regexp.MustCompile(`fund address ([mn][1-9A-HJ-NP-Za-km-z]{25,34})`).FindStringSubmatch(r.ok("fund", "-no-split"))
+	if m == nil {
+		t.Fatal("fund printed no address")
+	}
+	if _, err := r.chain.Generate(2, m[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.chain.Generate(testchain.Maturity, "mfWxJ45yp2SFn7UciZyNpvDKrzbhyfKrY8"); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.ok("fund", "-from", "700", "-no-split"); !strings.Contains(out, "2 coinbase output(s) taken") {
+		t.Fatalf("fund: %s", out)
+	}
+	raw, err := os.ReadFile(configPath(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := []byte(strings.Replace(string(raw), `"context": "one.example"`, `"context": "two.example"`, 1))
+	if err := os.WriteFile(configPath(r.home), moved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Funded, nothing written: the change is refused all the same.
+	if out, errw, code := r.run("fund", "-no-split"); code == 0 || !strings.Contains(errw, "context changed") {
+		t.Fatalf("a context changed before the first write: %d %s%s", code, out, errw)
+	}
+	// Without the kept key the coin itself is the check: it is paid to
+	// the first context's key, and the home would now sign with another.
+	if err := os.Remove(statePath(r.home)); err != nil {
+		t.Fatal(err)
+	}
+	if out, errw, code := r.run("fund", "-wait", "10s"); code == 0 || !strings.Contains(errw, "not locked to the key this home signs with") {
+		t.Fatalf("a coin paid to another context's key: %d %s%s", code, out, errw)
+	}
+}
+
+// json+http:// names a wallet's JSON interface wherever a wallet URL is
+// taken, and is held to this machine like any other.
+func TestJSONWalletURLs(t *testing.T) {
+	r := newRig(t)
+	key, err := ec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := hex.EncodeToString(key.PubKey().Compressed())
+	// A desktop wallet as far as naming its identity goes.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !strings.HasSuffix(req.URL.Path, "/getPublicKey") {
+			http.Error(w, `{"status":"error","description":"not served"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"publicKey":%q}`, id)
+	}))
+	t.Cleanup(srv.Close)
+	base := []string{"init", "-network", "regtest", "-chain", "asset:" + r.url, "-settle", "arcade:" + r.url + "/arcade", "-headers", r.url, "-hosts", r.engURL}
+
+	out, errw, code := r.run(append(base[:len(base):len(base)], "-wallet", "json+"+srv.URL)...)
+	if code != 0 || !strings.Contains(out, "identity "+id) {
+		t.Fatalf("init -wallet json+http: %d %s%s", code, out, errw)
+	}
+	raw, err := os.ReadFile(configPath(r.home))
+	if err != nil || !strings.Contains(string(raw), `"wallet_url": "json+`+srv.URL+`"`) {
+		t.Fatalf("config.json: %s, %v", raw, err)
+	}
+	c := &cli{stdin: strings.NewReader(""), out: &bytes.Buffer{}, errw: &bytes.Buffer{}}
+	if _, got, err := c.openGuard(context.Background(), "json+"+srv.URL, ""); err != nil || hex.EncodeToString(got) != id {
+		t.Fatalf("a guard at json+http: %x, %v", got, err)
+	}
+
+	// Not this machine: refused before anything is asked, in each place.
+	const far = "json+http://192.0.2.1:3321"
+	if _, errw, code := r.runIn(filepath.Join(t.TempDir(), "far"), append(base[:len(base):len(base)], "-wallet", far)...); code != exitUsage || !strings.Contains(errw, "wallet_url") {
+		t.Fatalf("init -wallet at another machine: %d %s", code, errw)
+	}
+	if _, _, err := c.openGuard(context.Background(), far, ""); err == nil || !strings.Contains(err.Error(), "the guard wallet") {
+		t.Fatalf("a guard at another machine: %v", err)
+	}
+	if err := os.WriteFile(configPath(r.home), []byte(strings.Replace(string(raw), "json+"+srv.URL, far, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errw, code := r.run("pool"); code == 0 || !strings.Contains(errw, "wallet_url") {
+		t.Fatalf("wallet_url at another machine in config.json: %d %s%s", code, out, errw)
 	}
 }
 

@@ -70,10 +70,14 @@ config /home/you/.bdns/config.json
 | the test network | `-network test` |
 | your own node, broadcaster or header source | `-chain`, `-settle`, `-headers` |
 | the identity in a BRC-100 wallet on this machine, not a key file | `-wallet http://127.0.0.1:PORT` (a service wallet), or `-wallet json+http://127.0.0.1:3321` (a desktop wallet application) |
-| a publisher key of this home's own, which matters when several homes share a wallet | `-context example.com` |
+| a publisher key of this home's own, which matters when several homes share a wallet | `-context example.com`: one name, with no `/` |
 
 `init` never overwrites an existing wallet or `config.json`. To change a
-setting later, edit `config.json`.
+setting later, edit `config.json`. The context is the exception: the first
+command that opens the home keeps its publisher key and context in
+`state.json`, and a changed `context` is refused from then on. A home that
+holds no chain and no coin yet takes another with
+`bdns init -context NAME -repin`.
 
 The home is the zone. Its wallet makes the publisher key, and
 `state.json` holds the pool and the domain names. Back it up
@@ -428,7 +432,7 @@ $ bdns guard set -origin example.com /media/usb/example.guard
 | Rule | |
 | --- | --- |
 | the key file | a private key as 64 hexadecimal digits, mode 0600, a regular file. Keep it off the machine that holds the home |
-| or a wallet | `http://127.0.0.1:PORT`, a BRC-100 wallet on this machine: the guard is its identity key |
+| or a wallet | `http://127.0.0.1:PORT`, a BRC-100 service wallet on this machine, or `json+http://127.0.0.1:PORT`, a desktop wallet application: the guard is its identity key. Not the home's own wallet: as a new guard it is refused, since the chain would name the identity |
 | guard both chains | an origin's own leaves win over the record set's, so set the guard on the record set and on each origin |
 | a protected change | add `-guard FILE` or `-guard URL`. Without it the command exits 5 and names what the change touches |
 | an unprotected change | needs no guard |

@@ -55,6 +55,7 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	var coins []bwallet.Output
 	var used []ref
 	back := func(err error) error {
+		err = errors.Join(err, h.restoreAside())
 		for i := len(used) - 1; i >= 0; i-- {
 			free(used[i].lot, used[i].vout)
 		}
@@ -80,7 +81,8 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	// The fee coins first, each recorded as taken before it leaves the
 	// wallet: no pool output is marked spent until the last of those saves,
 	// so a command stopped here leaves nothing but coins to return.
-	for _, d := range drafts {
+	for i := 0; i < len(drafts); i++ {
+		d := drafts[i]
 		if d.anchor != nil {
 			continue
 		}
@@ -99,11 +101,20 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 		if err != nil {
 			return back(err)
 		}
+		if d.pay, err = h.feeInput(ctx, coin); errors.Is(err, errOtherKey) {
+			// Not this home's to spend: the next smallest is tried.
+			h.setAside(coin, err)
+			i--
+			continue
+		}
 		coins = append(coins, coin)
 		d.coin = &coin
-		if d.pay, err = h.feeInput(ctx, coin); err != nil {
+		if err != nil {
 			return back(err)
 		}
+	}
+	if err := h.restoreAside(); err != nil {
+		return back(err)
 	}
 	for _, d := range drafts {
 		// The leaves pieces, each on a carrier that spends one leaves output.

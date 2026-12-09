@@ -409,6 +409,35 @@ func (h *home) payer(ctx context.Context) *producer.Payer {
 		Settler: h.view.Settler, Chain: h.view.Chain, Async: true, Fees: h.feePolicy(ctx), Tip: h.height(ctx)}
 }
 
+// errOtherKey is a wallet coin paid to a key this home does not sign with.
+var errOtherKey = errors.New("paid to another key")
+
+// setAside keeps a taken coin out of the wallet for the rest of the run, so
+// that the next choice is another coin. Its intent stays recorded: a
+// stopped command leaves it to reconcile, and restoreAside returns it.
+func (h *home) setAside(coin bwallet.Output, why error) {
+	h.aside = append(h.aside, coin)
+	h.c.notef("%v; it is left in the wallet and another coin is tried", why)
+}
+
+// restoreAside returns the coins set aside to the wallet.
+func (h *home) restoreAside() error {
+	if len(h.aside) == 0 {
+		return nil
+	}
+	// A coin that did not go back keeps its intent, so the next command's
+	// reconciliation returns it.
+	if err := h.coin.ReturnAll(h.aside); err != nil {
+		h.aside = nil
+		return err
+	}
+	for _, c := range h.aside {
+		h.unintend(c)
+	}
+	h.aside = nil
+	return h.save()
+}
+
 // feeInput is a wallet coin as an input: its parent with a minimal proof,
 // and the template that signs for it.
 func (h *home) feeInput(ctx context.Context, coin bwallet.Output) (mint.Input, error) {
@@ -424,9 +453,21 @@ func (h *home) feeInput(ctx context.Context, coin bwallet.Output) (mint.Input, e
 	if parent.MerklePath, err = chaintoken.Minimal(parent.MerklePath, *parent.TxID()); err != nil {
 		return mint.Input{}, fmt.Errorf("wallet output %s: its proof: %w", coin.Outpoint(), err)
 	}
+	// The coin is signed for with this home's key: one paid to another key
+	// (the home's wallet or context changed since it was funded) would make
+	// a transaction nobody takes.
 	unlock := h.fund.FundUnlocker()
+	want, err := h.fund.FundScript()
 	if coin.Derivation != nil {
 		unlock = h.fund.DerivedUnlocker(coin.Derivation)
+		want, err = h.fund.DerivedScript(cctx, coin.Derivation)
+	}
+	if err != nil {
+		return mint.Input{}, fmt.Errorf("wallet output %s: its key: %w", coin.Outpoint(), err)
+	}
+	if int(coin.Vout) >= len(parent.Outputs) || parent.Outputs[coin.Vout].LockingScript == nil || !parent.Outputs[coin.Vout].LockingScript.Equals(want) {
+		return mint.Input{}, fmt.Errorf("%w: wallet output %s is not locked to the key this home signs with (%s), so the home's wallet or context changed since it was funded",
+			errOtherKey, coin.Outpoint(), contextName(h.cfg.Context))
 	}
 	return mint.Input{Tx: parent, Vout: coin.Vout, Unlocker: unlock}, nil
 }
@@ -589,6 +630,18 @@ func (h *home) pending() bool {
 // from the wallet's largest coin. It returns nil when the pool is deep
 // enough already.
 func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
+	for {
+		s, err := h.topUpOnce(ctx, want)
+		if errors.Is(err, errOtherKey) {
+			continue
+		}
+		return s, errors.Join(err, h.restoreAside())
+	}
+}
+
+// topUpOnce is topUp with the wallet's largest coin as it stands. A coin
+// paid to another key is set aside and the error is errOtherKey.
+func (h *home) topUpOnce(ctx context.Context, want Depths) (*Split, error) {
 	have := h.depths(ctx)
 	short := map[string]int{}
 	total := uint64(0)
@@ -645,6 +698,10 @@ func (h *home) topUp(ctx context.Context, want Depths) (*Split, error) {
 		return nil, err
 	}
 	in, err := h.feeInput(ctx, coin)
+	if errors.Is(err, errOtherKey) {
+		h.setAside(coin, err)
+		return nil, err
+	}
 	if err != nil {
 		return back(err)
 	}

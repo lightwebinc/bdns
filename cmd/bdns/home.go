@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -161,7 +162,7 @@ func (c *Config) check() error {
 	}
 	if c.Context != "" {
 		if _, err := contextLabel(c.Context); err != nil {
-			return fmt.Errorf("context %q: lowercase letters, digits, and . _ - between them, 255 at most (a domain without its last dot): %w", c.Context, err)
+			return fmt.Errorf("context %q: a name of lowercase letters, digits, and . _ - between them, 255 at most (a domain without its last dot): %w", c.Context, err)
 		}
 	}
 	return c.Pool.check()
@@ -291,9 +292,13 @@ type State struct {
 	// Publisher is the key every chain of this home is written under
 	// (publisherKey). Empty in a home written before it existed: such a
 	// home goes on writing under the identity.
-	Publisher string            `json:"publisher,omitempty"`
-	Splits    []*Split          `json:"splits,omitempty"`
-	Chains    map[string]*Chain `json:"chains,omitempty"`
+	Publisher string `json:"publisher,omitempty"`
+	// Context is the context Publisher was made for, kept from the first
+	// command that opens the home so that a later change of config.json is
+	// refused by name. Empty for a home with no context.
+	Context string            `json:"context,omitempty"`
+	Splits  []*Split          `json:"splits,omitempty"`
+	Chains  map[string]*Chain `json:"chains,omitempty"`
 	// Taken are wallet coins a command took and has not yet recorded a
 	// signed transaction for (pool.go, reserve).
 	Taken []*Intent `json:"taken,omitempty"`
@@ -334,6 +339,9 @@ type home struct {
 	past map[string]map[uint64]*transaction.Transaction
 	// repiece lets a host be sent pieces minted again (confirm -repiece).
 	repiece bool
+	// aside are wallet coins paid to another key, held out of the wallet
+	// for this run so that the next coin is tried (pool.go, setAside).
+	aside []bwallet.Output
 }
 
 func (h *home) close() { h.unlock() }
@@ -407,6 +415,7 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 			h.st.Chains = map[string]*Chain{}
 		}
 	}
+	pin := false
 	if h.st.Publisher == "" && (len(h.st.Chains) > 0 || len(h.st.Splits) > 0) {
 		if cfg.Context != "" {
 			return fail(usagef("%s: context is set, and this home already writes its chains under its identity key; a context takes a new home", configPath(dir)))
@@ -423,9 +432,30 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 		}
 		pk := hex.EncodeToString(h.pubKey.Compressed())
 		if h.st.Publisher != "" && h.st.Publisher != pk {
-			return fail(fmt.Errorf("%s names publisher key %s, and this wallet gives %s for %s: the wallet or the home's context changed", statePath(dir), h.st.Publisher, pk, contextName(cfg.Context)))
+			// A home pinned before the context was recorded names its key
+			// alone: it is "no context" only if that key is the one a
+			// wallet gives a home with none.
+			was := contextName(h.st.Context)
+			if h.st.Context == "" {
+				if _, k, err := publisherKey(ctx, h.w, ""); err != nil || hex.EncodeToString(k.Compressed()) != h.st.Publisher {
+					was = "a context this home did not record"
+				}
+			}
+			return fail(fmt.Errorf("%s names publisher key %s (%s), and this wallet gives %s for %s: the wallet or the home's context changed. "+
+				"A home keeps the context it was made with: set context in %s back to it. A home with no chain and no coin takes another context with bdns init -context NAME -repin",
+				statePath(dir), h.st.Publisher, was, pk, contextName(cfg.Context), configPath(dir)))
 		}
-		h.st.Publisher = pk
+		pin = h.st.Publisher == ""
+		if strings.Contains(cfg.Context, "/") {
+			// One name is the rule for a new home. A home made with a "/"
+			// before the rule, with a key on record or coin under it,
+			// keeps opening: its coin and chains are under that key.
+			if pin && len(h.coin.Outputs()) == 0 {
+				return fail(usagef("%s: context %q: %v", configPath(dir), cfg.Context, errOneName))
+			}
+			c.notef("context %s has a /, which a new home does not take; this home keeps the key it was made with", cfg.Context)
+		}
+		h.st.Publisher, h.st.Context = pk, cfg.Context
 		h.fund = h.signer
 		if cfg.Context != "" {
 			h.fund = &bwallet.Signer{Interface: h.pub, Identity: h.pubKey, Originator: Originator, Mainnet: h.signer.Mainnet, Profile: Profile}
@@ -433,6 +463,15 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 	}
 	if err := h.reconcile(); err != nil {
 		return fail(err)
+	}
+	// The key is kept from the first command that opens the home, not the
+	// first that writes: the home is paid at this key's address before it
+	// writes anything, and a context changed in between would leave that
+	// coin under a key the home no longer signs with.
+	if pin {
+		if err := h.save(); err != nil {
+			return fail(err)
+		}
 	}
 	return h, nil
 }
@@ -465,8 +504,59 @@ const (
 )
 
 // contextLabel is the context key label of a home's context.
+// A context is exactly one segment of the label: a name with a "/" would
+// be a label of more segments, and the label of a home is frozen as
+// bdns/zone/<context>.
+//
+// The label itself takes a "/": a home made with one before that rule
+// keeps its key (open), and no new home is given one (open, init).
 func contextLabel(name string) (string, error) {
 	return contextkey.Label("bdns", "zone", name)
+}
+
+var errOneName = errors.New("a context is one name, with no /")
+
+// repin gives a home that holds nothing another context: no chain, no
+// pool output, no record and no coin, so nothing is under the key it
+// drops. Its state forgets the key, and the next command keeps the new
+// one. Coin paid to the old key's address and never taken in with bdns
+// fund is not known to the home: the old context spends it.
+func repin(dir string, cfg *Config, name string) error {
+	if strings.Contains(name, "/") {
+		return usagef("context %q: %v", name, errOneName)
+	}
+	st := &State{}
+	raw, err := os.ReadFile(statePath(dir))
+	if err == nil {
+		err = json.Unmarshal(raw, st)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", statePath(dir), err)
+	}
+	pool, err := bwallet.OpenPool(walletDir(dir), Profile)
+	if err != nil {
+		return err
+	}
+	if len(st.Chains) > 0 || len(st.Splits) > 0 || len(st.Taken) > 0 || len(st.Records) > 0 || st.Web != nil || len(pool.Outputs()) > 0 {
+		return usagef("-repin: this home holds chains, pool outputs, records or coin under its key, and keeps its context (%s)", contextName(cfg.Context))
+	}
+	next := *cfg
+	next.Context = name
+	if err := next.check(); err != nil {
+		return usagef("%v", err)
+	}
+	if raw != nil {
+		st.Publisher, st.Context = "", ""
+		out, err := json.MarshalIndent(st, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeFile(statePath(dir), append(out, '\n')); err != nil {
+			return fmt.Errorf("state: %w", err)
+		}
+	}
+	cfg.Context = name
+	return saveConfig(dir, cfg)
 }
 
 // contextName says which key a home's publisher key is, for a message.
@@ -595,6 +685,7 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	hdr := fs.String("headers", "", "the header source proofs are checked against (default woc:<network>)")
 	hosts := fs.String("hosts", "", "overlay hosts, comma separated")
 	walletURL := fs.String("wallet", "", "a BRC-100 wallet on this machine that holds the identity: a wallet wire URL, or json+http://127.0.0.1:3321 for a desktop wallet application (default: a key file in the home)")
+	repinFlag := fs.Bool("repin", false, "with -context, in a home that exists: take that context (or none, with -context \"\") instead of the one it was made with; only a home with no chain, pool output, record or coin")
 	contextFlag := fs.String("context", "", "this home's context, such as the zone's domain: the publisher key is then the wallet's key for it and no other home's (default: the one key a wallet gives every home with no context)")
 	rest, err := fs.parse(args)
 	if err != nil {
@@ -623,9 +714,29 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	cfg := &Config{Network: *network, Chain: *chain, Settle: *settle, Headers: *hdr, Hosts: splitList(*hosts), WalletURL: *walletURL, Context: strings.ToLower(*contextFlag), Pool: defaultDepths}
 	_, statErr := os.Stat(configPath(dir))
 	if statErr == nil {
+		asked := cfg.Context
 		if cfg, err = loadConfig(dir); err != nil {
 			return err
 		}
+		given := false
+		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "context" })
+		switch {
+		case *repinFlag && !given:
+			return usagef("-repin takes -context NAME, or -context \"\" for no context")
+		case *repinFlag && asked != cfg.Context:
+			was := contextName(cfg.Context)
+			if err := repin(dir, cfg, asked); err != nil {
+				return err
+			}
+			c.printf("context: was %s, now %s", was, contextName(cfg.Context))
+		case asked != "" && asked != cfg.Context:
+			return usagef("%s exists and is kept: this home is %s, and -context %s was not applied. A home keeps the context it was made with; a context takes a new home, or -repin in a home that holds nothing",
+				configPath(dir), contextName(cfg.Context), asked)
+		}
+	} else if *repinFlag {
+		return usagef("-repin is for a home that exists")
+	} else if strings.Contains(cfg.Context, "/") {
+		return usagef("context %q: %v", cfg.Context, errOneName)
 	} else if err := cfg.check(); err != nil {
 		return usagef("%v", err)
 	}

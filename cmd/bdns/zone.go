@@ -337,6 +337,11 @@ func (c *cli) write(ctx context.Context, t *target, g *guardChange,
 		return err
 	}
 	defer h.close()
+	if g != nil && g.key != nil {
+		if err := h.ownWallet(g.key); err != nil {
+			return err
+		}
+	}
 	h.ready(ctx)
 	p, err := h.place(*t.zone, *t.origin, *t.scope)
 	if err != nil {

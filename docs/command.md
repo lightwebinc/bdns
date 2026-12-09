@@ -43,9 +43,9 @@ An unknown key is refused.
 | --- | --- | --- |
 | `arcade_key` | the bearer token of an arcade or ARC leg | none |
 | `chain` | the chain view: `woc:main`, `woc:test` or `asset:URL` (a node) | `woc:<network>` |
-| `context` | this home's context, set by `init -context`: the publisher key is then the wallet's key for it and for no other home (below). It cannot change once the home has written | none: the key a wallet gives every home with no context |
+| `context` | this home's context, set by `init -context`: the publisher key is then the wallet's key for it and for no other home (below). It is kept in `state.json` from the first command that opens the home and cannot change after that | none: the key a wallet gives every home with no context |
 | `fee` | the miner fee policy, as bcommon's fee block | 100 satoshis per 1,000 bytes |
-| `guard` | where the guard key is when `-guard` names none: a key file or a wallet URL (section 4, guard). Kept here, the guard is on the home's machine: it then guards against a theft of the wallet alone | none |
+| `guard` | where the guard key is when `-guard` names none: a key file or a wallet URL, `http://` or `json+http://` (section 4, guard). Kept here, the guard is on the home's machine: it then guards against a theft of the wallet alone | none |
 | `headers` | the header source that proofs are checked against | `woc:<network>` |
 | `hosts` | the overlay hosts: every state is submitted to each, and a read asks the first that answers. A host a read asks must answer the lookup service `ls_bdns` (an overlay engine): an overlay-bridge facade takes submissions and answers `/lookup` with 404, so a home whose only host is a facade cannot read; name an engine too, or read with `-host` | none |
 | `lapse_seconds` | how long a state is believed before it mines (spec section 5, `lapse`) | 21600 |
@@ -92,7 +92,8 @@ refused.
 
 A context is a name of the publisher's choosing for what the home holds,
 usually the zone's domain without its last dot: lowercase letters, digits
-and `.`, `_`, `-` between them, 255 at most. It is in no record. Two homes
+and `.`, `_`, `-` between them, 255 at most. It is one name: a `/` is
+refused. It is in no record. Two homes
 with different contexts write under keys nobody but the wallet can tie
 together, on one wallet or on two, and each is paid at its own fund
 address. Coin still tells what coin tells: two homes funded from one
@@ -105,9 +106,25 @@ other. A set of domains that must not be grouped takes a home of its own,
 **with a context of its own when the homes share a wallet**: a wallet gives
 every home that has no context the same publisher key.
 
-A home keeps the context it was made with. One made without a context
+A home keeps the context it was made with. The first command that opens
+the home writes its publisher key and context to `state.json`; from then
+on a `context` that is changed, added or taken away in `config.json` makes
+every command exit 1, before the home is paid as well as after. A coin is
+checked again where it is spent: one paid to another key than the home
+signs with is passed over with a note naming the cause, stays in the
+wallet, and the next coin is tried. One made without a context
 keeps the key it has; to move a zone to a context, make a new home and
 publish the zone from it.
+
+The ways back from a mismatch:
+
+| The home | What to do |
+| --- | --- |
+| `context` in `config.json` was edited | set it back to the context the error names |
+| the first command ran with a mistaken context, and the home holds no chain, pool output, record or coin | `bdns init -context NAME -repin` (`-context ""` for none): the home forgets its key and the next command keeps the new one. Coin paid to the old key's address and never taken in with `bdns fund` is spent only under the old context |
+| it holds any of those | it keeps its context. A zone moves to another by a new home that publishes it |
+| made by 0.10.0 with a `/` in its context | it keeps opening on its key, with a note, as long as `state.json` names that key or its wallet holds coin. A new home takes no `/` |
+| its coin was paid under a context that `state.json` did not record (0.10.0, context changed before the first write) | the coin is passed over and stays in the wallet. A new home on the same wallet with the context the coin was paid under takes it in with `bdns fund -txid TXID` and spends it |
 
 A home written before the publisher key existed (bdns 0.2.0 and earlier)
 goes on writing its chains under the identity, since its chains and pool
@@ -200,7 +217,7 @@ belong together go in one state: `bdns import`.
 
 ```text
 bdns init -hosts URLS [-network main|test|regtest] [-chain SPEC] [-settle SPEC]
-          [-headers SPEC] [-wallet URL] [-context NAME]
+          [-headers SPEC] [-wallet URL] [-context NAME [-repin]]
 ```
 
 Creates the home: the identity and `config.json`. An existing identity is
@@ -208,7 +225,10 @@ kept and an existing `config.json` is not overwritten. Prints the identity
 key. `-wallet URL` names a BRC-100 wallet on this machine instead of
 making a key file. `-context NAME` gives the home a context (section 1,
 the publisher key): use one for each home, the zone's domain for a home
-that holds one zone.
+that holds one zone. NAME is one name, with no `/`. On a home that
+exists, `-context` changes nothing: a NAME that is not the home's context
+exits 2 and says so, unless `-repin` is given and the home holds no chain,
+pool output, record or coin (section 1); then the home takes NAME.
 
 ### fund
 
@@ -449,7 +469,17 @@ needs:
 | KEY | The guard is |
 | --- | --- |
 | a file | a private key, 64 hexadecimal digits on one line, mode 0600 or tighter (`bdns guard new` makes one); a regular file, never a symbolic link. Kept on a removable disk or another machine, it is on this one only while a protected change is signed. A key file inside the home is used with a warning: a thief of the home has it too |
-| `http://127.0.0.1:PORT` | a BRC-100 wallet on this machine, a desktop wallet say: the guard is its identity key, and it is asked for the signature |
+| `http://127.0.0.1:PORT` | a BRC-100 service wallet on this machine, on the wallet wire: the guard is its identity key, and it is asked for the signature |
+| `json+http://127.0.0.1:PORT` | a desktop wallet application's JSON interface on this machine, the same way |
+
+A new guard is never the home's own wallet (`wallet_url`). A state
+names its guard key, and a wallet's guard key is its identity key: the
+state would publish the identity that the publisher key keeps off the
+chain, and it would guard nothing the wallet cannot sign alone. `guard
+set` with such a guard exits 2; use a key file or another wallet. A chain
+that already names the home's own wallet as its guard (0.10.0 allowed it)
+is written as before, with `-guard` naming that wallet; change it for a
+guard of its own with `bdns guard set -guard WALLETURL NEWKEY`.
 
 `guard new FILE` makes a key file, never over an existing one, and prints
 its public key. `guard set NEWKEY` names a guard on the record set (or
