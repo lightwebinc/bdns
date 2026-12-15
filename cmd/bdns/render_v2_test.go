@@ -421,7 +421,15 @@ func TestRenderMembers(t *testing.T) {
 		}
 	}
 	// The member rule is never a record; dnsmasq takes the addresses.
-	if strings.Contains(file, "65534") || !strings.Contains(a.hostsFile("example.com"), "127.0.0.2 www.example.com\n") {
+	// Only records count: the header comment carries a hash, whose hex
+	// digits can spell the type number by chance.
+	records := ""
+	for _, line := range strings.Split(file, "\n") {
+		if !strings.HasPrefix(line, ";") {
+			records += line + "\n"
+		}
+	}
+	if strings.Contains(records, "65534") || !strings.Contains(a.hostsFile("example.com"), "127.0.0.2 www.example.com\n") {
 		t.Fatalf("the member rule, or the hosts file:\n%s\n%s", file, a.hostsFile("example.com"))
 	}
 
