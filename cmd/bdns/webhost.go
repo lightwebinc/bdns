@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/lightwebinc/bcommon/carrier"
+	"github.com/lightwebinc/bcommon/homelock"
 
 	"github.com/lightwebinc/bdns/internal/present"
 	"github.com/lightwebinc/bdns/zonerec"
@@ -750,7 +751,9 @@ func (c *cli) cmdKeep(ctx context.Context, args []string) error {
 	}
 	for {
 		err := c.keepPass(ctx, *fs.home)
-		if *once || ctx.Err() != nil {
+		// A home leased to another host stays refused until the operator
+		// moves it: keep stops rather than asking again every pass.
+		if *once || ctx.Err() != nil || errors.Is(err, homelock.ErrLeased) {
 			return err
 		}
 		if err != nil {

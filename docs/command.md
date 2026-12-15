@@ -9,8 +9,9 @@ the stream of changes is in [follow.md](follow.md).
 bdns <command> [flags] [arguments]
 ```
 
-Every command takes `-home DIR` (default `$BDNS_HOME`, else `~/.bdns`) and
-`-h` for its own flags. Flags come before arguments. The one exception is
+Every command takes `-home DIR` (default `$BDNS_HOME`, else `~/.bdns`),
+`-take-lease` and `-host-id ID` (default `$BDNS_HOST_ID`; the home's lease,
+section 1) and `-h` for its own flags. Flags come before arguments. The one exception is
 `bdns render`, the renderer, which takes a configuration file and no home:
 [render.md](render.md). `bdns version` prints the version.
 
@@ -30,10 +31,42 @@ take no lock. A command that finds the home held waits for it, up to
 | `pieces/` | the carriers of the latest two states' leaves pieces |
 | `records/` | a web host's: the latest carrier of each record it renews |
 | `lock` | held by the process that has the home open |
+| `lease` | the host that uses the home ([below](#one-host-at-a-time)) |
 
 Back up the home. The wallet makes the publisher key that every chain it
 mints is signed with (below), and `state.json` holds the pool, the chains'
 latest tokens and the domain names, which are in no record.
+
+### One host at a time
+
+A home holds coin and the record of what it spent, so it is used from one
+host at a time; two hosts would each spend what the other already spent.
+The `lock` excludes other processes on the same host only: it does not
+reach across hosts on a shared or synchronized file tree. So the first
+command that opens the home also writes the file `lease`, naming this
+host, and the lease stays when the command ends. A command on another host
+is refused (exit 2) with the name of the host that holds the lease; so is
+`bdns keep`, which then stops rather than skipping the pass.
+
+To move a home to another host:
+
+1. Stop every command that uses it on the old host, `bdns keep` included.
+2. Bring the files across (wait for the synchronized folder, or copy the
+   whole directory).
+3. Run one command that opens the home on the new host with `-take-lease`,
+   for example `bdns pool -take-lease`. Later commands need no flag.
+
+A host with no lasting identity of its own, above all a container (a new
+host name each time it is made), sets `-host-id` (`BDNS_HOST_ID`) to a
+value that stays the same across restarts. A lease taken under a host id
+is that identity's alone, so the first run with a new or changed host id
+takes the lease with `-take-lease`.
+
+The lease is a record, not an arbiter: two hosts that start on a home with
+no lease in the same moment can both succeed, and on a tree that is copied
+rather than shared a host sees the other's lease only once it has been
+copied. The rules are bcommon's
+[`homelock`](https://github.com/lightwebinc/bcommon/blob/main/docs/configuration.md#home-lock-homelock).
 
 ### config.json
 

@@ -71,7 +71,8 @@ const usage = `bdns <command> [flags]
   version   print the version
 
 Every command but render takes -home DIR (default $BDNS_HOME, else
-~/.bdns) and -h for its own flags. docs/command.md has the whole of it;
+~/.bdns), -take-lease and -host-id ID (default $BDNS_HOST_ID; the home's
+lease, docs/command.md) and -h for its own flags. docs/command.md has the whole of it;
 docs/render.md has render.`
 
 // cli is one run of the command: where it reads and writes, its clock and
@@ -83,6 +84,10 @@ type cli struct {
 	now    func() time.Time
 	poll   time.Duration
 	random io.Reader // nil is crypto/rand
+	// takeLease and hostID are -take-lease and -host-id: how the home's
+	// lease is taken (homelock).
+	takeLease bool
+	hostID    string
 }
 
 func (c *cli) printf(format string, args ...any) { _, _ = fmt.Fprintf(c.out, format+"\n", args...) }
@@ -197,7 +202,10 @@ func (c *cli) flagSet(name, synopsis string) *flags {
 		_, _ = fmt.Fprintf(c.errw, "usage: bdns %s\n", synopsis)
 		fs.PrintDefaults()
 	}
-	return &flags{FlagSet: fs, home: fs.String("home", defaultHome(), "the home directory")}
+	f := &flags{FlagSet: fs, home: fs.String("home", defaultHome(), "the home directory")}
+	fs.StringVar(&c.hostID, "host-id", os.Getenv("BDNS_HOST_ID"), "this host's identity for the home's lease, for a host with no lasting\nidentity of its own (a container); keep it the same across restarts\n($BDNS_HOST_ID)")
+	fs.BoolVar(&c.takeLease, "take-lease", false, "move the home's lease to this host: once, after nothing on the host\nthat holds it uses the home")
+	return f
 }
 
 // errHelp ends a command that printed its usage.

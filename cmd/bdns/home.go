@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -24,6 +23,7 @@ import (
 	"github.com/lightwebinc/bcommon/contextkey"
 	"github.com/lightwebinc/bcommon/feepolicy"
 	"github.com/lightwebinc/bcommon/funding"
+	"github.com/lightwebinc/bcommon/homelock"
 	"github.com/lightwebinc/bcommon/jsonwallet"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/wirewallet"
@@ -246,27 +246,18 @@ func (c *Config) lockWait() time.Duration {
 // that holds it (bdns keep, between its passes, holds it only to mint and
 // save). The pool and the wallet's coin are files written whole, so two
 // processes that each hold them in memory would hand out one output twice.
-func lock(dir string, wait time.Duration) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
+// The lock is bcommon homelock: a flock, which excludes other processes on
+// this host, and a lease naming the host that uses the home, which refuses
+// another host on a shared or synchronized tree until -take-lease.
+func (c *cli) lock(dir string, wait time.Duration) (func(), error) {
+	unlock, err := homelock.Lock(context.Background(), dir, homelock.Options{Wait: wait, TakeLease: c.takeLease, Override: "-take-lease", HostID: c.hostID})
+	switch {
+	case errors.Is(err, homelock.ErrInUse):
+		return nil, fmt.Errorf("%w (waited %s)", errInUse, wait)
+	case errors.Is(err, homelock.ErrLeased):
+		return nil, &exitError{code: exitUsage, err: err}
 	}
-	deadline := time.Now().Add(wait)
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // a file descriptor
-		if err == nil {
-			return func() { _ = f.Close() }, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			_ = f.Close()
-			return nil, err
-		}
-		if !time.Now().Before(deadline) {
-			_ = f.Close()
-			return nil, fmt.Errorf("%w (waited %s)", errInUse, wait)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	return unlock, err
 }
 
 // Tx is a transaction the home keeps: its bytes, and its proof once mined.
@@ -379,7 +370,7 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := lock(dir, cfg.lockWait())
+	unlock, err := c.lock(dir, cfg.lockWait())
 	if err != nil {
 		return nil, err
 	}
@@ -706,7 +697,7 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	unlock, err := lock(dir, defaultLockWait)
+	unlock, err := c.lock(dir, defaultLockWait)
 	if err != nil {
 		return err
 	}

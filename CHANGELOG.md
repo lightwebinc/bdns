@@ -3,6 +3,17 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Added
+
+- A home is used from one host at a time. Besides the lock, which excludes
+  other processes on the same host, the first command that opens a home
+  writes a lease naming its host (bcommon `homelock`), and a command on
+  another host, `bdns keep` included, is refused (exit 2) until one command
+  is run there with `-take-lease`. A container sets `-host-id`
+  (`BDNS_HOST_ID`), a value that stays the same across restarts.
+
 ## 0.11.2 - 2026-12-15
 
 ### Changed

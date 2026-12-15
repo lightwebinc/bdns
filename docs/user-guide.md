@@ -608,7 +608,7 @@ on one host than on another is the sign.
 | Exit | First thing to check |
 | --- | --- |
 | 1 | the message: a service that did not answer, a token the network refused, or `the home is in use by another bdns process` |
-| 2 | the command line, or `config.json` |
+| 2 | the command line, or `config.json`; `homelock: the home ... is leased to the host ...`: the home is used from another host. If nothing there uses it any more, run one command with `-take-lease` ([command.md](command.md#one-host-at-a-time)) |
 | 3 | wait for the block, then run it again or use `-wait` |
 | 4 | `bdns fund`; raise a depth in `pool` if it keeps happening |
 | 5 | the check's label in the message |
