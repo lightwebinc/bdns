@@ -5,6 +5,11 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- borg v0.12.2 (was v0.12.1): the latest release, at or above the version
+  the overlay engine links.
+
 ## 0.11.0 - 2026-12-09
 
 ### Changed
