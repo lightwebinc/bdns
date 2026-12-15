@@ -248,9 +248,10 @@ func (c *Config) lockWait() time.Duration {
 // processes that each hold them in memory would hand out one output twice.
 // The lock is bcommon homelock: a flock, which excludes other processes on
 // this host, and a lease naming the host that uses the home, which refuses
-// another host on a shared or synchronized tree until -take-lease.
-func (c *cli) lock(dir string, wait time.Duration) (func(), error) {
-	unlock, err := homelock.Lock(context.Background(), dir, homelock.Options{Wait: wait, TakeLease: c.takeLease, Override: "-take-lease", HostID: c.hostID})
+// another host on a shared or synchronized tree until -take-lease. The
+// wait ends with ctx, so a shutdown is not held up by another process.
+func (c *cli) lock(ctx context.Context, dir string, wait time.Duration) (func(), error) {
+	unlock, err := homelock.Lock(ctx, dir, homelock.Options{Wait: wait, TakeLease: c.takeLease, Override: "-take-lease", HostID: c.hostID})
 	switch {
 	case errors.Is(err, homelock.ErrInUse):
 		return nil, fmt.Errorf("%w (waited %s)", errInUse, wait)
@@ -370,7 +371,7 @@ func (c *cli) open(ctx context.Context, dir string) (*home, error) {
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := c.lock(dir, cfg.lockWait())
+	unlock, err := c.lock(ctx, dir, cfg.lockWait())
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +698,7 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	unlock, err := c.lock(dir, defaultLockWait)
+	unlock, err := c.lock(ctx, dir, defaultLockWait)
 	if err != nil {
 		return err
 	}

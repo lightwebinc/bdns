@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -49,7 +51,7 @@ func (r *rig) in(home string, args ...string) string {
 func TestLockWait(t *testing.T) {
 	r := newRig(t)
 	r.init(r.home)
-	unlock, err := (&cli{}).lock(r.home, 0)
+	unlock, err := (&cli{}).lock(context.Background(), r.home, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +73,7 @@ func TestLockWait(t *testing.T) {
 	if err := os.WriteFile(configPath(r.home), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err = (&cli{}).lock(r.home, 0)
+	unlock, err = (&cli{}).lock(context.Background(), r.home, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,4 +336,28 @@ func TestHomeLease(t *testing.T) {
 	}
 	t.Setenv("BDNS_HOST_ID", "instance-a")
 	r.ok("pool")
+}
+
+// A command waiting for a home another process holds stops waiting when
+// its context ends (a shutdown), well before lock_wait_seconds.
+func TestLockWaitEndsWithContext(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	unlock, err := (&cli{}).lock(context.Background(), r.home, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	var out, errw bytes.Buffer
+	c := &cli{stdin: strings.NewReader(""), out: &out, errw: &errw, now: func() time.Time { return r.now }, poll: 20 * time.Millisecond}
+	start := time.Now()
+	code := c.run(ctx, []string{"pool", "-home", r.home})
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("the wait ran %s after the context ended", took)
+	}
+	if code == 0 || !strings.Contains(errw.String(), "context canceled") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errw.String())
+	}
 }
