@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lightwebinc/bcommon/homelock"
 	"github.com/lightwebinc/bcommon/testchain"
 )
 
@@ -48,7 +51,7 @@ func (r *rig) in(home string, args ...string) string {
 func TestLockWait(t *testing.T) {
 	r := newRig(t)
 	r.init(r.home)
-	unlock, err := lock(r.home, 0)
+	unlock, err := (&cli{}).lock(context.Background(), r.home, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +73,7 @@ func TestLockWait(t *testing.T) {
 	if err := os.WriteFile(configPath(r.home), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err = lock(r.home, 0)
+	unlock, err = (&cli{}).lock(context.Background(), r.home, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,5 +301,63 @@ func TestGrantToAnswer(t *testing.T) {
 	st, err := os.ReadFile(filepath.Join(hostHome, "state.json"))
 	if err != nil || strings.Contains(string(st), `"kind": "member"`) {
 		t.Fatalf("the dropped member is still kept: %v", err)
+	}
+}
+
+// A home leased to another host is refused, naming that host and
+// -take-lease; -take-lease moves the lease here; a lease taken under
+// -host-id is that identity's alone, and BDNS_HOST_ID gives the default.
+func TestHomeLease(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	other := `{"v":1,"host":"other.example","since":"2026-01-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(filepath.Join(r.home, homelock.LeaseFile), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.exits(exitUsage, "pool"); !strings.Contains(got, `leased to the host "other.example"`) || !strings.Contains(got, "-take-lease") {
+		t.Fatalf("another host's lease: %s", got)
+	}
+	if got := r.exits(exitUsage, "keep", "-interval", "1ms"); !strings.Contains(got, "-take-lease") {
+		t.Fatalf("keep on another host's lease: %s", got)
+	}
+	r.ok("pool", "-take-lease")
+	if l, err := homelock.ReadLease(r.home); err != nil || l.Host == "other.example" {
+		t.Fatalf("lease after -take-lease: %+v %v", l, err)
+	}
+	r.ok("pool")
+
+	r.ok("pool", "-take-lease", "-host-id", "instance-a")
+	r.ok("pool", "-host-id", "instance-a")
+	if got := r.exits(exitUsage, "pool"); !strings.Contains(got, "-take-lease") {
+		t.Fatalf("no host id on a host-id lease: %s", got)
+	}
+	if got := r.exits(exitUsage, "pool", "-host-id", "instance-b"); !strings.Contains(got, "-take-lease") {
+		t.Fatalf("another host id: %s", got)
+	}
+	t.Setenv("BDNS_HOST_ID", "instance-a")
+	r.ok("pool")
+}
+
+// A command waiting for a home another process holds stops waiting when
+// its context ends (a shutdown), well before lock_wait_seconds.
+func TestLockWaitEndsWithContext(t *testing.T) {
+	r := newRig(t)
+	r.init(r.home)
+	unlock, err := (&cli{}).lock(context.Background(), r.home, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	var out, errw bytes.Buffer
+	c := &cli{stdin: strings.NewReader(""), out: &out, errw: &errw, now: func() time.Time { return r.now }, poll: 20 * time.Millisecond}
+	start := time.Now()
+	code := c.run(ctx, []string{"pool", "-home", r.home})
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("the wait ran %s after the context ended", took)
+	}
+	if code == 0 || !strings.Contains(errw.String(), "context canceled") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errw.String())
 	}
 }

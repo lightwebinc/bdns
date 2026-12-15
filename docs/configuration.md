@@ -119,7 +119,10 @@ Every command but `render` works in a home: one directory, mode 0700.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `-home DIR` | `$BDNS_HOME`, else `~/.bdns` | the home this command uses |
-| `BDNS_HOME` | none | the home when `-home` is not given. It is the only environment variable the command reads |
+| `BDNS_HOME` | none | the home when `-home` is not given |
+| `-host-id ID` | `$BDNS_HOST_ID`, else none | this host's identity for the home's lease, in place of the machine identifier and host name: for a host with no lasting identity of its own, above all a container. Keep it the same across restarts (the deployment's name for the instance) and different between instances. Hashed before it is written ([command.md](command.md#one-host-at-a-time)) |
+| `BDNS_HOST_ID` | none | `-host-id` when it is not given. With `BDNS_HOME`, the only environment variables the command reads |
+| `-take-lease` | off | move the home's lease to this host, once ([command.md](command.md#one-host-at-a-time)) |
 
 A command run on a directory with no `config.json` exits 2:
 `no home at DIR: bdns init creates it`.
@@ -134,10 +137,11 @@ A command run on a directory with no `config.json` exits 2:
 | `pieces/` | the carriers of the latest two states' leaves pieces, and those `confirm -repiece` made | a publishing command |
 | `records/` | a web host's: the latest carrier of each record it renews | `bdns member`, `host`, `challenge`, `finding` |
 | `lock` | held by the process that has the home open | any command |
+| `lease` | the host that uses the home | the first command that opens it, and `-take-lease` |
 
 One process at a time opens a home for writing. Files are written with
-mode 0600. A home holds spend state: use it from one machine at a time,
-and back it up ([command.md](command.md) section 1).
+mode 0600. A home holds spend state: it is used from one host at a time,
+which its lease enforces, and backed up ([command.md](command.md) section 1).
 
 ### 2.2 config.json
 
