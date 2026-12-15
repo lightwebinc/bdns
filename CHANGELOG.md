@@ -3,12 +3,18 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.11.2 - 2026-12-15
 
 ### Changed
 
+- bcommon v0.51.0 (was v0.50.0): the latest release. Nothing bdns uses
+  from it changes.
 - borg v0.12.2 (was v0.12.1): the latest release, at or above the version
   the overlay engine links.
+
+## 0.11.1 - 2026-12-14
+
+Go 1.27.5; no other change.
 
 ## 0.11.0 - 2026-12-09
 
