@@ -3,7 +3,14 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.12.0 - 2026-12-15
+
+### Upgrading
+
+- A home used from a container needs `BDNS_HOST_ID` (a value that stays
+  the same across restarts) before the upgrade, then one command with
+  `-take-lease`: a container made again has a new host name and no machine
+  identity, so the lease refuses it otherwise.
 
 ### Added
 
