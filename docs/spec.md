@@ -363,6 +363,62 @@ says so.
 An origin does not carry its domain. A node learns the domain from its
 operator's configuration or from the control proof (section 11).
 
+### 6.1 Signed origin states (proposed, not implemented)
+
+Status: a proposal for version 3. No tool writes these keys and no host
+admits them; until this section is settled, a state that carries key 19,
+20, 21 or 22 is read as rule 6 of section 1 says, and a non-empty key 14
+is refused as before.
+
+A **signed origin state** carries the zone's DNSSEC signing keys and a
+commitment to the signatures over what it answers, so a reader can check
+that a server's answer is the publisher's. The signing key stays outside
+the chain; the chain names the public keys and fixes which signatures
+belong to which state.
+
+**Where the keys go.** Key 14 stays empty in every version. A version 2
+decoder refuses a non-empty key 14, so a state that filled it would be
+refused by every host not yet upgraded, and the chain would stop there on
+those hosts instead of staying whole (section 12.4). The new keys are
+added above the last key, optional (section 1, "Adding a key"):
+
+| Key | Field | Type | Rule |
+| --- | --- | --- | --- |
+| 19 | dnskeys | array of byte strings, optional | 1 to 4 DNSKEY RDATA (RFC 4034 section 2.1), distinct, ascending: flags 256 or 257, protocol 3, algorithm 14 (ECDSA P-384), a 96-byte key; 100 bytes each. At least one has flag 257 |
+| 20 | sigs | 32 bytes, optional | SHA-256 of the signatures object (below) |
+| 21 | sigsize | unsigned, optional | bytes of the signatures object, 1 to 4,194,304 |
+| 22 | covers | 36 bytes, optional | the outpoint of the record set state whose answer was signed: txid in hash byte order, then `uint32be(vout)` |
+
+Keys 19 to 22 are present together or not at all (label `signed`). A state
+that has them carries an extension of kind 1, `signed`, critical, with an
+empty body; a state that has the extension has the keys (label `signed`).
+A reader that does not know kind 1 stops rendering the chain at that state
+(section 12.4), so it never serves the zone unsigned under a DS, and every
+host, of any version, still admits and keeps the state.
+
+**The signatures object** is a canonical CBOR map, magic `bds` 0x01,
+carried in leaves pieces as a leaves object is (section 12.1), whose
+`data` and `size` are keys 20 and 21:
+
+| Key | Field | Rule |
+| --- | --- | --- |
+| 1 | serial | the rendered SOA serial it was made for (section 6): the origin state's `serial` plus the covered state's `seq` |
+| 2 | soa | `[mname, rname, refresh, retry, expire, minimum, ttl]`, names as section 2's absolute names; the renderer writes this SOA and ignores its operator's |
+| 3 | sets | the signed record sets in RFC 4034 canonical order: each `[name, type, rrsigs]`, `rrsigs` 1 to 4 RRSIG RDATA byte strings, each by a key of key 19 |
+| 4 | denial | the NSEC records: each `[name, NSEC RDATA, rrsigs]`, in canonical order |
+
+**What a renderer checks** (render.md): every RRSIG verifies under a key of
+key 19 over the record set it renders for the covered state; the SOA set
+and the DNSKEY set are among the signed sets; a set it renders that has no
+RRSIG, or an RRSIG it cannot verify, marks the origin state, label
+`dnssec`, and it is not rendered. Until the next signed state arrives the
+renderer answers the covered state whole, never a later record set state
+unsigned. A signed state never names a serial below the one before it.
+
+**At a cut** (check C5). In a signed origin, NS and DS leaves at a cut's
+own name are the delegation of a child zone, and a member rule at that
+name is let through: its members are the child zone's (render.md).
+
 **Data a server would refuse.** A record set whose data is not well formed
 for its type, for a type the renderer knows, is left out of what is written
 for a DNS server, and the renderer reports it: a server refuses a whole zone

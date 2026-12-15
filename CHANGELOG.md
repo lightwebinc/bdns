@@ -3,6 +3,17 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Added
+
+- docs/spec.md section 6.1: a proposal for signed origin states (DNSSEC,
+  ECDSA P-384): optional keys 19 to 22 for the DNSKEYs, the signatures
+  object and the state it covers, a critical extension `signed` (kind 1),
+  and the delegation of a child zone at a cut. Key 14 stays empty, so every
+  host of any version keeps admitting a chain that turns signed. Not
+  implemented: no tool writes these keys and no host admits them.
+
 ## 0.12.0 - 2026-12-15
 
 ### Upgrading
