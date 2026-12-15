@@ -9,9 +9,21 @@ permissions:
   contents: read
 
 jobs:
+  # A release whose go.mod pins a sibling module below the version the
+  # engine requires would run inside the engine on a version this
+  # repository's CI never built: stop before anything is built.
+  pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: lightwebinc/ci/pin-check@3154f4c8e5e364b63ae57f8ea3d2e312fcaa3a5f # v0.8.0
+
   # bdns is a command somebody installs, so a release carries the binary:
   # four platforms, each a static binary in a tarball beside the licenses.
   build:
+    needs: pins
     runs-on: ubuntu-latest
     strategy:
       matrix:
