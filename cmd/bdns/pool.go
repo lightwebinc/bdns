@@ -936,6 +936,8 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 	c.printf("identity     %s", h.signer.IdentityHex())
 	c.printf("publisher    %s", hex.EncodeToString(h.pubKey.Compressed()))
 	c.printf("fund address %s", addr)
+	// bdns never spends two homes' coin together; a payer's wallet can.
+	c.notef("pay the fund address in a transaction that pays no other home, from coins never spent with another home's payment: either ties the two homes together on chain")
 	for _, l := range h.depthLines(ctx) {
 		c.printf("%s", l)
 	}

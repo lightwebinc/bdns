@@ -101,18 +101,20 @@ func (h *home) announce(d *draft) {
 	h.c.printf("%-10s %s", "renderer", entry)
 }
 
-const createSynopsis = `create [-domain NAME] [-recovery PUBKEY]
+const createSynopsis = `create [-domain NAME] [-recovery PUBKEY] [-linked]
 
 Mint a record set and one origin over it, each a chain of its own: the
 origin names the record set as its base, and the record set lists the
 origin's commitment. Prints both identifiers and topics, the TXT record
 that proves control of the domain, and the renderer's zone entry. The domain is kept in the home
-and is in no record.`
+and is in no record. A home that holds a zone already takes another only
+with -linked: the two are written under one key and can be grouped.`
 
 func (c *cli) cmdCreate(ctx context.Context, args []string) error {
 	fs := c.flagSet("create", createSynopsis)
 	domain := fs.String("domain", "", "the origin's domain, kept in the home only")
 	recovery := fs.String("recovery", "", "a public key that may replace a lost owner key (its SHA-256 goes in the origin)")
+	linked := fs.Bool("linked", false, "in a home that holds a zone already: write this one under the same publisher key, so that anyone can group the two")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -133,6 +135,9 @@ func (c *cli) cmdCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	defer h.close()
+	if err := h.linkable("create", dom, *linked); err != nil {
+		return err
+	}
 	h.ready(ctx)
 	refs, err := h.peek(ctx, lotChainSet, 1)
 	if err != nil {
@@ -161,10 +166,12 @@ func (c *cli) cmdCreate(ctx context.Context, args []string) error {
 	return h.publish(ctx, []*draft{set, origin})
 }
 
-const originAddSynopsis = `origin add [-zone ID] [-domain NAME] [-recovery PUBKEY] [-wait D]
+const originAddSynopsis = `origin add -linked [-zone ID] [-domain NAME] [-recovery PUBKEY] [-wait D]
 
 Mint a second origin over a record set this home holds: a new origin
-chain, and a new state of the record set that lists its commitment.`
+chain, and a new state of the record set that lists its commitment. The
+two domains share the publisher key and the record set, so anyone can
+group them: it takes -linked.`
 
 func (c *cli) cmdOriginAdd(ctx context.Context, args []string) error {
 	fs := c.flagSet("origin add", originAddSynopsis)
@@ -172,6 +179,7 @@ func (c *cli) cmdOriginAdd(ctx context.Context, args []string) error {
 	domain := fs.String("domain", "", "the new origin's domain, kept in the home only")
 	recovery := fs.String("recovery", "", "a public key that may replace a lost owner key")
 	wait := fs.Duration("wait", 0, "wait this long for the record set's latest state to mine (default: do not wait)")
+	linked := fs.Bool("linked", false, "group the new domain with the record set's others on purpose: they share the publisher key and the record set")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -192,6 +200,9 @@ func (c *cli) cmdOriginAdd(ctx context.Context, args []string) error {
 		return err
 	}
 	defer h.close()
+	if err := h.linkable("origin add", dom, *linked); err != nil {
+		return err
+	}
 	h.ready(ctx)
 	sid, sc, err := h.recordSet(*zone)
 	if err != nil {
@@ -224,6 +235,36 @@ func (c *cli) cmdOriginAdd(ctx context.Context, args []string) error {
 	h.announce(origin)
 	c.printf("%-10s BDNS_ZONES gains %s", "hosts", origin.id)
 	return h.publish(ctx, []*draft{origin, set})
+}
+
+// linkable lets a second zone into a home only when it is asked for with
+// -linked. Every chain of a home is written under its publisher key, which
+// each origin's _bdns record names, and paid from its pool's transactions:
+// two domains in one home can be grouped by anyone. A domain that must not
+// be grouped with another takes a home of its own (and on a shared wallet
+// a context of its own, which init gives it).
+func (h *home) linkable(cmd, domain string, linked bool) error {
+	var held []string
+	for _, id := range h.chainIDs(zonerec.ChainOrigin) {
+		if d := h.st.Chains[id].Domain; d != "" {
+			held = append(held, d)
+		} else {
+			held = append(held, id)
+		}
+	}
+	if len(held) == 0 && len(h.chainIDs(zonerec.ChainRecordSet)) == 0 {
+		return nil
+	}
+	if !linked {
+		return usagef("%s: this home holds a zone already (%s). A second one here is written under the same publisher key and can be grouped with it by anyone. "+
+			"Make a home of its own for it (bdns init -home DIR), or pass -linked to group them on purpose", cmd, strings.Join(held, ", "))
+	}
+	name := domain
+	if name == "" {
+		name = "the new origin"
+	}
+	h.c.notef("-linked: %s and %s share publisher key %s and this home's pool transactions; anyone can group them", name, strings.Join(held, ", "), hex.EncodeToString(h.genesis()))
+	return nil
 }
 
 // recordSet reads a record set named on the command line: its identifier,

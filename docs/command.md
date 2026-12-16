@@ -135,9 +135,37 @@ payment, or from one wallet's coins, are tied by that.
 What this hides, exactly: the identity, and with contexts, one home from
 another. The chains of one home share the publisher key, and their pool
 outputs come from shared transactions, so they can be grouped with each
-other. A set of domains that must not be grouped takes a home of its own,
-**with a context of its own when the homes share a wallet**: a wallet gives
-every home that has no context the same publisher key.
+other.
+
+**Domains are unlinkable by default.** One home holds one zone: a record
+set and its origin. A second domain takes a home of its own, and on a
+shared wallet that home has a context of its own, since a wallet gives
+every home that has no context the same publisher key. bdns makes this
+the default:
+
+| Where | Default | To group on purpose |
+| --- | --- | --- |
+| `init` with `-wallet` and no `-context` | a random context, `home-` and 20 hexadecimal digits, printed and kept in `config.json` | `-linked`: no context |
+| `create` in a home that holds a zone | refused, exit 2 | `-linked` |
+| `origin add` | refused, exit 2 | `-linked` |
+
+A home with a key file of its own (no `-wallet`) has an identity no other
+home has, and so a publisher key no other home has, with or without a
+context.
+
+bdns never spends two homes' coin in one transaction: each home spends
+only the coin in its own `wallet/`, paid to its own fund address. What
+ties two homes together on chain is how they are paid. Pay each home in a
+transaction that pays no other home, from coins that were never spent
+together with another home's payment; a wallet that picks its own coins
+and returns change to itself may join them, so pay from separate funds
+where the grouping matters. `bdns fund` says so each time it prints the
+fund address.
+
+Other things a reader can compare across zones: a guard key and a
+recovery key are written in a zone's state, so the same one in two homes
+groups them; use one of each for each home. States published at the same
+moments can be grouped by their timing.
 
 A home keeps the context it was made with. The first command that opens
 the home writes its publisher key and context to `state.json`; from then
@@ -250,7 +278,7 @@ belong together go in one state: `bdns import`.
 
 ```text
 bdns init -hosts URLS [-network main|test|regtest] [-chain SPEC] [-settle SPEC]
-          [-headers SPEC] [-wallet URL] [-context NAME [-repin]]
+          [-headers SPEC] [-wallet URL] [-context NAME [-repin]] [-linked]
 ```
 
 Creates the home: the identity and `config.json`. An existing identity is
@@ -262,6 +290,12 @@ that holds one zone. NAME is one name, with no `/`. On a home that
 exists, `-context` changes nothing: a NAME that is not the home's context
 exits 2 and says so, unless `-repin` is given and the home holds no chain,
 pool output, record or coin (section 1); then the home takes NAME.
+
+A new home with `-wallet` and no `-context` is given a random context and
+prints it, so that its publisher key is unrelated to any other home's
+(section 1, domains are unlinkable by default). `-linked` gives it no
+context instead: the key the wallet gives every home with none. `-repin
+-context ""` on a home with a wallet takes `-linked` as well.
 
 ### fund
 
@@ -286,7 +320,9 @@ the identity, the publisher key, the fund address and the pool.
 | the depth flags | a depth for this run, in place of the configuration's |
 
 Run it ahead of time, or in the background with `-wait`. Without `-wait`
-it returns as soon as the split is sent.
+it returns as soon as the split is sent. It prints a note on standard
+error each time: pay the fund address in a transaction that pays no other
+home (section 1).
 
 ### pool
 
@@ -309,7 +345,7 @@ A fee coin is any mined wallet coin that can pay a small token's fee.
 ### create
 
 ```text
-bdns create [-domain NAME] [-recovery PUBKEY]
+bdns create [-domain NAME] [-recovery PUBKEY] [-linked]
 ```
 
 Mints a record set and one origin over it, each a chain of its own: the
@@ -336,6 +372,10 @@ The `renderer` line is the zone entry of a renderer's configuration
 by it, and is in no record. `-recovery` is a public key that may replace a
 lost owner key; its SHA-256 goes in the origin.
 
+A home holds one zone. In a home that holds one already, `create` exits 2
+unless `-linked` is given; with it, both zones are written under the same
+publisher key, can be grouped by anyone, and the command says so.
+
 A host admits a chain only when its operator carries the chain's topic. A
 host that does not yet is reported (exit 7), and `bdns confirm` sends the
 states again once it does.
@@ -343,13 +383,15 @@ states again once it does.
 ### origin add
 
 ```text
-bdns origin add [-zone ID] [-domain NAME] [-recovery PUBKEY] [-wait D]
+bdns origin add -linked [-zone ID] [-domain NAME] [-recovery PUBKEY] [-wait D]
 ```
 
 Mints a second origin over a record set of this home: a new origin chain,
 and a new state of the record set that lists its commitment beside the
 others. It prints the new origin's lines as `create` does, its `renderer`
-line among them.
+line among them. The two domains share the publisher key and the record
+set, so anyone who knows both can group them: without `-linked` the
+command exits 2.
 
 ### set, delete
 

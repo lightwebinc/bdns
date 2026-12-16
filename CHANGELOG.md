@@ -5,6 +5,20 @@ until 1.0, a minor release may change the configuration.
 
 ## Unreleased
 
+### Changed
+
+- Domains are unlinkable by default. A new home with `-wallet` and no
+  `-context` is given a random context, so its publisher key and fund
+  address are unrelated to any other home's on the wallet; `init -linked`
+  keeps the shared key of a home with no context. `create` in a home that
+  holds a zone already, and `origin add`, are refused (exit 2) unless
+  given `-linked`, and say that the domains can then be grouped.
+  `init -repin -context ""` on a home with a wallet takes `-linked`.
+  Homes made before keep their context and key.
+- `bdns fund` notes that each home is paid in a transaction that pays no
+  other home: bdns never spends two homes' coin together, and a payment
+  to two homes ties them on chain.
+
 ### Added
 
 - docs/spec.md section 6.1: a proposal for signed origin states (DNSSEC,

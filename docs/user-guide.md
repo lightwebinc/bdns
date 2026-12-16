@@ -70,7 +70,8 @@ config /home/you/.bdns/config.json
 | the test network | `-network test` |
 | your own node, broadcaster or header source | `-chain`, `-settle`, `-headers` |
 | the identity in a BRC-100 wallet on this machine, not a key file | `-wallet http://127.0.0.1:PORT` (a service wallet), or `-wallet json+http://127.0.0.1:3321` (a desktop wallet application) |
-| a publisher key of this home's own, which matters when several homes share a wallet | `-context example.com`: one name, with no `/` |
+| a publisher key of this home's own, named, when several homes share a wallet | `-context example.com`: one name, with no `/`. With `-wallet` and no `-context`, `init` makes a random one |
+| this home to share the key of every home on the wallet that has no context | `-linked` (its domains can then be grouped with theirs) |
 
 `init` never overwrites an existing wallet or `config.json`. To change a
 setting later, edit `config.json`. The context is the exception: the first
@@ -100,7 +101,9 @@ Publishing spends outputs that are already mined. `bdns fund` makes them.
    ```
 
 2. Pay the fund address from your own wallet, in one output of at least
-   the amount the message names. 11277 satoshis is the figure at the
+   the amount the message names. Pay each home in a transaction of its
+   own, from coins never spent with another home's payment: one payment
+   to two homes ties them together. 11277 satoshis is the figure at the
    default depths and fee; section 13 says what it is made of.
 
 3. Take the payment and build the pool:
@@ -163,9 +166,14 @@ once the operator has added the zone.
 `-domain` is kept in the home only, so later commands can name the zone
 by it. No record holds it.
 
-A second domain over the same records is a second origin:
-`bdns origin add -domain example.org`. It needs one origin chain output
-from the pool, and its own `renderer` line goes to the operators.
+Domains are unlinkable by default: a second domain takes a home of its
+own (`bdns init -home DIR`, then `fund` and `create` there). To serve a
+second domain from the same records on purpose, make it a second origin:
+`bdns origin add -linked -domain example.org`. Both domains are then
+under one publisher key and one record set, and anyone who knows both can
+group them. It needs one origin chain output from the pool, and its own
+`renderer` line goes to the operators. A second `create` in one home takes
+`-linked` too.
 
 ## 6. Add and change records
 

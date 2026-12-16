@@ -227,3 +227,67 @@ func TestACoinOfAnotherKeyIsPassedOver(t *testing.T) {
 		t.Fatalf("the wallet holds %d coins: the two of the other key are gone", n)
 	}
 }
+
+// Domains are unlinkable by default: a new home on a shared wallet takes a
+// context of its own, and a second zone in one home takes -linked.
+func TestUnlinkableByDefault(t *testing.T) {
+	r := newRig(t)
+	e, err := bwallet.Create(filepath.Join(t.TempDir(), "wallet"), Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(wirewallet.Serve(e))
+	t.Cleanup(srv.Close)
+	base := []string{"init", "-network", "regtest", "-chain", "asset:" + r.url, "-settle", "arcade:" + r.url + "/arcade",
+		"-headers", r.url, "-hosts", r.engURL, "-wallet", srv.URL}
+	other := filepath.Join(t.TempDir(), "other")
+	contextOf := func(home string) string {
+		t.Helper()
+		cfg, err := loadConfig(home)
+		if err != nil || !strings.HasPrefix(cfg.Context, "home-") {
+			t.Fatalf("a new home on a shared wallet has no random context: %+v %v", cfg, err)
+		}
+		return cfg.Context
+	}
+	for _, home := range []string{r.home, other} {
+		if out, errw, code := r.runIn(home, base...); code != 0 || !strings.Contains(out, "made at random") {
+			t.Fatalf("init -wallet: %d %s%s", code, out, errw)
+		}
+	}
+	if contextOf(r.home) == contextOf(other) {
+		t.Fatal("two new homes on one wallet share a context")
+	}
+	// Each is paid at an address of its own, not at the address of a home
+	// with no context, and fund says how to pay it.
+	plain, err := e.Signer().FundAddress(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := regexp.MustCompile(`fund address (\S+)`)
+	out, errw, code := r.run("fund", "-no-split")
+	out2, _, code2 := r.runIn(other, "fund", "-no-split")
+	a, b := addr.FindStringSubmatch(out), addr.FindStringSubmatch(out2)
+	if code != 0 || code2 != 0 || a == nil || b == nil || a[1] == b[1] || a[1] == plain || b[1] == plain || !strings.Contains(errw, "pays no other home") {
+		t.Fatalf("fund addresses: %s / %s / %s\n%s", out, out2, plain, errw)
+	}
+	// No context again only with -linked.
+	if _, errw, code := r.runIn(other, append(base[:len(base):len(base)], "-context", "", "-repin")...); code != exitUsage || !strings.Contains(errw, "-linked") {
+		t.Fatalf("-repin to no context without -linked: %d %s", code, errw)
+	}
+	if out, errw, code := r.runIn(other, append(base[:len(base):len(base)], "-context", "", "-repin", "-linked")...); code != 0 || !strings.Contains(out, "now a home with no context") {
+		t.Fatalf("-repin to no context with -linked: %d %s%s", code, out, errw)
+	}
+
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	// A second zone in the home is refused before anything is spent.
+	for _, args := range [][]string{{"create", "-domain", "example.org"}, {"origin", "add", "-domain", "example.org"}} {
+		if _, errw, code := r.run(args...); code != exitUsage || !strings.Contains(errw, "example.com") || !strings.Contains(errw, "-linked") {
+			t.Fatalf("%v without -linked: %d %s", args, code, errw)
+		}
+	}
+	out, errw, code = r.run("origin", "add", "-linked", "-domain", "example.org")
+	if code != 0 || strings.Count(out, "admitted") != 2 || !strings.Contains(errw, "example.org and example.com share publisher key") {
+		t.Fatalf("origin add -linked: %d %s%s", code, out, errw)
+	}
+}
