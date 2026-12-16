@@ -250,7 +250,7 @@ func TestUnlinkableByDefault(t *testing.T) {
 		return cfg.Context
 	}
 	for _, home := range []string{r.home, other} {
-		if out, errw, code := r.runIn(home, base...); code != 0 || !strings.Contains(out, "made at random") {
+		if out, errw, code := r.runIn(home, base...); code != 0 || !strings.Contains(errw, "made at random") {
 			t.Fatalf("init -wallet: %d %s%s", code, out, errw)
 		}
 	}
@@ -286,8 +286,68 @@ func TestUnlinkableByDefault(t *testing.T) {
 			t.Fatalf("%v without -linked: %d %s", args, code, errw)
 		}
 	}
+	if _, errw, _ := r.run("create", "-domain", "example.com"); !strings.Contains(errw, "bdns confirm") {
+		t.Fatalf("create again of the home's zone does not point at confirm: %s", errw)
+	}
 	out, errw, code = r.run("origin", "add", "-linked", "-domain", "example.org")
 	if code != 0 || strings.Count(out, "admitted") != 2 || !strings.Contains(errw, "example.org and example.com share publisher key") {
 		t.Fatalf("origin add -linked: %d %s%s", code, out, errw)
 	}
+}
+
+// A home whose config.json was lost keeps the context state.json records:
+// init draws no random one, and the home opens on its key.
+func TestLostConfigKeepsContext(t *testing.T) {
+	r, _, base := wireHome(t, "")
+	cfg, err := loadConfig(r.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	if err := os.Remove(configPath(r.home)); err != nil {
+		t.Fatal(err)
+	}
+	if out, errw, code := r.run(base...); code != 0 || strings.Contains(errw, "made at random") || !strings.Contains(errw, "as state.json records it") {
+		t.Fatalf("init after config.json was lost: %d %s%s", code, out, errw)
+	}
+	if again, err := loadConfig(r.home); err != nil || again.Context != cfg.Context {
+		t.Fatalf("context after init: %+v, want %q (%v)", again, cfg.Context, err)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+
+	// Coin with no state.json to name its key is refused, not stranded.
+	if err := os.Remove(configPath(r.home)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(statePath(r.home)); err != nil {
+		t.Fatal(err)
+	}
+	if _, errw, code := r.run(base...); code != exitUsage || !strings.Contains(errw, "-context NAME") {
+		t.Fatalf("init over coin with no state: %d %s", code, errw)
+	}
+}
+
+// A home with no context, as made before the default changed, opens on its
+// old key without -linked, and init on it again keeps it and repins nothing.
+func TestNoContextHomeKeepsOpening(t *testing.T) {
+	r, _, base := wireHome(t, "")
+	// As init made it before: no context, nothing opened yet.
+	cfg, err := loadConfig(r.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Context = ""
+	if err := saveConfig(r.home, cfg); err != nil {
+		t.Fatal(err)
+	}
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	if out, errw, code := r.run(base...); code != 0 || !strings.Contains(out, "kept") || strings.Contains(errw, "random") {
+		t.Fatalf("init on a no-context home: %d %s%s", code, out, errw)
+	}
+	if out, errw, code := r.run(append(base[:len(base):len(base)], "-context", "", "-repin")...); code != 0 || strings.Contains(out, "now") {
+		t.Fatalf("-repin to no context on a no-context home: %d %s%s", code, out, errw)
+	}
+	r.ok("set", "www", "300", "A", "192.0.2.1")
 }

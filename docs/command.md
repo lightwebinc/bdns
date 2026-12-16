@@ -291,11 +291,15 @@ exists, `-context` changes nothing: a NAME that is not the home's context
 exits 2 and says so, unless `-repin` is given and the home holds no chain,
 pool output, record or coin (section 1); then the home takes NAME.
 
-A new home with `-wallet` and no `-context` is given a random context and
-prints it, so that its publisher key is unrelated to any other home's
-(section 1, domains are unlinkable by default). `-linked` gives it no
-context instead: the key the wallet gives every home with none. `-repin
--context ""` on a home with a wallet takes `-linked` as well.
+A new home with `-wallet` and no `-context` is given a random context,
+named on standard error, so that its publisher key is unrelated to any
+other home's (section 1, domains are unlinkable by default). `-linked`
+gives it no context instead: the key the wallet gives every home with
+none. A home whose `config.json` was lost takes the context its
+`state.json` records; one whose `wallet/` holds coin and that has no
+`state.json` is refused until `-context NAME` or `-linked` names it.
+`-repin -context ""` on a home with a wallet and a context takes
+`-linked` as well.
 
 ### fund
 

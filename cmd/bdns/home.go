@@ -510,6 +510,36 @@ func contextLabel(name string) (string, error) {
 
 var errOneName = errors.New("a context is one name, with no /")
 
+// pinnedContext is the context state.json records for a home with no
+// config.json, when it records a key or holds anything. Coin in wallet/
+// with no state to name its key is refused: a context drawn at random
+// would not spend it.
+func pinnedContext(dir string) (string, bool, error) {
+	raw, err := os.ReadFile(statePath(dir))
+	if err == nil {
+		var st State
+		if err := json.Unmarshal(raw, &st); err != nil {
+			return "", false, fmt.Errorf("%s: %w", statePath(dir), err)
+		}
+		if st.Publisher != "" || len(st.Chains) > 0 || len(st.Splits) > 0 {
+			return st.Context, true, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", false, err
+	}
+	if _, err := os.Stat(walletDir(dir)); err != nil {
+		return "", false, nil
+	}
+	pool, err := bwallet.OpenPool(walletDir(dir), Profile)
+	if err != nil {
+		return "", false, err
+	}
+	if len(pool.Outputs()) > 0 {
+		return "", false, usagef("%s holds coin and no state.json names this home's context: pass -context NAME as the home was made, or -linked for a home with no context", walletDir(dir))
+	}
+	return "", false, nil
+}
+
 // randomContext is the context of a new home on a shared wallet that names
 // none: ten random bytes, so that its key is unrelated to any other home's.
 func randomContext(rnd io.Reader) (string, error) {
@@ -731,7 +761,7 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 		switch {
 		case *repinFlag && !given:
 			return usagef("-repin takes -context NAME, or -context \"\" -linked for no context")
-		case *repinFlag && asked == "" && cfg.WalletURL != "" && !*linked:
+		case *repinFlag && asked == "" && cfg.Context != "" && cfg.WalletURL != "" && !*linked:
 			return usagef("-repin -context \"\" takes -linked: with no context this home writes under the key the wallet gives every home with none, and its domains can be grouped with theirs")
 		case *repinFlag && asked != cfg.Context:
 			was := contextName(cfg.Context)
@@ -752,11 +782,21 @@ func (c *cli) cmdInit(ctx context.Context, args []string) error {
 	} else if cfg.WalletURL != "" && cfg.Context == "" && !*linked {
 		// A wallet gives every home with no context one publisher key: two
 		// such homes on it could be grouped by anyone. A new home is
-		// unlinkable unless asked otherwise.
-		if cfg.Context, err = randomContext(c.random); err != nil {
+		// unlinkable unless asked otherwise. A home whose config.json was
+		// lost keeps the context its state.json records.
+		pinned, ok, err := pinnedContext(dir)
+		switch {
+		case err != nil:
 			return err
+		case ok:
+			cfg.Context = pinned
+			c.notef("context: %s, as state.json records it", contextName(pinned))
+		default:
+			if cfg.Context, err = randomContext(c.random); err != nil {
+				return err
+			}
+			c.notef("context %s (made at random: this home's publisher key is unrelated to any other home's; config.json names it, so back it up with the home)", cfg.Context)
 		}
-		c.printf("context %s (made at random: this home's publisher key is unrelated to any other home's; config.json names it, so back it up with the home)", cfg.Context)
 	} else if cfg.WalletURL != "" && cfg.Context == "" {
 		c.notef("-linked: this home writes under the key the wallet gives every home with no context; its domains can be grouped with those of every such home")
 	}

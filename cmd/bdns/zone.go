@@ -252,18 +252,28 @@ func (h *home) linkable(cmd, domain string, linked bool) error {
 			held = append(held, id)
 		}
 	}
-	if len(held) == 0 && len(h.chainIDs(zonerec.ChainRecordSet)) == 0 {
+	if len(held) == 0 {
+		held = h.chainIDs(zonerec.ChainRecordSet)
+	}
+	if len(held) == 0 {
 		return nil
 	}
+	list := strings.Join(held, ", ")
 	if !linked {
+		again := ""
+		if cmd == "create" {
+			// A create whose hosts did not all take it holds its chains:
+			// confirm sends them, and a create again would be a second zone.
+			again = " If this is the zone an earlier create made and a host did not take, bdns confirm sends it again: it is not made twice."
+		}
 		return usagef("%s: this home holds a zone already (%s). A second one here is written under the same publisher key and can be grouped with it by anyone. "+
-			"Make a home of its own for it (bdns init -home DIR), or pass -linked to group them on purpose", cmd, strings.Join(held, ", "))
+			"Make a home of its own for it (bdns init -home DIR), or pass -linked to group them on purpose.%s", cmd, list, again)
 	}
 	name := domain
 	if name == "" {
 		name = "the new origin"
 	}
-	h.c.notef("-linked: %s and %s share publisher key %s and this home's pool transactions; anyone can group them", name, strings.Join(held, ", "), hex.EncodeToString(h.genesis()))
+	h.c.notef("-linked: %s and %s share publisher key %s and this home's pool transactions; anyone can group them", name, list, hex.EncodeToString(h.genesis()))
 	return nil
 }
 

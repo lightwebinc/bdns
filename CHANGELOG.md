@@ -13,7 +13,9 @@ until 1.0, a minor release may change the configuration.
   keeps the shared key of a home with no context. `create` in a home that
   holds a zone already, and `origin add`, are refused (exit 2) unless
   given `-linked`, and say that the domains can then be grouped.
-  `init -repin -context ""` on a home with a wallet takes `-linked`.
+  `init -repin -context ""` on a home with a wallet and a context takes
+  `-linked`. `init` on a home whose `config.json` was lost takes the
+  context its `state.json` records.
   Homes made before keep their context and key.
 - `bdns fund` notes that each home is paid in a transaction that pays no
   other home: bdns never spends two homes' coin together, and a payment
