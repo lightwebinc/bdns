@@ -68,6 +68,7 @@ const usage = `bdns <command> [flags]
   follow    stream changes as JSON lines
   prove     a proof that a name is there, or is not, verified
   render    follow zones and write a DNS server's configuration (a daemon)
+  key       show, ksk: the home's DNSSEC keys (DNSKEY and DS)
   version   print the version
 
 Every command but render takes -home DIR (default $BDNS_HOME, else
@@ -175,6 +176,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.cmdProve(ctx, args[1:])
 	case "render":
 		return c.cmdRender(ctx, args[1:])
+	case "key":
+		return c.cmdKey(ctx, args[1:])
 	}
 	return usagef("unknown command %q\n%s", args[0], usage)
 }

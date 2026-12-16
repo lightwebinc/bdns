@@ -87,6 +87,10 @@ type Config struct {
 	// Hosts are the overlay hosts every state is submitted to; reads ask
 	// the first that answers.
 	Hosts []string `json:"hosts"`
+	// KSKWallet is where the KSK is made from: a key file or a BRC-100
+	// wallet's URL, kept apart from the home (key.go). Empty: bdns key ksk
+	// names it with -ksk-wallet.
+	KSKWallet string `json:"ksk_wallet,omitempty"`
 	// LapseSeconds is how long an unmined state is believed (default 21600).
 	LapseSeconds uint64 `json:"lapse_seconds,omitempty"`
 	// LockWaitSeconds is how long a command waits for the home while
@@ -160,6 +164,11 @@ func (c *Config) check() error {
 	if c.WalletURL != "" {
 		if err := wirewallet.CheckURL(strings.TrimPrefix(c.WalletURL, jsonwallet.Scheme)); err != nil {
 			return fmt.Errorf("wallet_url: %w", err)
+		}
+	}
+	if strings.HasPrefix(c.KSKWallet, "http://") || strings.HasPrefix(c.KSKWallet, "https://") || strings.HasPrefix(c.KSKWallet, jsonwallet.Scheme) {
+		if err := wirewallet.CheckURL(strings.TrimPrefix(c.KSKWallet, jsonwallet.Scheme)); err != nil {
+			return fmt.Errorf("ksk_wallet: %w", err)
 		}
 	}
 	if c.Context != "" {
@@ -303,6 +312,9 @@ type State struct {
 	// are the attached and host records it writes and renews.
 	Web     *HostSpec `json:"web_host,omitempty"`
 	Records []*Rec    `json:"records,omitempty"`
+	// KSKs are the KSKs made for this home, by generation: their public
+	// halves, so that the KSK source can stay offline (key.go).
+	KSKs []*KSKRecord `json:"ksk,omitempty"`
 }
 
 // home is an opened home. It holds the directory until close.

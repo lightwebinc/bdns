@@ -191,6 +191,72 @@ A home written before the publisher key existed (bdns 0.2.0 and earlier)
 goes on writing its chains under the identity, since its chains and pool
 outputs are already there, and every command says so.
 
+### DNSSEC signing keys
+
+A home's DNSSEC keys, the ones that will sign its zones (spec.md section
+6.1), are made from wallets the way the publisher key is, so nothing of a
+private key is written to disk and the wallets are what to back up. There
+are two sources:
+
+| Key | Made from | Needed |
+| --- | --- | --- |
+| ZSK, signs every record set but the DNSKEY set | the home's own wallet | at every signing |
+| KSK, signs the DNSKEY set; its DS is at the parent | the **KSK source**, kept apart: a key file (`bdns guard new` makes one) or another BRC-100 wallet's URL, named by `ksk_wallet` or `-ksk-wallet` | only to sign the DNSKEY set and to roll the KSK |
+
+Why two: a resolver trusts the zone's keys only through the DNSKEY set the
+KSK signs. With the KSK apart, a stolen home wallet gives the thief the
+ZSK and the chains, but not a DNSKEY set of their own keys, so validating
+resolvers refuse a forged key set. The DS at the parent, held through the
+registrar, is the third factor. The KSK source uses its own root with the
+home's context, so one source serves several homes, each with a KSK of its
+own, and nothing on the chain ties them. A KSK source that is the home's
+own wallet is refused, except with `-hot-ksk` (a lab or a test).
+
+`bdns key ksk` makes a KSK from the source and records its public half and
+generation in `state.json`; `bdns key show` and a DS for the parent read
+the record, so the source can stay offline.
+
+A key is held in memory while it is used and is used through Go's
+`crypto.Signer`, so a hardware module can hold one instead without a
+change to what signs. Every key is ECDSA P-384, DNSSEC algorithm 14. The
+derivation is fixed, the same for both sources:
+
+| Step | Value |
+| --- | --- |
+| HMAC | protocol `[2, "bdns dnssec key"]`, key id `1`, counterparty self, over the bytes `bdns dnssec key v1`, a line feed, the home's context (empty for a home with none), a line feed, the role, a line feed and the generation in decimal |
+| role | `ksk` (DNSKEY flags 257) or `zsk` (flags 256) |
+| generation | 1 to 4294967295; a roll takes the next |
+| expand | HKDF with SHA-384 (RFC 5869): the 32-byte HMAC as input key, an empty salt, info `bdns dnssec key v1 p-384`, 56 bytes out |
+| reduce | FIPS 186-5 A.2.1: the 56 bytes read big-endian as `c`; the private key is `(c mod (n - 1)) + 1`, `n` the P-384 order |
+| DNSKEY | flags by role, protocol 3, algorithm 14, the public key as X then Y, 48 bytes each (RFC 6605) |
+
+So the HMAC message for the first KSK of context `example.com` is
+`bdns dnssec key v1\nexample.com\nksk\n1`. Every home with a context of its
+own has keys of its own; every home with no context on one wallet shares
+the keys a wallet gives such a home, as it shares the publisher key.
+
+Test vector (`internal/dnskey`): from the HMAC whose bytes are `00 01 02
+... 1f`, the private key is
+
+```text
+7d098e8bddda1aea9956170e9211893430a0a429cb2f32a44f33a7dfd626b6846fc2263e77e4157382c537b84792f811
+```
+
+and as a KSK of `example.com` (generation 1):
+
+```text
+example.com. 3600 IN DNSKEY 257 3 14 30xgZCWWuwcq8t9rgLTadOR9Zh80Kk8F7JygsbBJg5nzPBlIEq3/ptqt24CqBbme1G263EMWdVe5b2OrDqoVNH7zuWEbX+L3Xp4T+od1Gw53VWeg4sFrXmWgmjP2O7Nm ; key tag 64662
+example.com. 3600 IN DS 64662 14 2 959448665082d4428e603362e88948d23cefa8b3e216bdc24f34efef6e62de35
+```
+
+What holding a source means: whoever has its root, or can have it compute
+this HMAC, can make its keys. For the home's wallet that is the ZSK, and
+they could already write the zone's chains under the publisher key; for
+the KSK source it is the KSK. A BRC-100 wallet
+answers `createHmac` with the HMAC itself, so a wallet over the wire hands
+it to `bdns`, as it does for the publisher key. A key is not the
+publisher key: DNSSEC has no algorithm for its curve.
+
 ## 2. Exit codes
 
 | Code | Meaning |
@@ -729,6 +795,36 @@ keeps for it, as `set -scope` does.
 state token's BEEF. `prove -verify` holds a kept proof to the state record
 a kept BEEF carries; it needs no home, and does not check the state's
 place in its chain.
+
+### key show, key ksk
+
+```text
+bdns key show [-zone DOMAIN] [-zsk N] [-ttl N]
+bdns key ksk [-zone DOMAIN] [-generation N] [-ksk-wallet SRC] [-hot-ksk] [-ttl N]
+```
+
+The home's DNSSEC keys (section 1), as records at the zone's apex, each
+DNSKEY with its role, generation and key tag in a comment. `-zone`
+defaults to the home's context.
+
+`key show` prints the ZSK of generation `-zsk` (default 1), made from the
+home's wallet, then each KSK on record with its DS records, digest types 2
+(SHA-256) and 4 (SHA-384), the form a registrar takes. It needs no KSK
+source. It only reads: no lock, no lease (`-take-lease` exits 2), nothing
+written; it opens the identity's key file and not the wallet's coin. A home whose wallet or context does not give the publisher key on
+record is refused, as every command refuses it.
+
+`key ksk` makes the KSK of generation `-generation` (default 1) from the
+KSK source (`-ksk-wallet`, else `ksk_wallet`), records its public half in
+`state.json` and prints its DNSKEY and DS. With no source, or a source
+whose identity key is the home's own wallet's, it exits 2 and says why,
+unless `-hot-ksk` is given; a KSK made so is marked "from the hot wallet".
+`-hot-ksk` with a KSK source named (flag or `ksk_wallet`) exits 2, and so
+does `-take-lease`: `key ksk` never moves another host's lease. A
+generation already on record from another source exits 1: that source
+alone makes it again. Both commands exit 1 on a `ksk` list in `state.json`
+whose generations are not ascending and distinct, or whose keys are not
+P-384 keys. No command signs a zone yet.
 
 ## 5. A web host
 

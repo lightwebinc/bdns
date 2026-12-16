@@ -70,48 +70,54 @@ var testOwnGuard bool
 // inside the home is noted: there it guards nothing a thief of the home
 // cannot sign.
 func (c *cli) openGuard(ctx context.Context, src, homeDir string) (wallet.Interface, []byte, error) {
+	return c.openKey(ctx, "guard", src, homeDir)
+}
+
+// openKey opens a key held apart from the home, a guard's or a KSK
+// source's (key.go), named what in messages: a key file or a wallet URL.
+func (c *cli) openKey(ctx context.Context, what, src, homeDir string) (wallet.Interface, []byte, error) {
 	if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") || strings.HasPrefix(src, jsonwallet.Scheme) {
 		if err := wirewallet.CheckURL(strings.TrimPrefix(src, jsonwallet.Scheme)); err != nil {
-			return nil, nil, usagef("the guard wallet %s: %v", src, err)
+			return nil, nil, usagef("the %s wallet %s: %v", what, src, err)
 		}
 		w, err := jsonwallet.Open(Originator, src, 30*time.Second)
 		if err != nil {
-			return nil, nil, fmt.Errorf("the guard wallet %s: %w", src, err)
+			return nil, nil, fmt.Errorf("the %s wallet %s: %w", what, src, err)
 		}
 		id, err := wirewallet.IdentityKeyOf(ctx, w, Originator)
 		if err != nil {
-			return nil, nil, fmt.Errorf("the guard wallet %s: %w", src, err)
+			return nil, nil, fmt.Errorf("the %s wallet %s: %w", what, src, err)
 		}
 		return w, id.Compressed(), nil
 	}
 	fi, err := os.Lstat(src)
 	if err != nil {
-		return nil, nil, usagef("the guard key: %v", err)
+		return nil, nil, usagef("the %s key: %v", what, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, nil, usagef("the guard key %s is not a regular file (a symbolic link is refused)", src)
+		return nil, nil, usagef("the %s key %s is not a regular file (a symbolic link is refused)", what, src)
 	}
 	if homeDir != "" {
 		ka, err1 := filepath.Abs(src)
 		ha, err2 := filepath.Abs(homeDir)
 		if rel, err := filepath.Rel(ha, ka); err1 == nil && err2 == nil && err == nil && !strings.HasPrefix(rel, "..") {
-			c.notef("warning: the guard key %s is inside the home: a thief of the home has it too. Keep it apart", src)
+			c.notef("warning: the %s key %s is inside the home: a thief of the home has it too. Keep it apart", what, src)
 		}
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, nil, usagef("the guard key %s can be read by others (mode %o): chmod 600 it", src, fi.Mode().Perm())
+		return nil, nil, usagef("the %s key %s can be read by others (mode %o): chmod 600 it", what, src, fi.Mode().Perm())
 	}
 	raw, err := os.ReadFile(src)
 	if err != nil {
-		return nil, nil, usagef("the guard key: %v", err)
+		return nil, nil, usagef("the %s key: %v", what, err)
 	}
 	b, err := hex.DecodeString(strings.TrimSpace(string(raw)))
 	if err != nil || len(b) != 32 {
-		return nil, nil, usagef("the guard key %s is not a private key of 64 hexadecimal digits", src)
+		return nil, nil, usagef("the %s key %s is not a private key of 64 hexadecimal digits", what, src)
 	}
 	key, pub := ec.PrivateKeyFromBytes(b)
 	if key == nil || key.D.Sign() == 0 || key.D.Cmp(ec.S256().Params().N) >= 0 {
-		return nil, nil, usagef("the guard key %s is not a private key", src)
+		return nil, nil, usagef("the %s key %s is not a private key", what, src)
 	}
 	pw, err := wallet.NewProtoWallet(wallet.ProtoWalletArgs{Type: wallet.ProtoWalletArgsTypePrivateKey, PrivateKey: key})
 	if err != nil {
