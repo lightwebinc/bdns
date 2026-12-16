@@ -3,6 +3,12 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## 0.13.1 - 2026-12-16
+
+### Changed
+
+- Pins borg v0.13.0, the versions overlay-engine carries; 0.13.0 was tagged without them and is not released.
+
 ## 0.13.0 - 2026-12-16
 
 ### Fixed
