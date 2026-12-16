@@ -73,7 +73,7 @@ func (r *rig) runIn(home string, args ...string) (string, string, int) {
 	var out, errw bytes.Buffer
 	c := &cli{stdin: strings.NewReader(""), out: &out, errw: &errw, now: func() time.Time { return r.now }, poll: 20 * time.Millisecond}
 	line := append([]string{args[0], "-home", home}, args[1:]...)
-	if args[0] == "origin" || args[0] == "guard" {
+	if args[0] == "origin" || args[0] == "guard" || args[0] == "key" {
 		line = append([]string{args[0], args[1], "-home", home}, args[2:]...)
 	}
 	code := c.run(context.Background(), line)

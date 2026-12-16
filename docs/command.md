@@ -163,6 +163,51 @@ A home written before the publisher key existed (bdns 0.2.0 and earlier)
 goes on writing its chains under the identity, since its chains and pool
 outputs are already there, and every command says so.
 
+### DNSSEC signing keys
+
+A home's DNSSEC keys, the ones that will sign its zones (spec.md section
+6.1), are made from its wallet the way the publisher key is: the wallet
+stays the one thing to back up, and nothing of a key is written to disk.
+A key is held in memory while it is used and is used through Go's
+`crypto.Signer`, so a hardware module can hold one instead without a
+change to what signs. Every key is ECDSA P-384, DNSSEC algorithm 14. The
+derivation is fixed:
+
+| Step | Value |
+| --- | --- |
+| HMAC | protocol `[2, "bdns dnssec key"]`, key id `1`, counterparty self, over the bytes `bdns dnssec key v1`, a line feed, the home's context (empty for a home with none), a line feed, the role, a line feed and the generation in decimal |
+| role | `ksk` (DNSKEY flags 257) or `zsk` (flags 256) |
+| generation | 1 to 4294967295; a roll takes the next |
+| expand | HKDF with SHA-384 (RFC 5869): the 32-byte HMAC as input key, an empty salt, info `bdns dnssec key v1 p-384`, 56 bytes out |
+| reduce | FIPS 186-5 A.2.1: the 56 bytes read big-endian as `c`; the private key is `(c mod (n - 1)) + 1`, `n` the P-384 order |
+| DNSKEY | flags by role, protocol 3, algorithm 14, the public key as X then Y, 48 bytes each (RFC 6605) |
+
+So the HMAC message for the first KSK of context `example.com` is
+`bdns dnssec key v1\nexample.com\nksk\n1`. Every home with a context of its
+own has keys of its own; every home with no context on one wallet shares
+the keys a wallet gives such a home, as it shares the publisher key.
+
+Test vector (`internal/dnskey`): from the HMAC whose bytes are `00 01 02
+... 1f`, the private key is
+
+```text
+7d098e8bddda1aea9956170e9211893430a0a429cb2f32a44f33a7dfd626b6846fc2263e77e4157382c537b84792f811
+```
+
+and as a KSK of `example.com` (generation 1):
+
+```text
+example.com. 3600 IN DNSKEY 257 3 14 30xgZCWWuwcq8t9rgLTadOR9Zh80Kk8F7JygsbBJg5nzPBlIEq3/ptqt24CqBbme1G263EMWdVe5b2OrDqoVNH7zuWEbX+L3Xp4T+od1Gw53VWeg4sFrXmWgmjP2O7Nm ; key tag 64662
+example.com. 3600 IN DS 64662 14 2 959448665082d4428e603362e88948d23cefa8b3e216bdc24f34efef6e62de35
+```
+
+What holding the wallet means: whoever has the wallet's root, or can have
+it compute this HMAC, can make the keys and sign the zone; they could
+already write the zone's chains under the publisher key. A BRC-100 wallet
+answers `createHmac` with the HMAC itself, so a wallet over the wire hands
+it to `bdns`, as it does for the publisher key. A key is not the
+publisher key: DNSSEC has no algorithm for its curve.
+
 ## 2. Exit codes
 
 | Code | Meaning |
@@ -683,6 +728,20 @@ keeps for it, as `set -scope` does.
 state token's BEEF. `prove -verify` holds a kept proof to the state record
 a kept BEEF carries; it needs no home, and does not check the state's
 place in its chain.
+
+### key show
+
+```text
+bdns key show [-zone DOMAIN] [-ksk N] [-zsk N] [-ttl N]
+```
+
+Prints the home's DNSSEC keys (section 1): the KSK's and the ZSK's DNSKEY
+records at the zone's apex, each with its role, generation and key tag in
+a comment, then the KSK's DS records with digest types 2 (SHA-256) and 4
+(SHA-384), the form a registrar takes. `-zone` defaults to the home's
+context. `-ksk` and `-zsk` name the generations (default 1). It opens the
+home as a writing command does, lock and lease, since it asks the wallet;
+it reaches nothing else and changes no chain. No command signs a zone yet.
 
 ## 5. A web host
 

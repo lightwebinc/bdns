@@ -13,6 +13,14 @@ until 1.0, a minor release may change the configuration.
   and the delegation of a child zone at a cut. Key 14 stays empty, so every
   host of any version keeps admitting a chain that turns signed. Not
   implemented: no tool writes these keys and no host admits them.
+- A home's DNSSEC keys (ECDSA P-384, algorithm 14) are made from its
+  wallet: an HMAC under `[2, "bdns dnssec key"]` naming the home's
+  context, the role (KSK or ZSK) and a generation, expanded with HKDF-SHA-384
+  and reduced to a P-384 key as FIPS 186-5 A.2.1 says (docs/command.md
+  section 1). The wallet stays the one backup; no key is written to disk,
+  and a key is used through `crypto.Signer`. `bdns key show` prints the
+  DNSKEY records and the KSK's DS (digest types 2 and 4). Nothing signs a
+  zone yet.
 
 ## 0.12.0 - 2026-12-15
 
