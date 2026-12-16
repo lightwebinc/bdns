@@ -159,7 +159,7 @@ check refuses, makes every command exit 2 and name the file.
 | `arcade_key` | none | the bearer token sent to an `arcade:` or `arc:` leg | the leg refuses what is sent |
 | `rpc_user`, `rpc_pass_file` | none | the user of an `rpc:` leg, and a file that holds its password | a file that cannot be read: refused |
 | `wallet_url` | none: the identity is a key file in the home | a BRC-100 wallet on this machine that holds the identity: a plain `http` URL is a service wallet on the wallet wire, `json+http://127.0.0.1:3321` a desktop wallet application's JSON interface, asked under the originator `bdns` (0.10.0 sent `http://bdns` in the `Originator` header: a wallet that keeps its grants by originator asks once again). Only the coin is then kept in the home | not `localhost` or a loopback address: refused |
-| `context` | none: the publisher key a wallet gives every home with no context | set by `init -context`. The publisher key is the wallet's context key for `bdns/zone/<context>` ([command.md](command.md) section 1) | not a label: refused. A `/` in it: refused at `init`, and in a home with no key on record and no coin; a home 0.10.0 made with one keeps opening. Changed, added or taken away after the first command that opened the home: every command exits 1, `the wallet or the home's context changed`; set it back, or in a home that holds nothing use `bdns init -context NAME -repin` ([command.md](command.md) section 1). Set on a home that writes under its identity key: refused |
+| `context` | none: the publisher key a wallet gives every home with no context. A new home with `wallet_url` and no `-context` is given a random one, `home-` and 20 hexadecimal digits, unless `init -linked` | set by `init -context`. The publisher key is the wallet's context key for `bdns/zone/<context>` ([command.md](command.md) section 1) | not a label: refused. A `/` in it: refused at `init`, and in a home with no key on record and no coin; a home 0.10.0 made with one keeps opening. Changed, added or taken away after the first command that opened the home: every command exits 1, `the wallet or the home's context changed`; set it back, or in a home that holds nothing use `bdns init -context NAME -repin` ([command.md](command.md) section 1). Set on a home that writes under its identity key: refused |
 | `guard` | none | where the guard key is when `-guard` names none: a key file or a loopback wallet URL, `http://` or `json+http://` as `wallet_url` takes them, never the home's own wallet as a new guard ([command.md](command.md) section 4, guard) | a file that is a symbolic link, is readable by group or others, or does not hold 64 hexadecimal digits: the command exits 2 |
 | `lapse_seconds` | `21600` (6 hours) | how long a state this home publishes is believed before it mines. Each new state carries the time it was built plus this | `0` reads as the default. Too short for the state to mine in: hosts and renderers go back to the state before it until they learn that it mined ([limits.md](limits.md) section 3) |
 | `lock_wait_seconds` | `60` | how long a command waits for a home another `bdns` process holds | `0` reads as the default. Past it the command exits 1: `the home is in use by another bdns process` |
@@ -245,7 +245,8 @@ the code.
 | | `-chain`, `-settle`, `-headers` | section 2.2 | written to `config.json` |
 | | `-wallet` | none | written as `wallet_url` |
 | | `-context` | none | written as `context`, lowercased. One name, no `/`. On a home that exists it changes nothing, and a name that is not the home's context exits 2 |
-| | `-repin` | off | with `-context`, on a home that exists and holds no chain, pool output, record or coin: the home takes that context. Otherwise exits 2 |
+| | `-repin` | off | with `-context`, on a home that exists and holds no chain, pool output, record or coin: the home takes that context. Otherwise exits 2. To no context (`-context ""`) on a home with `wallet_url`: takes `-linked` |
+| | `-linked` | off | with `-wallet` and no `-context`: no context, so the home writes under the key the wallet gives every home with none and can be grouped with them. Without it such a home is given a random context |
 | `fund` | `-txid` | none | take a mined payment to the fund address by its txid |
 | | `-beef` | none | take a payment handed over as BEEF: a file, or `-` for standard input |
 | | `-refuse-unmined` | off | with `-beef`, take a mined payment only |
@@ -257,7 +258,9 @@ the code.
 | `pool` | `-json` | off | print one JSON object |
 | `create` | `-domain` | none | the origin's domain, kept in the home only |
 | | `-recovery` | none | a public key, 66 hexadecimal digits; its SHA-256 goes in the origin |
-| `origin add` | `-zone` | the one record set the home holds | the record set |
+| | `-linked` | off | in a home that holds a zone already: write this one too, under the same publisher key. Without it the command exits 2 |
+| `origin add` | `-linked` | off; required | the new domain is grouped with the record set's others on purpose. Without it the command exits 2 |
+| | `-zone` | the one record set the home holds | the record set |
 | | `-domain`, `-recovery` | none | as `create` |
 | | `-wait` | `0` | wait this long for the record set's latest state to mine |
 | `set`, `delete`, `import`, `grant`, `advert`, `bind` | `-zone` | the one record set the home holds | the record set: its identifier, or an origin's domain |

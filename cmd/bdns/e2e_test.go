@@ -363,7 +363,7 @@ ftp IN CNAME www.example.com.
 	r.ok("set", "b", "60", "A", "192.0.2.11")
 
 	// A second origin over the record set, and a leaf scoped to each.
-	out = r.ok("origin", "add", "-domain", "example.org")
+	out = r.ok("origin", "add", "-linked", "-domain", "example.org")
 	m = regexp.MustCompile(`origin     ([0-9a-f]{64})\n`).FindStringSubmatch(out)
 	if m == nil || !strings.Contains(out, `txt        _bdns.example.org. TXT "v=bdns1 zone=`) {
 		t.Fatalf("origin add printed:\n%s", out)
@@ -397,7 +397,7 @@ ftp IN CNAME www.example.com.
 	}
 
 	// The origin chain outputs are spent: a third origin fails fast.
-	if out := r.exits(exitPool, "origin", "add", "-domain", "example.net"); !strings.Contains(out, "origin chain outputs       0 ready") {
+	if out := r.exits(exitPool, "origin", "add", "-linked", "-domain", "example.net"); !strings.Contains(out, "origin chain outputs       0 ready") {
 		t.Fatalf("a third origin: %s", out)
 	}
 
@@ -429,10 +429,11 @@ func TestWireWallet(t *testing.T) {
 	}
 	srv := httptest.NewServer(wirewallet.Serve(e))
 	t.Cleanup(srv.Close)
+	// -linked: the one key a wallet gives every home with no context.
 	out, errw, code := r.runIn(r.home, "init", "-network", "regtest", "-chain", "asset:"+r.url, "-settle", "arcade:"+r.url+"/arcade",
-		"-headers", r.url, "-hosts", r.engURL, "-wallet", srv.URL)
-	if code != 0 || !strings.Contains(out, "identity "+e.Signer().IdentityHex()) {
-		t.Fatalf("init -wallet: %d %s%s", code, out, errw)
+		"-headers", r.url, "-hosts", r.engURL, "-wallet", srv.URL, "-linked")
+	if code != 0 || !strings.Contains(out, "identity "+e.Signer().IdentityHex()) || strings.Contains(out, "context ") || !strings.Contains(errw, "can be grouped") {
+		t.Fatalf("init -wallet -linked: %d %s%s", code, out, errw)
 	}
 	if _, err := os.Stat(filepath.Join(walletDir(r.home), "identity.json")); err == nil {
 		t.Fatal("a key file was made beside a wallet that holds the identity")

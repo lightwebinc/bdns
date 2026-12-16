@@ -362,7 +362,7 @@ func TestRender(t *testing.T) {
 	// A second origin over the record set, a record scoped to each,
 	// and a record of the second origin's own. The renderers are started
 	// again with both zones, over the files they wrote.
-	org := created(t, "example.org", r.ok("origin", "add", "-domain", "example.org"))
+	org := created(t, "example.org", r.ok("origin", "add", "-linked", "-domain", "example.org"))
 	r.ok("set", "-scope", "example.com", "shop", "60", "A", "192.0.2.80")
 	r.ok("set", "-scope", org.origin, "shop", "60", "A", "192.0.2.81")
 	r.ok("set", "-origin", "example.org", "own", "60", "TXT", `"second"`)
