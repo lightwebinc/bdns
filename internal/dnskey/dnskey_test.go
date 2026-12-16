@@ -60,7 +60,7 @@ func TestVector(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rr := k.DNSKEY("example.com", 3600)
+		rr := mustDNSKEY(t, k, "example.com", 3600)
 		if rr.PublicKey != vecPublic || rr.Flags != c.flags || rr.Protocol != 3 || rr.Algorithm != 14 || rr.Hdr.Name != "example.com." {
 			t.Fatalf("%s: %v", c.role, rr)
 		}
@@ -80,11 +80,11 @@ func TestVector(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := k.RDATA(); len(got) != 100 || !bytes.Equal(got, wire[off-100:off]) {
+		if got := mustRDATA(t, k); len(got) != 100 || !bytes.Equal(got, wire[off-100:off]) {
 			t.Fatalf("%s: RDATA %x", c.role, got)
 		}
 		// DS 2 by hand: SHA-256 of the owner name in wire form and the RDATA.
-		sum := sha256.Sum256(append([]byte("\x07example\x03com\x00"), k.RDATA()...))
+		sum := sha256.Sum256(append([]byte("\x07example\x03com\x00"), mustRDATA(t, k)...))
 		if hex.EncodeToString(sum[:]) != c.ds2 {
 			t.Fatalf("%s: DS by hand differs", c.role)
 		}
@@ -178,7 +178,7 @@ func TestSign(t *testing.T) {
 		t.Fatalf("SHA-256: %v", err)
 	}
 
-	key := k.DNSKEY("example.com.", 3600)
+	key := mustDNSKEY(t, k, "example.com.", 3600)
 	a, _ := dns.NewRR("www.example.com. 3600 IN A 192.0.2.1")
 	now := uint32(time.Now().Unix())
 	rrsig := &dns.RRSIG{Hdr: dns.RR_Header{Name: "www.example.com.", Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: 3600},
@@ -240,13 +240,13 @@ func TestDerive(t *testing.T) {
 		t.Fatalf("asked %+v", a)
 	}
 	// The whole path from a fixed wallet root: a regression vector.
-	if tag := k.DNSKEY("example.com", 3600).KeyTag(); tag != vecDeriveTag {
+	if tag := mustDNSKEY(t, k, "example.com", 3600).KeyTag(); tag != vecDeriveTag {
 		t.Fatalf("key tag %d, want %d", tag, vecDeriveTag)
 	}
 
 	// The same name gives the same key; every other name another.
 	again, _ := Derive(ctx, w, "bdns", "example.com", KSK, 1)
-	if again.DNSKEY("example.com", 0).PublicKey != k.DNSKEY("example.com", 0).PublicKey {
+	if mustDNSKEY(t, again, "example.com", 0).PublicKey != mustDNSKEY(t, k, "example.com", 0).PublicKey {
 		t.Fatal("not deterministic")
 	}
 	seen := map[string]string{}
@@ -264,7 +264,7 @@ func TestDerive(t *testing.T) {
 			t.Fatal(err)
 		}
 		name := fmt.Sprintf("%p %s %s %d", c.w, c.ctx, c.role, c.gen)
-		pub := k.DNSKEY("example.com", 0).PublicKey
+		pub := mustDNSKEY(t, k, "example.com", 0).PublicKey
 		if was, ok := seen[pub]; ok {
 			t.Fatalf("%s and %s give one key", was, name)
 		}
@@ -278,3 +278,92 @@ func TestDerive(t *testing.T) {
 // vecDeriveTag is the KSK of context example.com, generation 1, from the
 // wallet whose root key is 32 bytes of 01.
 const vecDeriveTag = 27176
+
+func mustDNSKEY(t *testing.T, k *Key, zone string, ttl uint32) *dns.DNSKEY {
+	t.Helper()
+	rr, err := k.DNSKEY(zone, ttl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rr
+}
+
+func mustRDATA(t *testing.T, k *Key) []byte {
+	t.Helper()
+	b, err := k.RDATA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// FromHMAC refuses what Message refuses, and a Key not made here does
+// nothing: no record, no signature, no public key.
+func TestInvalidKey(t *testing.T) {
+	for _, c := range []struct {
+		role Role
+		gen  uint64
+	}{{"csk", 1}, {"", 1}, {KSK, 0}, {ZSK, 1 << 32}} {
+		if _, err := FromHMAC(vecMAC(), c.role, c.gen); !errors.Is(err, ErrName) {
+			t.Errorf("FromHMAC(%q, %d): %v, want ErrName", c.role, c.gen, err)
+		}
+	}
+	for _, k := range []*Key{nil, {}, {role: KSK, gen: 1}} {
+		if _, err := k.DNSKEY("example.com", 0); !errors.Is(err, ErrKey) {
+			t.Errorf("DNSKEY of %#v: %v", k, err)
+		}
+		if _, err := k.RDATA(); !errors.Is(err, ErrKey) {
+			t.Errorf("RDATA of %#v: %v", k, err)
+		}
+		digest := sha512.Sum384(nil)
+		if _, err := k.Sign(rand.Reader, digest[:], crypto.SHA384); !errors.Is(err, ErrKey) {
+			t.Errorf("Sign of %#v: %v", k, err)
+		}
+		if k.Public() != nil {
+			t.Errorf("Public of %#v", k)
+		}
+	}
+}
+
+// Public is a copy: changing it changes neither the key nor its records.
+func TestPublicIsACopy(t *testing.T) {
+	k, err := FromHMAC(vecMAC(), KSK, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Role() != KSK || k.Generation() != 1 {
+		t.Fatalf("%s %d", k.Role(), k.Generation())
+	}
+	pub := k.Public().(*ecdsa.PublicKey)
+	pub.X.SetInt64(1)                                                        //nolint:staticcheck // the deprecated field is the one a caller could change
+	if got := k.Public().(*ecdsa.PublicKey); got.X.Cmp(big.NewInt(1)) == 0 { //nolint:staticcheck // as above
+		t.Fatal("Public shares the key's point")
+	}
+	if mustDNSKEY(t, k, "example.com", 0).PublicKey != vecPublic {
+		t.Fatal("the DNSKEY changed")
+	}
+}
+
+// NewDNSKEY takes a P-384 point and nothing else, and gives what the key
+// itself gives.
+func TestNewDNSKEY(t *testing.T) {
+	k, err := FromHMAC(vecMAC(), KSK, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := PublicBytes(k.Public().(*ecdsa.PublicKey))
+	rr, err := NewDNSKEY("example.com", 3600, KSK, pub)
+	if err != nil || rr.String() != mustDNSKEY(t, k, "example.com", 3600).String() {
+		t.Fatalf("%v %v", rr, err)
+	}
+	bad := bytes.Clone(pub)
+	bad[95] ^= 1
+	for _, p := range [][]byte{nil, pub[:95], append(bytes.Clone(pub), 0), bad, make([]byte, 96)} {
+		if _, err := NewDNSKEY("example.com", 0, KSK, p); !errors.Is(err, ErrPublic) {
+			t.Errorf("%x: %v", p, err)
+		}
+	}
+	if _, err := NewDNSKEY("example.com", 0, "csk", pub); !errors.Is(err, ErrName) {
+		t.Errorf("role csk: %v", err)
+	}
+}

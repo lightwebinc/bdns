@@ -5,3 +5,4 @@ go.work
 go.work.sum
 /bin/
 /cmd/bdns/bdns
+/bdns
