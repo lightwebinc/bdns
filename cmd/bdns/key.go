@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/miekg/dns"
 
@@ -179,11 +181,17 @@ func (c *cli) cmdKeyKSK(ctx context.Context, args []string) error {
 	if err := genFlag(*gen); err != nil {
 		return err
 	}
+	if c.takeLease {
+		return usagef("key ksk takes no lease: it never moves another host's lease")
+	}
 	h, err := c.open(ctx, *fs.home)
 	if err != nil {
 		return err
 	}
 	defer h.close()
+	if err := checkKSKs(h.st.KSKs); err != nil {
+		return fmt.Errorf("%s: %w", statePath(h.dir), err)
+	}
 	dom, err := apexFlag(*zone, h.st.Context)
 	if err != nil {
 		return err
@@ -191,6 +199,9 @@ func (c *cli) cmdKeyKSK(ctx context.Context, args []string) error {
 	source := *src
 	if source == "" {
 		source = h.cfg.KSKWallet
+	}
+	if *hot && source != "" {
+		return usagef("-hot-ksk takes the home's own wallet, and a KSK source is named (%s): name one or the other", source)
 	}
 	own := h.signer.Identity.Compressed()
 	w, id := wallet.Interface(h.w), own
@@ -239,11 +250,13 @@ func keyHome(ctx context.Context, dir string) (wallet.Interface, string, *State,
 	var w wallet.Interface
 	var id string
 	if cfg.WalletURL == "" {
-		e, err := bwallet.Open(walletDir(dir), Profile)
+		// The identity only: bwallet.Open would also load the pool, which
+		// can rename a pool file left under a legacy name.
+		e, err := readIdentity(walletDir(dir))
 		if err != nil {
 			return nil, "", nil, fmt.Errorf("wallet (run bdns init first): %w", err)
 		}
-		w, id = e, e.Signer().IdentityHex()
+		w, id = e, hex.EncodeToString(e.PubKey().Compressed())
 	} else {
 		jw, err := jsonwallet.Open(Originator, cfg.WalletURL, 30*time.Second)
 		if err != nil {
@@ -266,6 +279,9 @@ func keyHome(ctx context.Context, dir string) (wallet.Interface, string, *State,
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return nil, "", nil, fmt.Errorf("%s: %w", statePath(dir), err)
 	}
+	if err := checkKSKs(st.KSKs); err != nil {
+		return nil, "", nil, fmt.Errorf("%s: %w", statePath(dir), err)
+	}
 	if st.Identity != id {
 		return nil, "", nil, fmt.Errorf("%s belongs to identity %s, not this wallet's %s", statePath(dir), st.Identity, id)
 	}
@@ -284,4 +300,63 @@ func keyHome(ctx context.Context, dir string) (wallet.Interface, string, *State,
 			"A home keeps the context it was made with: set context in %s back to it", statePath(dir), st.Publisher, pk, contextName(cfg.Context), configPath(dir))
 	}
 	return w, cfg.Context, &st, nil
+}
+
+// identityWallet is the embedded identity, opened without its pool.
+type identityWallet struct {
+	*bwallet.Embedded
+	pub *ec.PublicKey
+}
+
+func (i *identityWallet) PubKey() *ec.PublicKey { return i.pub }
+
+// readIdentity reads the key file under wallet/ (identity.json, as
+// bwallet writes it) and nothing else.
+func readIdentity(dir string) (*identityWallet, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "identity.json"))
+	if err != nil {
+		return nil, err
+	}
+	var id struct {
+		WIF string `json:"wif"`
+	}
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return nil, fmt.Errorf("identity.json: %w", err)
+	}
+	key, err := ec.PrivateKeyFromWif(id.WIF)
+	if err != nil {
+		return nil, fmt.Errorf("identity.json: %w", err)
+	}
+	pw, err := wallet.NewProtoWallet(wallet.ProtoWalletArgs{Type: wallet.ProtoWalletArgsTypePrivateKey, PrivateKey: key})
+	if err != nil {
+		return nil, err
+	}
+	return &identityWallet{Embedded: &bwallet.Embedded{ProtoWallet: pw, Originator: Originator}, pub: key.PubKey()}, nil
+}
+
+// checkKSKs refuses a malformed ksk list: generations ascending and
+// distinct, each a P-384 key with a source.
+func checkKSKs(list []*KSKRecord) error {
+	for i, r := range list {
+		if r == nil {
+			return fmt.Errorf("ksk %d: empty", i)
+		}
+		if r.Generation < 1 || r.Generation > dnskey.MaxGeneration {
+			return fmt.Errorf("ksk %d: generation %d, not 1 to %d", i, r.Generation, uint64(dnskey.MaxGeneration))
+		}
+		if i > 0 && r.Generation <= list[i-1].Generation {
+			return fmt.Errorf("ksk %d: generation %d after %d: not ascending and distinct", i, r.Generation, list[i-1].Generation)
+		}
+		pub, err := base64.StdEncoding.DecodeString(r.Public)
+		if err == nil {
+			_, err = dnskey.NewDNSKEY(".", 0, dnskey.KSK, pub)
+		}
+		if err != nil {
+			return fmt.Errorf("ksk %d: public: %w", i, err)
+		}
+		if b, err := hex.DecodeString(r.Source); err != nil || len(b) != 33 {
+			return fmt.Errorf("ksk %d: source is not a compressed public key", i)
+		}
+	}
+	return nil
 }

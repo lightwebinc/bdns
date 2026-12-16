@@ -765,7 +765,7 @@ defaults to the home's context.
 home's wallet, then each KSK on record with its DS records, digest types 2
 (SHA-256) and 4 (SHA-384), the form a registrar takes. It needs no KSK
 source. It only reads: no lock, no lease (`-take-lease` exits 2), nothing
-written. A home whose wallet or context does not give the publisher key on
+written; it opens the identity's key file and not the wallet's coin. A home whose wallet or context does not give the publisher key on
 record is refused, as every command refuses it.
 
 `key ksk` makes the KSK of generation `-generation` (default 1) from the
@@ -773,8 +773,12 @@ KSK source (`-ksk-wallet`, else `ksk_wallet`), records its public half in
 `state.json` and prints its DNSKEY and DS. With no source, or a source
 whose identity key is the home's own wallet's, it exits 2 and says why,
 unless `-hot-ksk` is given; a KSK made so is marked "from the hot wallet".
-A generation already on record from another source exits 1: that source
-alone makes it again. No command signs a zone yet.
+`-hot-ksk` with a KSK source named (flag or `ksk_wallet`) exits 2, and so
+does `-take-lease`: `key ksk` never moves another host's lease. A
+generation already on record from another source exits 1: that source
+alone makes it again. Both commands exit 1 on a `ksk` list in `state.json`
+whose generations are not ascending and distinct, or whose keys are not
+P-384 keys. No command signs a zone yet.
 
 ## 5. A web host
 

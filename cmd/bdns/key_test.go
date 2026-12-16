@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -153,6 +154,41 @@ func TestKeyKSKColdSource(t *testing.T) {
 	r.exits(exitUsage, "key", "show", "extra")
 	r.exits(exitUsage, "key", "list")
 	r.exits(exitUsage, "key", "ksk", "-generation", "0", "-hot-ksk")
+	// Never moves a lease; -hot-ksk with a source named is a contradiction.
+	r.exits(exitUsage, "key", "ksk", "-hot-ksk", "-generation", "3", "-take-lease")
+	if msg := r.exits(exitUsage, "key", "ksk", "-hot-ksk", "-generation", "3", "-ksk-wallet", other); !strings.Contains(msg, "one or the other") {
+		t.Fatalf("%s", msg)
+	}
+
+	// A malformed ksk list in state.json is refused by both commands.
+	good, err := os.ReadFile(statePath(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(good, &m); err != nil {
+		t.Fatal(err)
+	}
+	ks := m["ksk"].([]any)
+	for name, bad := range map[string][]any{
+		"repeated":   {ks[0], ks[0]},
+		"descending": {ks[1], ks[0]},
+		"not a key":  {map[string]any{"generation": 1, "public": "AAAA", "source": ks[0].(map[string]any)["source"]}},
+	} {
+		m["ksk"] = bad
+		raw, _ := json.Marshal(m)
+		if err := os.WriteFile(statePath(r.home), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"key", "show"}, {"key", "ksk", "-hot-ksk", "-generation", "3"}} {
+			if msg := r.exits(exitFailed, args...); !strings.Contains(msg, "ksk ") {
+				t.Fatalf("%s %v: %s", name, args, msg)
+			}
+		}
+	}
+	if err := os.WriteFile(statePath(r.home), good, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// A context changed after the key was pinned is refused, as open
 	// refuses it.
@@ -180,6 +216,12 @@ func TestKeyShowReadsOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A pool file under the legacy name stays where it is (bwallet.Open
+	// would rename it): key show opens the identity alone.
+	pool := filepath.Join(r.home, "wallet", "wallet.json")
+	if err := os.Rename(pool, filepath.Join(r.home, "wallet", Profile.LegacyPoolFile)); err != nil {
+		t.Fatal(err)
+	}
 	list := func() string {
 		var names []string
 		err := filepath.Walk(r.home, func(p string, fi os.FileInfo, err error) error {
@@ -201,7 +243,7 @@ func TestKeyShowReadsOnly(t *testing.T) {
 	if after := list(); after != before {
 		t.Fatalf("key show changed the home:\n%s\n---\n%s", before, after)
 	}
-	for _, f := range []string{"lease", "state.json"} {
+	for _, f := range []string{"lease", "state.json", "wallet/wallet.json"} {
 		if _, err := os.Stat(filepath.Join(r.home, f)); !os.IsNotExist(err) {
 			t.Fatalf("%s: %v", f, err)
 		}
