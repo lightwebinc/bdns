@@ -39,13 +39,16 @@ a command, and payments or change not mined yet stay. With no -sats every
 free coin is paid, less the fee; -sats N pays N and keeps the change.
 
 Without -yes it prints what it would pay and spends nothing. With -yes the
-payment is recorded, and its notice written to withdrawals/TXID.json in
-the home, before it is sent; then it is handed to the wallet
+payment is recorded in the home with its notice, and the notice copied to
+withdrawals/TXID.json, before it is sent; then it is handed to the wallet
 (internalizeAction). A hand-over that fails loses nothing: the coin is
-paid on chain, and withdraw -redeliver TXID hands it over again.`
+paid on chain, and withdraw -redeliver TXID hands it over again.
+-redeliver hands over only a withdrawal this home recorded, sent first if
+it was not, or one the chain knows.`
 
 // withdrawal is a withdrawal's notice: what the wallet needs to take the
-// payment, written before the payment is sent.
+// payment. It is kept in the withdrawal's record (Split.Remit), saved
+// before the payment is sent, and copied to a file of its own.
 type withdrawal struct {
 	Txid      string `json:"txid"`
 	Wallet    string `json:"wallet"`
@@ -197,6 +200,9 @@ func (c *cli) withdraw(ctx context.Context, h *home, w wallet.Interface, url, re
 	if dust == 0 {
 		dust = policy.Floor
 	}
+	if sats != 0 && sats < dust {
+		return usagef("-sats %d is under the dust threshold of %d satoshis: a payment that small is not relayed", sats, dust)
+	}
 	// The coins, largest first, each checked to be this home's to sign
 	// for: a coin paid to another key is left where it is.
 	var coins []bwallet.Output
@@ -325,22 +331,30 @@ func (c *cli) withdraw(ctx context.Context, h *home, w wallet.Interface, url, re
 	if err != nil {
 		return back(err)
 	}
-	// Recorded with its coins, and its notice written, before it is sent.
+	// Recorded with its coins and its notice before anything else of it
+	// exists: the notice's file is written after the record, so a run
+	// stopped in between leaves no notice of a payment this home did not
+	// record, and one stopped after it leaves a record bdns fund sends.
 	s.Txid, s.RawHex = tx.TxID().String(), hex.EncodeToString(tx.Bytes())
 	s.Coin, s.More = &taken[0], append([]bwallet.Output(nil), taken[1:]...)
 	n.Txid, n.Satoshis, n.BeefHex = s.Txid, tx.Outputs[0].Satoshis, hex.EncodeToString(beef)
-	path, err := h.writeWithdrawal(n)
-	if err != nil {
-		return back(fmt.Errorf("the withdrawal's notice: %w", err))
-	}
+	s.Remit = n
+	intents := append([]*Intent(nil), h.st.Taken...)
 	for _, t := range taken {
 		h.unintend(t)
 	}
 	h.st.Splits = append(h.st.Splits, s)
 	if err := h.save(); err != nil {
-		h.st.Splits = h.st.Splits[:len(h.st.Splits)-1]
-		_ = os.Remove(path)
+		h.st.Splits, h.st.Taken = h.st.Splits[:len(h.st.Splits)-1], intents
 		return back(err)
+	}
+	if testKill != nil {
+		testKill(h, "withdrawal recorded")
+	}
+	path, err := h.writeWithdrawal(n)
+	if err != nil {
+		c.notef("withdrawal %s: its notice is in the home's record, and its file was not written: %v", s.Txid, err)
+		path = "in the home's record"
 	}
 	if err := h.settle(ctx, tx); err != nil {
 		if refused(err) {
@@ -384,6 +398,12 @@ func (c *cli) handOver(ctx context.Context, h *home, w wallet.Interface, n *with
 		return fmt.Errorf("withdrawal %s is paid on chain and the wallet did not take it (%w): nothing is lost; hand it over again with bdns withdraw -redeliver %s", n.Txid, err, n.Txid)
 	}
 	n.Delivered = true
+	if s := h.withdrawalOf(n.Txid); s != nil && s.Remit != nil {
+		s.Remit.Delivered = true
+		if err := h.save(); err != nil {
+			c.notef("withdrawal %s: the wallet took it, and the home's record could not say so: %v", n.Txid, err)
+		}
+	}
 	if _, err := h.writeWithdrawal(n); err != nil {
 		c.notef("withdrawal %s: the wallet took it, and its notice could not record so: %v", n.Txid, err)
 	}
@@ -391,15 +411,49 @@ func (c *cli) handOver(ctx context.Context, h *home, w wallet.Interface, n *with
 	return nil
 }
 
+// withdrawalOf is the recorded withdrawal txid names, or nil.
+func (h *home) withdrawalOf(txid string) *Split {
+	for _, s := range h.st.Splits {
+		if s.Withdraw && s.Txid == txid {
+			return s
+		}
+	}
+	return nil
+}
+
 // redeliverWithdrawal hands an earlier withdrawal to the wallet again: the
 // wallet it pays, and never one the network refused.
+//
+// Only a payment that can mine is handed over. A withdrawal in the home's
+// record is one: it is sent first if it was not (and dropped, with its
+// coins back, if the network refuses it). A notice with no record is
+// handed over only when the chain knows its transaction: a file alone is
+// no evidence that the payment was ever made.
 func (c *cli) redeliverWithdrawal(ctx context.Context, h *home, w wallet.Interface, url, recipient, txid string) error {
-	n, path, err := h.readWithdrawal(txid)
-	if err != nil {
-		return err
+	if !txidPattern.MatchString(txid) {
+		return usagef("-redeliver takes a txid: 64 lower-case hex digits")
 	}
-	if n.Refused != "" {
-		return failf(exitUsage, "withdrawal %s was refused by the network (%s): it never mines, and its notice in %s is not handed over", txid, n.Refused, path)
+	if err := h.collect(ctx, true); err != nil {
+		c.notef("%v", err)
+	}
+	var n *withdrawal
+	if s := h.withdrawalOf(txid); s != nil && s.Remit != nil {
+		n = s.Remit
+	} else {
+		file, path, err := h.readWithdrawal(txid)
+		if err != nil {
+			return failf(exitUsage, "this home recorded no withdrawal %s, and has no notice of one", txid)
+		}
+		if file.Refused != "" {
+			return failf(exitUsage, "withdrawal %s was refused by the network (%s): it never mines, and its notice in %s is not handed over", txid, file.Refused, path)
+		}
+		ctx2, cancel := context.WithTimeout(ctx, 30*time.Second)
+		_, kerr := h.view.Chain.TxRaw(ctx2, txid)
+		cancel()
+		if kerr != nil {
+			return failf(exitUsage, "this home recorded no withdrawal %s, and the chain view does not show its transaction (%v): the notice in %s is not handed over", txid, kerr, path)
+		}
+		n = file
 	}
 	if n.Recipient != recipient {
 		return usagef("withdrawal %s pays the wallet whose identity key is %s, and the wallet at %s answers %s: hand it to that wallet", txid, n.Recipient, url, recipient)

@@ -429,12 +429,15 @@ coin anywhere else.
 Only free coin is paid: mined wallet coins locked to this home's key.
 The pool's outputs (chain, leaves, attach and host), coins another
 command took, and payments, splits or change not mined yet stay where
-they are. The withdrawal is recorded, and its notice written to
-`withdrawals/TXID.json` in the home, before it is sent. Then it is
-handed to the wallet (`internalizeAction`). If the wallet does not take
-it, nothing is lost: the coin is paid on chain, and `-redeliver` hands it
-over again. A notice the network refused is marked so and is never
-handed over. A withdrawal not yet sent is sent again by `bdns fund`, as a
+they are. `-sats` under the dust threshold is refused. The withdrawal
+is recorded in the home with its notice before it is sent, and the
+notice is then copied to `withdrawals/TXID.json`. Then it is handed to
+the wallet (`internalizeAction`). If the wallet does not take it,
+nothing is lost: the coin is paid on chain, and `-redeliver` hands it
+over again. `-redeliver` hands over only a withdrawal the home recorded,
+which it sends first if a stopped run did not, or a notice whose
+transaction the chain view shows. A notice the network refused is
+marked so and is never handed over. A withdrawal not yet sent is sent again by `bdns fund`, as a
 split is, and its change enters the wallet once it mines.
 
 Coin paid back to the wallet is the wallet's: once the wallet spends it

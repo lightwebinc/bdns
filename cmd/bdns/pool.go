@@ -185,6 +185,11 @@ type Split struct {
 	// Coin, until it mined.
 	Withdraw bool             `json:"withdraw,omitempty"`
 	More     []bwallet.Output `json:"more,omitempty"`
+	// Remit is a withdrawal's notice: what the wallet needs to take the
+	// payment. It is in the record, which is saved before anything else
+	// of a withdrawal exists, so a notice never names a payment this home
+	// did not record.
+	Remit *withdrawal `json:"remit,omitempty"`
 }
 
 // what names a recorded transaction in a message.
