@@ -3,10 +3,17 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.16.2 - 2026-12-17
 
 ### Changed
 
+- `bdns withdraw` and the split `bdns fund` builds the pool with pay
+  the network's rate with a floor of 20 satoshis, and keep change of 20
+  satoshis or more (both were 100). A one-coin withdrawal paid 100
+  satoshis where the rate asks 20, and change under 100 went to the
+  miner. A `floor` or `dust` set in the `fee` block still applies to
+  every transaction; a token's transactions are unchanged. `-sats`
+  under 20 is refused (was under 100).
 - bcommon v0.52.2 (was v0.52.0). v0.52.1 reads a wallet's answer to a
   send by its status, not by the absence of an error; v0.52.2 has
   `walletfund` wait for a chain view that has not indexed a payment's

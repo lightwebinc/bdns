@@ -230,6 +230,14 @@ least 100 satoshis, and change under 100 satoshis goes to the fee.
 | `policy_urls` | the `settle` leg, when it is `arcade:` or `arc:` | with `source` `arc`, the broadcasters whose policy is read |
 | `min_rate` | `{"satoshis": 100, "bytes": 1000}` | with `source` `arc`, the least a live rate is taken as |
 
+A transaction that only moves coin (`bdns withdraw`, and the split that
+`bdns fund` builds the pool with) pays the same rate with a floor of 20
+satoshis and keeps change of 20 satoshis or more, where this block does
+not set `floor` or `dust`: its fee is measured on the signed
+transaction, so the 100-satoshi padding a token's transaction carries
+would only be cost. A `floor` or `dust` written here applies to every
+transaction.
+
 A `source` that is neither, or `arc` with no `policy_urls` and an `rpc:`
 leg, is refused when the home is opened.
 
