@@ -1169,6 +1169,8 @@ policy:
     nsec3: off
     rrsig-lifetime: 56d
     rrsig-refresh: 35d
+    dnskey-management: incremental
+    delete-delay: 14d
   - id: bdns-multi
     algorithm: ecdsap384sha384
     nsec3: off
@@ -1177,6 +1179,7 @@ policy:
     dnskey-ttl: 3600
     zsk-lifetime: 0
     dnskey-management: incremental
+    delete-delay: 14d
     cds-cdnskey-publish: none
 
 template:
@@ -1215,11 +1218,24 @@ zone:
 - `zonefile-sync: -1`: Knot DNS never writes the file back; the renderer
   owns it.
 
-`bdns-multi` adds four settings, for a child signed by several operators:
+Both policies keep the DNSKEY records of the file:
 
 - `dnskey-management: incremental`: the server keeps the DNSKEY records
-  of the file, the cut's keys, beside its own. The default, `full`,
-  deletes them at every signing.
+  of the file, the cut's keys, beside its own, and drops one when the file
+  drops it. The default, `full`, deletes them at every signing. A child of
+  one operator has none in its file, so for it nothing changes. It is in
+  `bdns-child` too because a child moves between the groups in one
+  renderer pass, and Knot DNS reloads the member's file before it applies
+  the catalog's new group: under `full` the moving zone's first load would
+  drop the keys it was moved for, and they would come back only at the
+  next reload (measured on Knot DNS 3.6.2, 2026-12-17).
+- `delete-delay: 14d`: Knot DNS refuses `incremental` without it. A key
+  the server rolled out stays in its key database this long, so that a
+  server stopped for maintenance still removes that key's DNSKEY record
+  from the zone when it comes back; shorter than an outage, and the record
+  can stay behind.
+
+`bdns-multi` adds three settings, for a child signed by several operators:
 - `zsk-lifetime: 0`: no ZSK roll the owner has not published first: a
   roll on the server's own clock signs with a ZSK no other operator's
   DNSKEY set holds. A ZSK roll is made by hand (above).
@@ -1338,7 +1354,7 @@ Signed zones (section 10):
 | Child zones | `TestChildOf`: the child's apex NS, glue and binding, names rebased, no DS, no glue at the cut, the members at its apex; `TestChildLabel`: a child's catalog label is neither its parent's nor another child's; `TestKnotChildren`: group `bdns-child`, kept across a restart under its parent's origin, withdrawn under another; `TestKnotRefusesUngroupedChild`: without `catalog_groups` a child zone is refused and not written, a signed zone is written; `TestChildZonesRefused`: no child inside another configured zone below the parent, none too long, each logged, a configured zone above the parent not in the way; `TestDnsmasqRefusesChild` |
 | C5 rule 7 | `TestSignedCutBinding` (`zonerec`): `_bweb.<cut>` TXT passes in a signed origin only; any other type there, any other name below the cut, refused; `TestCutBinding` (`zonesign`): never signed in the parent |
 | C5 rule 8 | `TestSignedCutKeys` (`zonerec`): a DNSKEY leaf of key 19's form at a cut passes in a signed origin only; at the apex, off a cut, below one, of algorithm 13, revoked, short, or with a name, refused (`renderer-type`); CDS and CDNSKEY stay refused; `TestCutKeys` (`zonesign`): never signed in the parent, whose NSEC at the cut names NS and DS |
-| Several operators | `TestMultiSigner`: two operators, each signing the child as Knot DNS does with `dnskey-management: incremental`; a ZSK roll at B, pre-published, validates across operators at every step and against the step before's sets, and fails when B signs with a ZSK A's cached set lacks; `TestKnotMultiGroup`: a child whose cut carries keys is in group `bdns-multi`, kept across a restart, and back in `bdns-child` once they are gone; the cut's keys are in the child's file and not the parent's; every answer of either operator validates under either's DNSKEY set from the parent's DS (`internal/dnssectest`), and without the import B's answers fail under A's set; `TestChildNoKeys`: no cut's keys, no DNSKEY in the child; `TestCutKeys` (`cmd/bdns`): `bdns cut -dnskey` |
+| Several operators | `TestMultiSigner`: two operators, each signing the child as Knot DNS does with `dnskey-management: incremental`; a ZSK roll at B, pre-published, validates across operators at every step and against the step before's sets, and fails when B signs with a ZSK A's cached set lacks; `TestKnotMultiGroup`: a child whose cut carries keys is in group `bdns-multi`, kept across a restart, and back in `bdns-child` once they are gone; the cut's keys are in the child's file and not the parent's; every answer of either operator validates under either's DNSKEY set from the parent's DS (`internal/dnssectest`), and without the import B's answers fail under A's set; `TestChildNoKeys`: no cut's keys, no DNSKEY in the child; `TestCutKeys` (`cmd/bdns`): `bdns cut -dnskey`; against Knot DNS 3.6.2 itself, `scripts/knot-multisigner-check.sh` (Docker, dnspython): two servers each keep the other's ZSK from the file across a forced re-sign and a restart, the four answers cross-validate, a member moved between the groups in one bare `knotc zone-reload` keeps its keys, and a key cleared from the file leaves the zone in one |
 | Child end to end | `TestRenderSignedChild` (`cmd/bdns`): a cut with glue, DS, member rule and binding written with `bdns set -origin`, `grant` and `bind`, each signed as written; the parent validates and holds no `_bweb`; the child zone holds NS, glue, binding and `CAA 0 issue ";"`; without `catalog_groups` the child is refused (`backend`, logged) and the parent written; a restart keeps it; dropping the rule withdraws it |
 
 `TestDNSSECIntegration`, under the same `BDNS_TEST_KNOT=1`, runs Knot DNS

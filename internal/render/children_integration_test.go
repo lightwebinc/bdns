@@ -34,6 +34,8 @@ policy:
     nsec3: off
     rrsig-lifetime: 56d
     rrsig-refresh: 35d
+    dnskey-management: incremental
+    delete-delay: 14d
   - id: bdns-multi
     algorithm: ecdsap384sha384
     nsec3: off
@@ -42,6 +44,7 @@ policy:
     dnskey-ttl: 3600
     zsk-lifetime: 0
     dnskey-management: incremental
+    delete-delay: 14d
     cds-cdnskey-publish: none
 
 template:

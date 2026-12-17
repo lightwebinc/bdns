@@ -17,11 +17,22 @@ until 1.0, a minor release may change the configuration.
   signs them there.
 - Catalog group and Knot DNS template `bdns-multi` (render.md section
   10.1): a child zone whose cut carries keys is in it, under a policy
-  that keeps them (`dnskey-management: incremental`), rolls no ZSK on
-  its own (`zsk-lifetime: 0`), publishes no CDS (`cds-cdnskey-publish:
-  none`) and sets `dnskey-ttl: 3600`. Add it to every operator's Knot
-  DNS before publishing keys. A child zone without keys stays in
-  `bdns-child`, unchanged.
+  that rolls no ZSK on its own (`zsk-lifetime: 0`), publishes no CDS
+  (`cds-cdnskey-publish: none`) and sets `dnskey-ttl: 3600`. Add it to
+  every operator's Knot DNS before publishing keys. A child zone without
+  keys stays in `bdns-child`, which keeps its automatic ZSK roll.
+
+### Changed
+
+- The `bdns-child` policy, as well as `bdns-multi`, sets
+  `dnskey-management: incremental` and `delete-delay: 14d` (render.md
+  section 10.1): Knot DNS reloads a member's file before it applies a
+  catalog group change, so under `full` a child moving to `bdns-multi`
+  dropped the keys it was moved for until the next reload. Knot DNS
+  refuses `incremental` without `delete-delay`. A child of one operator
+  has no DNSKEY in its file, so it serves as before. Update every
+  operator's `bdns-child` policy. Proven against Knot DNS 3.6.2 with
+  `scripts/knot-multisigner-check.sh`.
 
 ### Security
 
