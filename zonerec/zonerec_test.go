@@ -666,7 +666,9 @@ func TestAnswerGlueChain(t *testing.T) {
 	dnameAt := func(name Name) *Leaf {
 		return &Leaf{Name: name, Type: TypeDNAME, TTL: 60, Data: []Data{{Abs("evil", "example")}}}
 	}
-	txt := func(name Name) *Leaf { return &Leaf{Name: name, Type: TypeTXT, TTL: 60, Data: []Data{{Raw([]byte("\x01x"))}}} }
+	txt := func(name Name) *Leaf {
+		return &Leaf{Name: name, Type: TypeTXT, TTL: 60, Data: []Data{{Raw([]byte("\x01x"))}}}
+	}
 	cname := func(name Name) *Leaf {
 		return &Leaf{Name: name, Type: TypeCNAME, TTL: 60, Data: []Data{{Abs("evil", "example")}}}
 	}
