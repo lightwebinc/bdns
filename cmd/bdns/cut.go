@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -149,6 +150,7 @@ func (c *cli) cmdCut(ctx context.Context, args []string) error {
 	}
 	// What is said once the state is written, not before a later refusal.
 	var said []string
+	hadGlue := false
 	err = c.write(ctx, t, nil, func(_ *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error) {
 		name, err := present.Owner(rest[0], p.domain)
 		if err != nil {
@@ -195,7 +197,11 @@ func (c *cli) cmdCut(ctx context.Context, args []string) error {
 				continue
 			case l.Name.Equal(name) && l.Type == zonerec.TypeMemberRule:
 				rule = true
-			case *drop && (l.Type == zonerec.TypeA || l.Type == zonerec.TypeAAAA):
+			case l.Type == zonerec.TypeA || l.Type == zonerec.TypeAAAA:
+				hadGlue = true
+				if !*drop {
+					break
+				}
 				// Glue: the only A and AAAA C5 lets under a cut. Without
 				// the cut it would be served as the parent's own data.
 				glue = append(glue, l)
@@ -224,6 +230,11 @@ func (c *cli) cmdCut(ctx context.Context, args []string) error {
 		}
 		return append(kept, add...), true, nil
 	})
+	var e *exitError
+	if err != nil && hadGlue && !*drop && errors.As(err, &e) && e.code == exitCheck && strings.Contains(err.Error(), "C5 (cut)") {
+		// Glue of the cut before that the new NS records do not name.
+		return failf(exitCheck, "%v\n%s has glue that the new NS records may not name: bdns cut -drop %s removes the cut and its glue, then bdns cut writes the new one", err, rest[0], rest[0])
+	}
 	if err != nil {
 		return err
 	}

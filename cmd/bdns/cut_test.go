@@ -76,6 +76,11 @@ func TestCutSigned(t *testing.T) {
 	}
 	r.exits(0, "set", "-origin", "example.com", "ns1.sub", "300", "A", "192.0.2.53")
 	r.exits(0, "grant", "-origin", "example.com", "sub", "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
+	// A new cut whose NS records do not name the old glue is refused, and
+	// says how to start over.
+	if msg := r.exits(exitCheck, "cut", "-ds", child.String(), "sub", "ns2.example.net."); !strings.Contains(msg, "bdns cut -drop sub removes the cut and its glue") {
+		t.Fatal(msg)
+	}
 
 	v := signed(t, r)
 	own := r.ownLeaves()
