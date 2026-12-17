@@ -248,6 +248,7 @@ func answer(recordSet, own []*Leaf, originID [32]byte, signed bool) ([]*Leaf, er
 		return nil, err
 	}
 	byKey := make(map[string]*Leaf, len(recordSet)+len(own))
+	isOwn := make(map[*Leaf]bool, len(own))
 	for _, l := range recordSet {
 		if len(l.Scope) != 0 && !bytes.Equal(l.Scope, originID[:]) {
 			continue
@@ -263,6 +264,7 @@ func answer(recordSet, own []*Leaf, originID [32]byte, signed bool) ([]*Leaf, er
 			return nil, fmt.Errorf("%w: own leaf %d", ErrScope, i)
 		}
 		byKey[string(LeafKey(l.Name, l.Type, nil))] = l
+		isOwn[l] = true
 	}
 	keys := make([]string, 0, len(byKey))
 	for k := range byKey {
@@ -276,5 +278,103 @@ func answer(recordSet, own []*Leaf, originID [32]byte, signed bool) ([]*Leaf, er
 	if err := checkLeaves(leaves, true, signed); err != nil {
 		return nil, err
 	}
+	if err := checkGlueChain(leaves, func(l *Leaf) bool { return isOwn[l] }); err != nil {
+		return nil, err
+	}
 	return leaves, nil
+}
+
+// checkGlueChain is check C5 rule 9 (spec section 8) over what an origin
+// answers: a nameserver in the zone, G, is named by NS leaves of one chain
+// alone, and every leaf that can answer for G's address is of that chain.
+// Each chain's guard reads its own leaves (section 5.1), so glue in the
+// other chain from its NS would be guarded by neither. own reports whether
+// a leaf is the origin's own rather than the record set's.
+//
+// A leaf answers for G's address when it is an A, AAAA or CNAME leaf at G;
+// one at a wildcard name *.P, P an ancestor of G, while G has no leaf of its
+// own (a name that has one is never answered by a wildcard); or a DNAME leaf
+// at an ancestor of G.
+func checkGlueChain(leaves []*Leaf, own func(*Leaf) bool) error {
+	type server struct {
+		name     Name
+		own, set bool
+	}
+	servers := map[string]*server{}
+	var order []string
+	for _, l := range leaves {
+		if l.Type != TypeNS {
+			continue
+		}
+		for _, d := range l.Data {
+			if len(d) != 1 || !d[0].IsName || d[0].Absolute {
+				continue
+			}
+			k := string(d[0].Name.appendKey(nil))
+			s := servers[k]
+			if s == nil {
+				s = &server{name: d[0].Name}
+				servers[k] = s
+				order = append(order, k)
+			}
+			if own(l) {
+				s.own = true
+			} else {
+				s.set = true
+			}
+		}
+	}
+	if len(servers) == 0 {
+		return nil
+	}
+	chain := func(o bool) string {
+		if o {
+			return "the origin's own leaves"
+		}
+		return "the record set's leaves"
+	}
+	// The leaves by name, so each nameserver looks up its few names: the
+	// work is one pass over the leaves and a walk up each nameserver's name.
+	byName := map[string][]int{}
+	for i, l := range leaves {
+		k := string(l.Name.appendKey(nil))
+		byName[k] = append(byName[k], i)
+	}
+	address := func(t uint16) bool { return t == TypeA || t == TypeAAAA || t == TypeCNAME }
+	for _, k := range order {
+		s := servers[k]
+		if s.own && s.set {
+			return fmt.Errorf("%w: nameserver %s is named by NS leaves in both the origin's own leaves and the record set's", ErrCut, s.name)
+		}
+		// The first leaf, in key order, that answers for the nameserver's
+		// address from the other chain.
+		first := -1
+		other := func(i int, answers bool) {
+			if answers && own(leaves[i]) != s.own && (first < 0 || i < first) {
+				first = i
+			}
+		}
+		_, exists := byName[k]
+		for _, i := range byName[k] {
+			other(i, address(leaves[i].Type))
+		}
+		for j := 1; j <= len(s.name); j++ {
+			p := s.name[j:]
+			for _, i := range byName[string(p.appendKey(nil))] {
+				other(i, leaves[i].Type == TypeDNAME)
+			}
+			if !exists {
+				w := append(Name{wildcard}, p...)
+				for _, i := range byName[string(w.appendKey(nil))] {
+					other(i, address(leaves[i].Type))
+				}
+			}
+		}
+		if first >= 0 {
+			l := leaves[first]
+			return fmt.Errorf("%w: leaf %d, %s type %d, answers for nameserver %s in %s, but the NS leaves that name it are in %s",
+				ErrCut, first, l.Name, l.Type, s.name, chain(own(l)), chain(s.own))
+		}
+	}
+	return nil
 }

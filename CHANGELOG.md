@@ -3,6 +3,20 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Changed
+
+- An in-zone nameserver and its glue stand in one chain (spec section 8,
+  C5 rule 9): what an origin answers is refused (`cut`) when the NS
+  leaves that name a nameserver are of one chain, the origin's own or
+  the record set's, and a leaf that answers for its address is of the
+  other, or when NS leaves of both chains name it. Each chain's guard
+  reads its own leaves alone, so glue split from its NS was guarded by
+  neither (R137). A wildcard answers for a nameserver only while it has
+  no leaf of its own. Commands that write a state refuse the split; a
+  renderer leaves the zone as it was last rendered.
+
 ## 0.16.3 - 2026-12-17
 
 ### Added
