@@ -35,12 +35,17 @@ frozen, and a later release may change any value below.
 | a leaf, encoded | 16,384 bytes |
 | a state record, an attached record or a host record, encoded | 16,384 bytes |
 
-A cut's keys (spec section 8, C5 rule 8) are one leaf, so 1 to 64 keys.
-What fits a DNS answer is less: an operator's DNSKEY answer holds its own
-KSK and every key of the cut's keys, about 112 bytes each and one RRSIG of
-about 150, so about 8 of the cut's keys stay under 1,232 bytes, the
-EDNS size most resolvers ask for: 8 operators, or 4 with every one
-mid-roll. A larger answer goes over TCP (RFC 8901 section 10).
+A cut's keys (spec section 8, C5 rule 8) are one leaf, so 1 to 64 ZSKs.
+What fits a DNS answer is less. An operator's DNSKEY answer holds its own
+KSK and every key of the cut's keys, about 112 bytes each, and one RRSIG
+by its KSK of about 145, beside about 45 bytes of header, question and
+EDNS. So about 8 of the cut's keys stay under 1,232 bytes, the EDNS size
+most resolvers ask for: 8 operators, or 4 with every one mid-ZSK-roll.
+During a KSK roll at that operator its answer holds two KSKs and two
+RRSIGs, about 257 bytes more, and about 6 of the cut's keys fit. A
+larger answer is truncated over UDP and asked again over TCP (RFC 7766);
+RFC 8901 section 10 asks operators to be ready to send and take larger
+DNSKEY answers.
 
 A name that is legal relative to the origin can still pass 255 bytes once
 a renderer writes it under the domain. The renderer leaves that record
@@ -270,7 +275,7 @@ gives no proof against it. The next state that passes is rendered.
 | Label | Check | What the leaves hold |
 | --- | --- | --- |
 | `scope` | C2 | an origin's own leaf with a scope |
-| `renderer-type` | C3 | a leaf of a type the renderer writes (SOA and the DNSSEC types), or of a type that is not zone data; in a signed origin a cut's keys (a DNSKEY leaf of key 19's form at a cut) pass |
+| `renderer-type` | C3 | a leaf of a type the renderer writes (SOA and the DNSSEC types), or of a type that is not zone data; in a signed origin a cut's keys (a DNSKEY leaf of ZSKs of key 19's form at a cut, beside DS of algorithm 14 alone) pass |
 | `cname` | C4 | a CNAME at the apex, beside another type, or of more than one record |
 | `cut` | C5 | a leaf at or below a delegation, other than its NS, its DS and its glue, and, in a signed origin, its member rule, its binding (`_bweb.<cut>` TXT) and its keys (DNSKEY) |
 | `no-name` | C6 | data of a type that names a host with no name in it |
@@ -336,7 +341,7 @@ Each of these is a to-do or a seam. None has a date.
 
 | Gap | State |
 | --- | --- |
-| DNSSEC | built: the publisher signs (`bdns sign`, `keep -sign`, `roll`, `key bundle`, `cut`), hosts admit and answer signed states and their signatures objects, and the renderer verifies every RRSIG and serves the publisher's signatures ([render.md](render.md) section 10). Not built: NSEC3, keys of the publisher other than algorithm 14, CDS and CDNSKEY (the DS at the parent is the publisher's to send to the registrar). A child zone signed by several operators (RFC 8901 model 2) is built: the cut's keys carry every operator's ZSK ([render.md](render.md) section 10.1, "Several operators"); they are not yet a protected name. DNSSEC types are never leaves but the cut's keys, the origin's `signing` field stays empty, and a signed chain needs version 3 hosts and renderers first |
+| DNSSEC | built: the publisher signs (`bdns sign`, `keep -sign`, `roll`, `key bundle`, `cut`), hosts admit and answer signed states and their signatures objects, and the renderer verifies every RRSIG and serves the publisher's signatures ([render.md](render.md) section 10). Not built: NSEC3, keys of the publisher other than algorithm 14, CDS and CDNSKEY (the DS at the parent is the publisher's to send to the registrar). A child zone signed by several operators (RFC 8901 model 2) is built: the cut's keys carry every operator's ZSK ([render.md](render.md) section 10.1, "Several operators"); they are a protected name. DNSSEC types are never leaves but the cut's keys, the origin's `signing` field stays empty, and a signed chain needs version 3 hosts and renderers first |
 | a change of owner | the record rules admit a state that names a new owner, signed by the owner before. The `bdns` command has no command that writes one |
 | the recovery key | `-recovery` records the SHA-256 of a key in an origin. A host only checks that it stays the same. Nothing uses it to replace a lost owner key |
 | a lost key | a lost wallet cannot write its chains again, and a lost guard key cannot change a protected name or the guard again. Back both up |

@@ -39,6 +39,22 @@ type Zone struct {
 	Child bool
 }
 
+// Multi reports whether z is a child zone signed by several operators: its
+// cut carries keys (spec section 8, C5 rule 8), which childOf writes as a
+// DNSKEY set at its apex. Its server keeps them and does not roll its ZSK
+// on its own clock (the bdns-multi template, docs/render.md section 10.1).
+func (z *Zone) Multi() bool {
+	if !z.Child {
+		return false
+	}
+	for _, l := range z.Leaves {
+		if l.Type == zonerec.TypeDNSKEY && len(l.Name) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // childLister is a back end that keeps zone files across a restart and
 // can say which of them are an origin's child zones (Knot.ChildrenOf).
 type childLister interface {

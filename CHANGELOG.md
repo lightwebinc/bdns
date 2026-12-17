@@ -8,27 +8,33 @@ until 1.0, a minor release may change the configuration.
 ### Added
 
 - A child zone signed by several operators validates whichever operator
-  answers (RFC 8901 model 2). The cut's keys, a DNSKEY leaf at a cut of a
-  signed origin (spec section 8, C5 rule 8), name every operator's ZSK;
-  `bdns cut -dnskey` (repeated, beside `-ds`) writes them. Each renderer
-  writes them into its child zone's DNSKEY set and never into the parent;
-  `bdns sign` never signs them there.
+  answers (RFC 8901 model 2). The cut's keys, a DNSKEY leaf of ZSKs at a
+  cut of a signed origin (spec section 8, C5 rule 8), name every
+  operator's ZSK; `bdns cut -dnskey` (repeated) writes them, of TTL
+  3600, once the cut has its member rule. A cut without `-dnskey` keeps
+  them, `-dnskey none` clears them. Each renderer writes them into its
+  child zone's DNSKEY set and never into the parent; `bdns sign` never
+  signs them there.
+- Catalog group and Knot DNS template `bdns-multi` (render.md section
+  10.1): a child zone whose cut carries keys is in it, under a policy
+  that keeps them (`dnskey-management: incremental`), rolls no ZSK on
+  its own (`zsk-lifetime: 0`), publishes no CDS (`cds-cdnskey-publish:
+  none`) and sets `dnskey-ttl: 3600`. Add it to every operator's Knot
+  DNS before publishing keys. A child zone without keys stays in
+  `bdns-child`, unchanged.
 
-### Changed
+### Security
 
-- The `bdns-child` Knot DNS policy (render.md section 10.1) adds
-  `dnskey-management: incremental` (keep the cut's keys),
-  `zsk-lifetime: 0` (ZSK rolls by hand, published first),
-  `cds-cdnskey-publish: none` and `dnskey-ttl: 3600`. Apply it to every
-  operator's Knot DNS.
-- Check C3 lets the cut's keys through in a signed origin. A host of
-  0.16.0 or before marks such a state `renderer-type`: upgrade every host
-  that carries a signed origin before publishing them.
+- The guard protects DNSKEY leaves, the cut's keys, as it does NS and DS
+  (spec section 5.1): a thief of the owner's key alone could otherwise
+  add a ZSK of his own to every operator's DNSKEY set.
 
-### Not yet
+### Upgrading
 
-- The cut's keys are not a protected name under a guard (spec section
-  5.1). They are made protected before this is released.
+- Check C3 lets the cut's keys through in a signed origin: ZSKs of
+  algorithm 14, beside DS of algorithm 14 alone. A host of 0.16.1 or
+  before marks such a state `renderer-type`: upgrade every host that
+  carries a signed origin before publishing them.
 
 ## 0.16.2 - 2026-12-17
 

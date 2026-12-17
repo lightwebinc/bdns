@@ -428,8 +428,9 @@ func sortBytes(a [][]byte) {
 }
 
 // A cut's keys (spec section 8, C3 and C5 rule 8): a DNSKEY leaf at a cut's
-// own name, every record of key 19's form, passes in a signed origin only;
-// anywhere else, or of another form, it is the renderer's type.
+// own name, every record a ZSK of key 19's form, beside a DS set of
+// algorithm 14 alone, passes in a signed origin only; anywhere else, of
+// another form, or beside another DS set, it is the renderer's type.
 func TestSignedCutKeys(t *testing.T) {
 	key := func(flags uint16, alg byte, n int) Data {
 		return Data{Raw(append([]byte{byte(flags >> 8), byte(flags), DNSProtocol, alg}, bytes.Repeat([]byte{0x33}, n)...))}
@@ -440,7 +441,9 @@ func TestSignedCutKeys(t *testing.T) {
 		SortLeaves(l)
 		return l
 	}
-	good := with(keys(Name{"www"}, key(FlagsZSK, AlgP384, 96), key(FlagsKSK, AlgP384, 96)))
+	zsk2 := key(FlagsZSK, AlgP384, 96)
+	zsk2[0].Bytes[10] = 0x44
+	good := with(keys(Name{"www"}, key(FlagsZSK, AlgP384, 96), zsk2))
 	if err := CheckSignedLeaves(good); err != nil {
 		t.Fatalf("signed: %v", err)
 	}
@@ -474,6 +477,7 @@ func TestSignedCutKeys(t *testing.T) {
 		"algorithm 13":        keys(Name{"www"}, key(FlagsZSK, 13, 64)),
 		"one of algorithm 13": keys(Name{"www"}, key(FlagsZSK, AlgP384, 96), key(FlagsZSK, 13, 96)),
 		"revoked":             keys(Name{"www"}, key(FlagsKSK|0x80, AlgP384, 96)),
+		"a KSK or CSK":        keys(Name{"www"}, key(FlagsKSK, AlgP384, 96)),
 		"a short key":         keys(Name{"www"}, key(FlagsZSK, AlgP384, 95)),
 		"a name in its data":  keys(Name{"www"}, Data{Rel("www")}),
 	} {
@@ -481,6 +485,30 @@ func TestSignedCutKeys(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// Beside a DS of another algorithm, or no DS at all.
+	ds13 := append([]*Leaf{}, cutLeaves(t)...)
+	for i, l := range ds13 {
+		if l.Type == TypeDS {
+			c := *l
+			c.Data = []Data{{Raw(append([]byte{0xfc, 0x96, 13, 2}, bytes.Repeat([]byte{0x5a}, 32)...))}}
+			ds13[i] = &c
+		}
+	}
+	ds13 = append(ds13, keys(Name{"www"}, key(FlagsZSK, AlgP384, 96)))
+	SortLeaves(ds13)
+	if err := CheckSignedLeaves(ds13); Reason(err) != "renderer-type" {
+		t.Errorf("beside a DS of algorithm 13: %v", err)
+	}
+	var noDS []*Leaf
+	for _, l := range good {
+		if l.Type != TypeDS {
+			noDS = append(noDS, l)
+		}
+	}
+	if err := CheckSignedLeaves(noDS); Reason(err) != "renderer-type" {
+		t.Errorf("beside no DS: %v", err)
+	}
+
 	// CDS and CDNSKEY stay refused at a cut.
 	for _, typ := range []uint16{TypeCDS, TypeCDNSKEY} {
 		l := keys(Name{"www"}, key(FlagsKSK, AlgP384, 96))

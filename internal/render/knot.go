@@ -178,6 +178,10 @@ const (
 	// GroupChild is a child zone at a cut of a signed origin (Zone.Child):
 	// the server signs it with its own keys.
 	GroupChild = "bdns-child"
+	// GroupMulti is a child zone whose cut carries keys (Zone.Multi),
+	// signed by several operators: the server keeps the cut's keys in its
+	// DNSKEY set and rolls no ZSK on its own clock.
+	GroupMulti = "bdns-multi"
 )
 
 // CatalogGroups is a catalog zone of the member zones by domain, each
@@ -429,6 +433,8 @@ func (k *Knot) Render(z *Zone) error {
 	if k.grouped {
 		group := ""
 		switch {
+		case z.Multi():
+			group = GroupMulti
 		case z.Child:
 			group = GroupChild
 		case z.DNSSEC != nil:

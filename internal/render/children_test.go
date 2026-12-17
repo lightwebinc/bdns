@@ -238,3 +238,55 @@ func TestChildZonesRefused(t *testing.T) {
 		t.Fatal("childFits")
 	}
 }
+
+// A child zone whose cut carries keys (Zone.Multi) is in group bdns-multi,
+// kept across a restart; once its keys are gone it is back in bdns-child.
+// A zone that is not a child is never multi.
+func TestKnotMultiGroup(t *testing.T) {
+	dir := t.TempDir()
+	none := []string{}
+	cfg := BackendConfig{Kind: "knot", Dir: dir, Catalog: true, CatalogZone: DefaultCatalogZone, Reload: &none, CatalogGroups: true}
+	a := id(0x11)
+	zc := []ZoneConfig{zoneConfig("example.com", a)}
+	keys := &zonerec.Leaf{Type: zonerec.TypeDNSKEY, TTL: 3600, Data: []zonerec.Data{{zonerec.Raw(append([]byte{1, 0, 3, 14}, make([]byte, 96)...))}}}
+	if (&Zone{Domain: "example.com", Leaves: []*zonerec.Leaf{keys}}).Multi() {
+		t.Fatal("a zone that is not a child is multi")
+	}
+	label := ChildLabel(a, "shop.example.com")
+	group := func(want string) {
+		t.Helper()
+		cat := string(mustRead(t, filepath.Join(dir, DefaultCatalogZone+".zone")))
+		if !strings.Contains(cat, "group."+label+".zones 0 IN TXT \""+want+"\"\n") {
+			t.Fatalf("the child is not in %s:\n%s", want, cat)
+		}
+	}
+	k := NewKnot(cfg, t.Logf)
+	if err := k.Reconcile(zc); err != nil {
+		t.Fatal(err)
+	}
+	render := func(k *Knot, leaves ...*zonerec.Leaf) {
+		t.Helper()
+		for _, z := range []*Zone{{Domain: "example.com", Origin: a, Serial: 1, DNSSEC: &Signed{}},
+			{Domain: "shop.example.com", Origin: a, Serial: 1, Child: true, Leaves: leaves}} {
+			if err := k.Render(z); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := k.Flush(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	render(k, keys)
+	group(GroupMulti)
+
+	k2 := NewKnot(cfg, t.Logf)
+	if err := k2.Reconcile(zc); err != nil {
+		t.Fatal(err)
+	}
+	if err := k2.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	group(GroupMulti)
+	render(k2)
+	group(GroupChild)
+}

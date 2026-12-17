@@ -18,11 +18,13 @@ import (
 	"github.com/lightwebinc/bdns/zonerec"
 )
 
-// operator is one operator of a child zone: its own KSK and ZSK, as its
-// server makes them.
+// operator is one operator of a child zone: its own KSK and the ZSK it
+// signs with, as its server makes them, and any other ZSK of its own it
+// publishes without signing with it (a roll's next or last key).
 type operator struct {
-	name     string
-	ksk, zsk zonesign.Key
+	name      string
+	ksk, zsk  zonesign.Key
+	published []*dns.DNSKEY
 }
 
 // dnskeyData is a key's DNSKEY data in zone file form, as bdns cut -dnskey
@@ -32,16 +34,16 @@ func dnskeyData(k *dns.DNSKEY) string {
 }
 
 // serve is the child zone c as operator o's server serves it, signed as
-// Knot DNS signs a bdns-child zone with dnskey-management incremental: the
+// Knot DNS signs a bdns-multi zone with dnskey-management incremental: the
 // DNSKEY set is the zone file's DNSKEY records (the cut's keys) with o's
-// own KSK and ZSK, signed by o's KSK; every other set and the NSEC chain
-// by o's ZSK. With imported false the zone file's keys are dropped, as
+// own KSK, ZSK and published keys, signed by o's KSK; every other set and
+// the NSEC chain by o's ZSK. With imported false the zone file's keys are dropped, as
 // dnskey-management full does.
 func serve(t *testing.T, c *render.Zone, o operator, imported bool, now time.Time) []dns.RR {
 	t.Helper()
 	var leaves []*zonerec.Leaf
 	set := map[string]*dns.DNSKEY{}
-	for _, k := range []*dns.DNSKEY{o.ksk.DNSKEY, o.zsk.DNSKEY} {
+	for _, k := range append([]*dns.DNSKEY{o.ksk.DNSKEY, o.zsk.DNSKEY}, o.published...) {
 		set[k.PublicKey+fmt.Sprint(k.Flags)] = k
 	}
 	for _, l := range c.Leaves {
@@ -104,8 +106,8 @@ func serve(t *testing.T, c *render.Zone, o operator, imported bool, now time.Tim
 func TestMultiSigner(t *testing.T) {
 	const child = "shop." + sdomain
 	ops := []operator{
-		{"A", skeyAt(t, child, 11, dnskey.KSK), skeyAt(t, child, 12, dnskey.ZSK)},
-		{"B", skeyAt(t, child, 21, dnskey.KSK), skeyAt(t, child, 22, dnskey.ZSK)},
+		{name: "A", ksk: skeyAt(t, child, 11, dnskey.KSK), zsk: skeyAt(t, child, 12, dnskey.ZSK)},
+		{name: "B", ksk: skeyAt(t, child, 21, dnskey.KSK), zsk: skeyAt(t, child, 22, dnskey.ZSK)},
 	}
 	var ds []*dns.DS
 	var dsData, keyData []string
@@ -185,6 +187,72 @@ func TestMultiSigner(t *testing.T) {
 	}
 	if err := dnssectest.Validate(alone["B"], alone["A"], child, ds, snow); err == nil {
 		t.Fatal("B's answers validate under A's own DNSKEY set without the import")
+	}
+
+	// A ZSK roll at B, pre-published (render.md section 10.1): at each step
+	// the cut's keys change by a cut, every operator serves the new set,
+	// and answers of either operator validate under the DNSKEY set either
+	// served at this step or the step before (a resolver's cache across
+	// the wait).
+	childWith := func(keys ...*dns.DNSKEY) *render.Zone {
+		t.Helper()
+		var data []string
+		for _, k := range keys {
+			data = append(data, dnskeyData(k))
+		}
+		var ls []*zonerec.Leaf
+		for _, l := range answer {
+			if l.Type != zonerec.TypeDNSKEY {
+				ls = append(ls, l)
+			}
+		}
+		ls = append(ls, sleaf(t, "shop", "3600", "DNSKEY", data...))
+		zonerec.SortLeaves(ls)
+		if err := zonerec.CheckSignedAnswer(ls); err != nil {
+			t.Fatal(err)
+		}
+		c, _ := render.ChildOf(ls, zonerec.Name{"shop"}, sdomain)
+		render.AddToChild(c, zonerec.Name{"shop"}, sdomain, []*zonerec.Leaf{sleaf(t, "shop", "60", "A", "192.0.2.80")})
+		return c
+	}
+	a, b1 := ops[0], ops[1]
+	b2key := skeyAt(t, child, 23, dnskey.ZSK)
+	bNext := operator{name: "B", ksk: b1.ksk, zsk: b1.zsk, published: []*dns.DNSKEY{b2key.DNSKEY}}   // B2 published, B1 signs
+	bRolled := operator{name: "B", ksk: b1.ksk, zsk: b2key, published: []*dns.DNSKEY{b1.zsk.DNSKEY}} // B2 signs, B1 retired
+	bDone := operator{name: "B", ksk: b1.ksk, zsk: b2key}
+	steps := []struct {
+		what string
+		c    *render.Zone
+		a, b operator
+	}{
+		{"before", childWith(a.zsk.DNSKEY, b1.zsk.DNSKEY), a, b1},
+		{"B2 published, both B ZSKs imported", childWith(a.zsk.DNSKEY, b1.zsk.DNSKEY, b2key.DNSKEY), a, bNext},
+		{"B signs with B2", childWith(a.zsk.DNSKEY, b1.zsk.DNSKEY, b2key.DNSKEY), a, bRolled},
+		{"B1 removed", childWith(a.zsk.DNSKEY, b2key.DNSKEY), a, bDone},
+	}
+	var prev map[string][]dns.RR
+	for _, st := range steps {
+		now := map[string][]dns.RR{"A": serve(t, st.c, st.a, true, snow), "B": serve(t, st.c, st.b, true, snow)}
+		for _, from := range []string{"A", "B"} {
+			for _, held := range []string{"A", "B"} {
+				if err := dnssectest.Validate(now[from], now[held], child, ds, snow); err != nil {
+					t.Errorf("%s: answered by %s, %s's DNSKEY set held: %v", st.what, from, held, err)
+				}
+				if prev == nil {
+					continue
+				}
+				if err := dnssectest.Validate(now[from], prev[held], child, ds, snow); err != nil {
+					t.Errorf("%s: answered by %s, %s's DNSKEY set of the step before held: %v", st.what, from, held, err)
+				}
+			}
+		}
+		prev = now
+	}
+	// Skipping the wait breaks it: B signing with B2 while a resolver holds
+	// A's set from before B2 was imported.
+	before := serve(t, steps[0].c, a, true, snow)
+	if err := dnssectest.Validate(serve(t, steps[2].c, bRolled, true, snow), before, child, ds, snow); err == nil {
+		t.Fatal("B2's answers validate under A's set from before B2 was imported")
 	}
 }
 

@@ -3,6 +3,7 @@ package zonerec
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 )
@@ -109,17 +110,20 @@ func checkLeaves(leaves []*Leaf, merged, signed bool) error {
 		}
 		return l.Scope
 	}
-	// The NS leaves off the apex, by name: C3 reads them for a cut's keys,
-	// C5 for every cut.
-	cuts := map[string][]*Leaf{}
+	// The NS leaves off the apex, by name, for C5; with the DS leaves off
+	// the apex, for a cut's keys in C3.
+	cuts, delegation := map[string][]*Leaf{}, map[string][]*Leaf{}
 	for _, l := range leaves {
-		if l.Type == TypeNS && len(l.Name) > 0 {
+		if (l.Type == TypeNS || l.Type == TypeDS) && len(l.Name) > 0 {
 			k := string(l.Name.appendKey(nil))
-			cuts[k] = append(cuts[k], l)
+			delegation[k] = append(delegation[k], l)
+			if l.Type == TypeNS {
+				cuts[k] = append(cuts[k], l)
+			}
 		}
 	}
 	for i, l := range leaves {
-		if notData(l.Type) && (!signed || !l.isCutKeys(cuts[string(l.Name.appendKey(nil))], merged)) {
+		if notData(l.Type) && (!signed || !l.isCutKeys(delegation[string(l.Name.appendKey(nil))], merged)) {
 			return fmt.Errorf("%w: leaf %d, %s type %d", ErrRendererType, i, l.Name, l.Type)
 		}
 	}
@@ -206,25 +210,43 @@ func (l *Leaf) IsCutBinding(j int) bool {
 	return j == 1 && l.Type == TypeTXT && len(l.Name) > 1 && l.Name[0] == LabelBinding
 }
 
-// isCutKeys reports whether l is a cut's keys: a DNSKEY leaf at the name
-// of ns, a cut's NS leaves, of the same scope or either scope empty (any,
-// when merged), whose every record is a DNSKEY of spec section 6.1's key 19
-// form. In a signed origin C3 and C5 (rule 8) let it through: the keys of
-// every operator of the child zone, which each operator's server keeps in
-// its own DNSKEY set (RFC 8901 model 2). The parent never serves it.
-func (l *Leaf) isCutKeys(ns []*Leaf, merged bool) bool {
+// isCutKeys reports whether l is a cut's keys (spec section 8, C5 rule 8):
+// a DNSKEY leaf at a cut's own name whose every record is a ZSK of spec
+// section 6.1's key 19 form (flags 256, protocol 3, algorithm 14, a 96-byte
+// P-384 key), beside a DS set at that name whose every record is of
+// algorithm 14. byName holds the NS and DS leaves off the apex, by name;
+// a leaf of another scope does not count unless merged. In a signed origin
+// C3 and C5 let it through: every operator's ZSK, which each operator's
+// server keeps in its own DNSKEY set (RFC 8901 model 2). One algorithm,
+// since every operator signs every set with each algorithm of its DNSKEY
+// set (RFC 4035 section 2.2). The parent never serves it.
+func (l *Leaf) isCutKeys(byName []*Leaf, merged bool) bool {
 	if l.Type != TypeDNSKEY || len(l.Name) == 0 {
 		return false
 	}
-	cut := false
-	for _, c := range ns {
-		cut = cut || merged || scopesMeet(c.Scope, l.Scope)
+	cut, ds := false, false
+	for _, c := range byName {
+		if !merged && !scopesMeet(c.Scope, l.Scope) {
+			continue
+		}
+		switch c.Type {
+		case TypeNS:
+			cut = true
+		case TypeDS:
+			ds = true
+			for _, d := range c.Data {
+				if w := d.Wire(nil); len(w) < 3 || w[2] != AlgP384 {
+					return false
+				}
+			}
+		}
 	}
-	if !cut {
+	if !cut || !ds {
 		return false
 	}
 	for _, d := range l.Data {
-		if CheckDNSKEY(d.Wire(nil)) != nil {
+		w := d.Wire(nil)
+		if CheckDNSKEY(w) != nil || binary.BigEndian.Uint16(w) != FlagsZSK {
 			return false
 		}
 	}

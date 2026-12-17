@@ -448,7 +448,8 @@ func TestReplayHealWriter(t *testing.T) {
 
 // Rule 17 over a delegation (spec section 5.1): changing an NS or DS
 // leaf, at the apex or at a cut, needs the guard, in an unsigned origin as
-// in a signed one; with the guard it passes. A restored host decides alike.
+// in a signed one; so do the cut's keys (a DNSKEY leaf, C5 rule 8) in a
+// signed one. With the guard it passes. A restored host decides alike.
 func TestGuardDelegationAdmission(t *testing.T) {
 	r := zonetest.NewRig(t, zonerec.ChainOrigin)
 	n := newNode(t, r, nil, true)
@@ -469,6 +470,12 @@ func TestGuardDelegationAdmission(t *testing.T) {
 	apexMoved := withLeaves(ns(nil, "evil"), ns(shop, "ns1"), ds(7))
 	cutMoved := withLeaves(ns(nil, "ns1"), ns(shop, "evil"), ds(7))
 	dsMoved := withLeaves(ns(nil, "ns1"), ns(shop, "ns1"), ds(8))
+	cutKeys := func(b byte) *zonerec.Leaf {
+		return &zonerec.Leaf{Name: shop, Type: zonerec.TypeDNSKEY, TTL: 3600,
+			Data: []zonerec.Data{{zonerec.Raw(append([]byte{1, 0, 3, 14}, bytes.Repeat([]byte{b}, 96)...))}}}
+	}
+	keysAdded := withLeaves(ns(nil, "ns1"), ns(shop, "ns1"), ds(8), cutKeys(1))
+	keysMoved := withLeaves(ns(nil, "ns1"), ns(shop, "ns1"), ds(8), cutKeys(2))
 
 	st0, o0 := r.State(0, r.Owner, base, lapse, setGuard(g.ID))
 	tx := n.publish(st0, o0, r.Tree, 0, r.Owner, true)
@@ -492,6 +499,11 @@ func TestGuardDelegationAdmission(t *testing.T) {
 	step(apexMoved, nil, "guard", sign)
 	step(withLeaves(ns(nil, "ns1"), ns(shop, "evil")), nil, "guard", sign) // the DS dropped
 	step(dsMoved, &g, "", sign)
+	step(keysAdded, nil, "guard", sign)
+	step(keysAdded, &g, "", sign)
+	step(keysMoved, nil, "guard", sign)
+	step(dsMoved, nil, "guard", sign) // the keys dropped
+	step(keysMoved, &g, "", sign)
 
 	again := newNode(t, r, n.st, true)
 	again.wantCheck(seq-1, tx, "")
