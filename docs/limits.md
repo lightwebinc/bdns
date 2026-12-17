@@ -243,6 +243,7 @@ clock, or what else the topic holds.
 | `key` | not a canonical compressed public key |
 | `genesis`, `id` | the owner at seq 0 is not the genesis key, or the identifier is not the one the genesis key and anchor give |
 | `extension` | an extension is malformed |
+| `signed` | a signed origin state's keys 19 to 22 are malformed (a DNSKEY not 100 bytes of flags 256 or 257, protocol 3, algorithm 14; none with flags 257), not present together, or disagree with the `signed` extension (spec section 6.1) |
 | `member`, `finding`, `challenge` | the body of an attached record is not of its form |
 | `address`, `protocol`, `ca`, `account`, `methods`, `location` | a field of a host record breaks its rule (section 2.3) |
 
@@ -261,7 +262,7 @@ gives no proof against it. The next state that passes is rendered.
 | `scope` | C2 | an origin's own leaf with a scope |
 | `renderer-type` | C3 | a leaf of a type the renderer writes (SOA and the DNSSEC types), or of a type that is not zone data |
 | `cname` | C4 | a CNAME at the apex, beside another type, or of more than one record |
-| `cut` | C5 | a leaf at or below a delegation, other than its NS, its DS and its glue |
+| `cut` | C5 | a leaf at or below a delegation, other than its NS, its DS and its glue, and, in a signed origin, its member rule |
 | `no-name` | C6 | data of a type that names a host with no name in it |
 | `member-rule` | C7 | a member rule that is malformed, at a wildcard, or beside an A, AAAA or CNAME |
 | `guard` | the guard check | a protected name changed without the guard's signature |
@@ -271,8 +272,10 @@ with the label, so these marks come from another tool or from a state
 signed without the guard. `bdns show` exits 5 on a marked latest state.
 
 A state with a critical extension of a kind the host does not know is
-also admitted and marked, and so is every state after it. No extension
-kind is defined, so no state `bdns` writes carries one.
+also admitted and marked, and so is every state after it. The one kind
+defined is 1, `signed`, of a signed origin state (spec section 6.1); this
+version's host and renderer do not know it yet, so a signed state stops
+its chain at them, and `bdns` writes none.
 
 ### 4.6 Not a verdict
 

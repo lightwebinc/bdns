@@ -1,6 +1,6 @@
 # bdns record specification
 
-Status: draft for versions 1 and 2. Nothing here is frozen yet: everything
+Status: draft for versions 1 to 3. Nothing here is frozen yet: everything
 here freezes when the first token is minted on a chain that is kept.
 
 This file states the records, their encodings, the root a state commits to
@@ -21,7 +21,8 @@ bcommon's record rules:
    (`zonerec.Reason`).
 5. Then, in a state record, the rules that join keys, in this order: `owner`
    equals `genesis` at `seq` 0 (label `genesis`), then `id` is the
-   identifier section 7 gives (label `id`).
+   identifier section 7 gives (label `id`), then, in an origin state, the
+   signed rule of section 6.1 (label `signed`).
 6. Keys above the last a version defines are preserved verbatim and ignored.
 
 One record has one encoding: an encoder refuses what the decoder refuses,
@@ -33,7 +34,8 @@ earlier version wrote. So a record an earlier version wrote decodes, and
 re-encodes to its own bytes, and an earlier reader reads a later record as
 its own, preserving and ignoring the new keys (rule 6). Version 2 adds the
 record set state's keys 13 and 14 and the origin state's keys 17 and 18
-this way (section 5.1): version 1 states are on a chain already. The member
+this way (section 5.1): version 1 states are on a chain already. Version 3
+adds the origin state's keys 19 to 22 the same way (section 6.1). The member
 body (section 9) and the host record's key 9 (section 10) are amendments,
 not additions: no host has admitted either record, so none is kept
 anywhere.
@@ -220,8 +222,9 @@ its leaves.
 
 **An extension** is the array `[kind, critical, body]`: `kind` unsigned,
 `critical` a boolean, `body` a byte string of at most 1,024 bytes.
-Extensions are distinct by kind and ascending by kind. Version 1 defines
-no kind. A reader that meets a kind it does not know with `critical` true
+Extensions are distinct by kind and ascending by kind. Version 3 defines
+one kind, 1 (`signed`), for an origin state alone (section 6.1); in a
+record set state no version defines a kind. A reader that meets a kind it does not know with `critical` true
 stops rendering that chain at that state, and at every state after it
 (section 12.4), and says so; with `critical` false it ignores the
 extension.
@@ -300,8 +303,9 @@ chain goes on through it.
 
 ## 6. Origin state
 
-Magic `bdo` 0x01. Last key 18. Keys 17 and 18 are optional, as a record
-set's keys 13 and 14.
+Magic `bdo` 0x01. Last key 22. Keys 17 and 18 are optional, as a record
+set's keys 13 and 14. Keys 19 to 22 are optional and present together, in
+a signed origin state (section 6.1).
 
 | Key | Field | Type | Rule |
 | --- | --- | --- | --- |
@@ -318,11 +322,15 @@ set's keys 13 and 14.
 | 11 | data | 32 bytes | SHA-256 of this origin's leaves object |
 | 12 | size | unsigned | 1 to 1,048,576 |
 | 13 | recovery | byte string | empty, or 32 bytes: SHA-256 of a key that may replace a lost owner key. The same in every state |
-| 14 | signing | array of byte strings | reserved for the zone's signing keys; empty in version 1 |
+| 14 | signing | array of byte strings | empty in every version: the zone's signing keys are key 19 (section 6.1) |
 | 15 | extensions | array | as section 5 |
 | 16 | lapse | time | as section 5 |
 | 17 | guard | key, optional | as section 5's key 13 |
 | 18 | guard signature | byte string, optional | as section 5's key 14, over the record without key 18 |
+| 19 | dnskeys | array of byte strings, optional | section 6.1 |
+| 20 | sigs | 32 bytes, optional | section 6.1 |
+| 21 | sigsize | unsigned, optional | section 6.1 |
+| 22 | covers | 36 bytes, optional | section 6.1 |
 
 An origin's own leaves carry an empty `scope`: they stand under this origin
 by being in it (check C2, section 8).
@@ -363,42 +371,57 @@ says so.
 An origin does not carry its domain. A node learns the domain from its
 operator's configuration or from the control proof (section 11).
 
-### 6.1 Signed origin states (proposed, not implemented)
+### 6.1 Signed origin states
 
-Status: a proposal for version 3. No tool writes these keys and no host
-admits them; until this section is settled, a state that carries key 19,
-20, 21 or 22 is read as rule 6 of section 1 says, and a non-empty key 14
-is refused as before.
-
-A **signed origin state** carries the zone's DNSSEC signing keys and a
-commitment to the signatures over what it answers, so a reader can check
-that a server's answer is the publisher's. The signing key stays outside
-the chain; the chain names the public keys and fixes which signatures
-belong to which state.
+Version 3. A **signed origin state** carries the zone's DNSSEC signing
+keys and a commitment to the signatures over what it answers, so a reader
+can check that a server's answer is the publisher's. The signing key stays
+outside the chain; the chain names the public keys and fixes which
+signatures belong to which state. Every key is ECDSA P-384, DNSSEC
+algorithm 14 (RFC 6605).
 
 **Where the keys go.** Key 14 stays empty in every version. A version 2
 decoder refuses a non-empty key 14, so a state that filled it would be
 refused by every host not yet upgraded, and the chain would stop there on
-those hosts instead of staying whole (section 12.4). The new keys are
-added above the last key, optional (section 1, "Adding a key"):
+those hosts instead of staying whole (section 12.4). The keys are added
+above the last key, optional (section 1, "Adding a key"):
 
 | Key | Field | Type | Rule |
 | --- | --- | --- | --- |
-| 19 | dnskeys | array of byte strings, optional | 1 to 4 DNSKEY RDATA (RFC 4034 section 2.1), distinct, ascending: flags 256 or 257, protocol 3, algorithm 14 (ECDSA P-384), a 96-byte key; 100 bytes each. At least one has flag 257 |
+| 19 | dnskeys | array of byte strings, optional | 1 to 4 DNSKEY RDATA (RFC 4034 section 2.1), distinct, ascending: flags 256 or 257, protocol 3, algorithm 14 (ECDSA P-384), a 96-byte key; 100 bytes each. At least one has flag 257 (label `signed`; more than 4, `list`) |
 | 20 | sigs | 32 bytes, optional | SHA-256 of the signatures object (below) |
 | 21 | sigsize | unsigned, optional | bytes of the signatures object, 1 to 4,194,304 |
 | 22 | covers | 36 bytes, optional | the outpoint of the record set state whose answer was signed: txid in hash byte order, then `uint32be(vout)` |
 
-Keys 19 to 22 are present together or not at all (label `signed`). A state
-that has them carries an extension of kind 1, `signed`, critical, with an
-empty body; a state that has the extension has the keys (label `signed`).
-A reader that does not know kind 1 stops rendering the chain at that state
-(section 12.4), so it never serves the zone unsigned under a DS, and every
-host, of any version, still admits and keeps the state.
+**The signed rule** (label `signed`), the last rule that joins keys
+(section 1, rule 5): keys 19 to 22 are present together or not at all; a
+state that has them carries an extension of kind 1, `signed`, critical,
+with an empty body; and a state that has an extension of kind 1 has the
+keys. A reader that does not know kind 1 stops rendering the chain at that
+state (section 12.4), so it never serves the zone unsigned under a DS, and
+every host, of any version, still admits and keeps the state. A host or
+renderer that knows kind 1 applies rules 15 to 17 of section 12.2 to a
+signed state as to any other, with C5 as below. The code is
+`zonerec.DecodeOrigin`; `zonerec.Origin.SetDNSSEC` writes the keys and the
+extension together.
 
-**The signatures object** is a canonical CBOR map, magic `bds` 0x01,
-carried in leaves pieces as a leaves object is (section 12.1), whose
-`data` and `size` are keys 20 and 21:
+The decoder holds key 19 to its form only: that a key is a point of P-384
+is the renderer's to find, when an RRSIG does not verify under it.
+
+**At a cut** (check C5, section 8). In a signed origin, NS and DS leaves at
+a cut's own name are the delegation of a child zone, and a member rule at
+that name is let through: its members are the child zone's (render.md).
+"In a signed origin" is the origin state's own leaves when the state is
+signed (`zonerec.Origin.Check`), and what a signed origin answers
+(`zonerec.Origin.Answer`). A record set state does not know which origins
+answer with it, so its own leaves are checked by version 2's C5, and a
+member rule at a cut in a record set is refused there (`cut`): a publisher
+writes the cut and its member rule in the signed origin's own leaves.
+
+**The signatures object** (proposed: its layout and its bound are not
+settled, and no code reads or writes it yet) is a canonical CBOR map, magic
+`bds` 0x01, carried in leaves pieces as a leaves object is (section 12.1),
+whose `data` and `size` are keys 20 and 21:
 
 | Key | Field | Rule |
 | --- | --- | --- |
@@ -407,6 +430,13 @@ carried in leaves pieces as a leaves object is (section 12.1), whose
 | 3 | sets | the signed record sets in RFC 4034 canonical order: each `[name, type, rrsigs]`, `rrsigs` 1 to 4 RRSIG RDATA byte strings, each by a key of key 19 |
 | 4 | denial | the NSEC records: each `[name, NSEC RDATA, rrsigs]`, in canonical order |
 
+Open before it is settled: the form of `name` in `sets` and `denial`
+(relative, as a leaf's, or absolute), the ranges of the SOA's numbers, a
+bound on the number of sets, whether a host admits and holds the object's
+pieces (section 12.5), and the object's bound beside section 12.1's
+(an origin's leaves pieces carry at most 1,048,576 bytes in 8 pieces,
+where key 21 allows 4,194,304).
+
 **What a renderer checks** (render.md): every RRSIG verifies under a key of
 key 19 over the record set it renders for the covered state; the SOA set
 and the DNSKEY set are among the signed sets; a set it renders that has no
@@ -414,10 +444,6 @@ RRSIG, or an RRSIG it cannot verify, marks the origin state, label
 `dnssec`, and it is not rendered. Until the next signed state arrives the
 renderer answers the covered state whole, never a later record set state
 unsigned. A signed state never names a serial below the one before it.
-
-**At a cut** (check C5). In a signed origin, NS and DS leaves at a cut's
-own name are the delegation of a child zone, and a member rule at that
-name is let through: its members are the child zone's (render.md).
 
 **Data a server would refuse.** A record set whose data is not well formed
 for its type, for a type the renderer knows, is left out of what is written
@@ -514,6 +540,8 @@ order, and the first refusal is the result.
 4. A nameserver written as an absolute name has no glue here: an origin
    does not carry its domain, so the name cannot be known to be in it.
 5. An NS leaf below a cut is refused.
+6. In a signed origin (section 6.1), a member rule leaf at the cut's own
+   name is let through.
 
 Over what an origin answers (section 6), C3 to C7 are applied with every
 leaf read as of one scope.
@@ -872,7 +900,10 @@ A host does not check, at admission, that an origin's `base` is a record
 set it carries, that the record set lists the origin's commitment, or
 checks C3 to C7 over what an origin answers: a record set and an origin are
 separate topics, and those are the renderer's checks (section 6). It does
-not check `recovery` beyond its staying the same, or `signing`.
+not check `recovery` beyond its staying the same, or `signing`. Of a
+signed origin state (section 6.1) it checks the form of keys 19 to 22 and
+the signed rule, which are the decoder's; whether it holds the signatures
+object's pieces is not settled (section 6.1).
 
 A host never synchronizes a bdns topic as unspent outputs: a state is
 admitted only after the state before it and its pieces, which such a sync

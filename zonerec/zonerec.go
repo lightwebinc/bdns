@@ -124,7 +124,7 @@ var reasons = []struct {
 	{ErrAddress, "address"}, {ErrProtocol, "protocol"}, {ErrCA, "ca"}, {ErrAccount, "account"},
 	{ErrLocation, "location"}, {ErrProof, "proof"}, {ErrPresent, "present"},
 	{ErrMismatch, "mismatch"}, {ErrRendererType, "renderer-type"}, {ErrCNAME, "cname"}, {ErrCut, "cut"},
-	{ErrNoName, "no-name"}, {ErrMemberRule, "member-rule"}, {ErrGuard, "guard"},
+	{ErrNoName, "no-name"}, {ErrMemberRule, "member-rule"}, {ErrGuard, "guard"}, {ErrSigned, "signed"},
 	// Admission (spec section 12).
 	{ErrShape, "shape"}, {ErrBEEF, "beef"}, {ErrZone, "zone"}, {ErrLock, "lock"}, {ErrTokenInput, "token-input"},
 	{ErrAnchor, "anchor"}, {ErrContinuity, "continuity"}, {ErrSerial, "serial"}, {ErrRecovery, "recovery"},
