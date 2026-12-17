@@ -825,7 +825,8 @@ does `-take-lease`: `key ksk` never moves another host's lease. A
 generation already on record from another source exits 1: that source
 alone makes it again. Both commands exit 1 on a `ksk` list in `state.json`
 whose generations are not ascending and distinct, or whose keys are not
-P-384 keys. `bdns sign` signs with them.
+P-384 keys. `bdns sign` signs with them, and `bdns roll ksk` rolls to a
+newer generation.
 
 ### sign
 
@@ -907,6 +908,58 @@ set's signature; when it cannot be carried they exit 2 and say so, and
 not signed by itself: until the origin's next signed state, a renderer
 answers the state it covers whole. `bdns sign`, or `bdns keep -sign`,
 signs it.
+
+### roll
+
+```text
+bdns roll zsk [-propagation D] [-ksk-wallet SRC] [-wait D]
+bdns roll ksk [-generation N] [-propagation D] [-ds-ttl D] [-ksk-wallet SRC] [-wait D]
+bdns roll status
+```
+
+Rolls the home's ZSK or KSK by RFC 7583, in three steps. Each run does
+the next step, signs every signed origin of the home with the key set the
+step leaves, records the step in `state.json` (`dnssec.roll`) and prints
+when the next step may run. Why steps with waits: a resolver may hold the
+old DNSKEY set, the old data or the old DS until their TTLs run out, and
+whatever it holds must still validate. A run before the wait has passed
+exits 1 and says how long is left; a roll of the other key while one is
+under way exits 2.
+
+| Roll | Step | What changes | The next step waits |
+| --- | --- | --- | --- |
+| ZSK, pre-publish | 1, publish | the next ZSK generation joins the DNSKEY set; the old ZSK still signs | `-propagation` + the DNSKEY set's TTL, the greater of the one served before the step and after |
+| | 2, active | the new ZSK signs; the old stays in the DNSKEY set | `-propagation` + the greatest TTL of a signed set served since step 1: each origin's state before step 1 and the one before it, and what each step served |
+| | 3, retire | the old ZSK leaves the DNSKEY set | |
+| KSK, double DS | 1, ds | nothing in the zone: the new KSK's DS records are printed, to add at the parent beside the old | `-propagation` + `-ds-ttl` |
+| | 2, swap | the new KSK replaces the old in the DNSKEY set and signs it | `-propagation` + the DNSKEY set's TTL, the greater of the one served before the step and after |
+| | 3, done | the old KSK's DS records are printed, to remove at the parent | |
+
+A roll reads the TTLs of each origin's latest state and of the state
+before it, and keeps the greatest seen from step 1 on (`dnssec.roll.ttl`).
+A TTL lowered further back, within the old TTL of step 1, is not seen,
+and data the old ZSK signed could outlive the step 2 wait: lower a TTL
+no sooner before a ZSK roll than the old TTL, unless in the latest state.
+
+`-propagation` (default 1 hour) is how long a signed state takes to reach
+every server, beyond the TTLs; `-ds-ttl` (default 24 hours) is the
+parent's DS TTL. A step that changes the DNSKEY set (ZSK 1 and 3, KSK 2)
+is signed by the KSK, so it needs the KSK source (`-ksk-wallet`, else
+`ksk_wallet`); ZSK 2 carries the DNSKEY set's signature.
+
+A KSK roll takes a KSK already on record: `bdns key ksk -generation N`
+first, from the source that will hold it, which may be another source
+than the old KSK's. `-generation` names it, by default the first on
+record above the signing one. Step 1 makes the new KSK from the source
+before the parent is told of it, and step 2 is run once the parent
+serves the new DS: the wait is the least, not a check of the parent.
+
+Every origin's latest state must be mined before a step signs (exit 3,
+or `-wait`). A step whose hosts did not take a state (exit 7) is
+recorded all the same, and `bdns confirm` sends the state again. A run
+stopped part way through a step, one origin signed and another not, keeps
+the roll at the step before and does the step again. `roll status`
+prints the key set and the roll under way.
 
 ## 5. A web host
 

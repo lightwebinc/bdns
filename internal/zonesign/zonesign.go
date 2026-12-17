@@ -415,3 +415,21 @@ func Expires(s *zonerec.Sigs) (dnskeySet, rest uint32) {
 	}
 	return dnskeySet, rest
 }
+
+// MaxTTL is the greatest original TTL (RFC 4034 section 3.1.4) of the
+// RRSIGs in s: the longest a resolver holds a set of the zone.
+func MaxTTL(s *zonerec.Sigs) uint32 {
+	var m uint32
+	note := func(rrsigs [][]byte) {
+		for _, r := range rrsigs {
+			m = max(m, uint32(r[4])<<24|uint32(r[5])<<16|uint32(r[6])<<8|uint32(r[7]))
+		}
+	}
+	for _, x := range s.Sets {
+		note(x.RRSIGs)
+	}
+	for _, x := range s.Denial {
+		note(x.RRSIGs)
+	}
+	return m
+}

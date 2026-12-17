@@ -40,6 +40,10 @@ until 1.0, a minor release may change the configuration.
   from the state before. Neither key is written anywhere. Lifetimes in
   config.json's `signing` block, 56 days and a new signature at 35 days
   left by default.
+- `bdns roll zsk`, `bdns roll ksk`, `bdns roll status`: RFC 7583 key
+  rolls, ZSK by pre-publish and KSK by double DS, one step a run, each
+  held to its wait so every resolver's cache still validates; the KSK
+  roll prints the DS records to add and to remove at the parent.
 - `bdns keep -sign`: signs a signed origin again when its record set moves
   on or its signatures are due.
 - Every state written to a signed origin's own leaves is signed.
