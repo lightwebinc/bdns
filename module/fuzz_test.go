@@ -96,3 +96,35 @@ func FuzzAdmit(f *testing.F) {
 		_, _ = n.tm.Admit(context.Background(), raw, []int{0, 1, 99})
 	})
 }
+
+// No submission panics admission on an origin chain whose host holds a
+// signed state: a signed token, its leaves and signatures pieces, and the
+// next signed state's, as seeds.
+func FuzzAdmitSigned(f *testing.F) {
+	t := &testing.T{}
+	r := zonetest.NewRig(f, zonerec.ChainOrigin)
+	n := newNode(t, r, nil, true)
+	tx0 := n.genesis()
+	sigs1 := sigsBytes(zonerec.MaxPiece+3, 1)
+	st1, o1 := signedState(t, r, 1, r.Owner, zonetest.Leaves(2), lapse, sigs1)
+	for _, p := range sigsPieces(r, st1, sigs1, r.Owner) {
+		n.must(p.Tx, p.BEEF)
+	}
+	tx1 := n.publish(st1, o1, tx0, 0, r.Owner, true)
+	sigs2 := sigsBytes(90, 2)
+	st2, o2 := signedState(t, r, 2, r.Owner, zonetest.Leaves(3), lapse, sigs2)
+	for _, p := range append(r.Pieces(st2, o2, r.Owner), sigsPieces(r, st2, sigs2, r.Owner)...) {
+		f.Add(p.BEEF)
+	}
+	_, unmined := r.Token(st2, tx1, 0, r.Owner, false)
+	f.Add(unmined)
+	_, mined := r.Token(st2, tx1, 0, r.Owner, true)
+	f.Add(mined)
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		_, err := n.tm.Admit(context.Background(), raw, nil)
+		var ref *Refused
+		if err != nil && !errors.As(err, &ref) {
+			t.Fatalf("neither admitted nor refused: %v", err)
+		}
+	})
+}

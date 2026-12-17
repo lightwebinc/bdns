@@ -70,7 +70,7 @@ published one.
 
 | Phase | Asks the peer | Answers |
 | --- | --- | --- |
-| states | `log` from the host's latest state (from the one before it while the latest is not known mined), 64 states a question; `leaves` at the `seq` of each state whose leaves object the host does not hold whole | for each state above the host's own, in `seq` order: the leaves pieces the host lacks, then the token. A mined token comes in the BEEF of the token and its parent, which the module assembles |
+| states | `log` from the host's latest state (from the one before it while the latest is not known mined), 64 states a question; `leaves` at the `seq` of each state whose leaves object the host does not hold whole; `sigs` at the `seq` of each signed origin state whose signatures object it does not hold whole | for each state above the host's own, in `seq` order: the leaves pieces the host lacks, the signatures pieces it lacks, then the token. A signatures object the peer does not answer whole is noted, not a gap: admission does not need it, and the token is answered all the same. Then `sigs` at the `seq` of each signed state the host keeps without its whole signatures object, at most 16 a call: the pieces the host lacks that the rules admit now. A piece of a past owner is refused (`writer`) and noted. A mined token comes in the BEEF of the token and its parent, which the module assembles |
 | members | `members`, 256 records a question | each live member the host does not keep |
 | records | `challenges`, `findings` and `hosts`, 256 records a question | each live record the host does not keep and admits now |
 
@@ -106,7 +106,7 @@ zero.
 | `bdns_unrenderable_total` | `check` | states admitted and marked not renderable: `scope`, `renderer-type`, `cname`, `cut`, `no-name`, `member-rule`, `guard` |
 | `bdns_expired_total` | `kind` | records dropped at their expiry: `member`, `finding`, `challenge`, `host` |
 | `bdns_carriers_deleted_total` | `result` | carriers of replaced or expired records deleted from the host's storage: `ok`, `error` |
-| `bdns_lookups_total` | `kind` | questions: `state`, `log`, `leaves`, `proof`, `members`, `hosts`, `findings`, `challenges` |
+| `bdns_lookups_total` | `kind` | questions: `state`, `log`, `leaves`, `sigs`, `proof`, `members`, `hosts`, `findings`, `challenges` |
 | `bdns_zones`, `bdns_states`, `bdns_pieces` | | gauges: chains carried, states kept, leaves pieces held |
 | `bdns_members`, `bdns_findings`, `bdns_challenges`, `bdns_hosts` | | gauges: live records of each kind |
 

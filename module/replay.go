@@ -38,7 +38,9 @@ import (
 //     host keeps a chain from seq 0 with no gap, so what it lacks is every
 //     state above its own latest. For each, in seq order: the pieces of its
 //     leaves object this host does not hold (leaves at that seq), as the
-//     peer answered them, and then its token. A mined token is answered in
+//     peer answered them; for a signed origin state, the pieces of its
+//     signatures object this host does not hold (sigs at that seq); and
+//     then its token. A mined token is answered in
 //     the BEEF of the token and its parent, which the walk assembles with
 //     minimal paths: the parent is the state before, from the peer's log,
 //     from what the peer's answer carries, or from this host's storage; at
@@ -65,6 +67,14 @@ import (
 // this host holds another mined state at the same seq (a host does not
 // follow a reorganization); a record past its expiry, or one this host
 // holds a later record in the place of.
+//
+// A signed origin state's signatures object is answered when the peer
+// answers it whole, and the state's token is answered after it. Admission
+// does not need the object (spec sections 12.2 and 12.5), so a peer that
+// does not answer it whole does not stop the chain: the token is answered
+// all the same, with a note. A later walk asks again for the signatures
+// objects of the signed states this host keeps without them (heal), and
+// answers the pieces the rules admit now.
 
 // KindsReplayed are the kinds a walk answers objects as.
 var KindsReplayed = []string{replay.KindToken, string(zonerec.KindLeaves), string(zonerec.KindMemberRecord),
@@ -143,6 +153,26 @@ func (s *Service) admissible(ctx context.Context, c *chain, beef []byte, later b
 		return nil
 	}
 	return err
+}
+
+// keptSig is a kept signed state's seq and signatures object.
+type keptSig struct {
+	seq uint64
+	key objKey
+}
+
+// keptSigs are the signed states the host keeps of c from seq from, in seq
+// order, with their signatures objects.
+func (s *Service) keptSigs(c *chain, from uint64) []keptSig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []keptSig
+	for seq := from; seq < uint64(len(c.states)); seq++ {
+		if k, ok := c.states[seq].sigs(); ok {
+			out = append(out, keptSig{seq, k})
+		}
+	}
+	return out
 }
 
 // keptStates are the tokens of the states the host keeps of c, by seq, and
@@ -227,8 +257,18 @@ func (s *Service) replayStates(c *chain) replay.Phase {
 // leaves of the state at a seq: the next call asks for them first, so that
 // a call of one question still answers something. It names the object the
 // state commits to ("leaves:<seq>:<data hex>:<size>"), so the peer's answer
-// does not choose it.
-const leavesPage = "leaves:"
+// does not choose it. sigsPage is the same for a signed origin state's
+// signatures object ("sigs:<seq>:<sigs hex>:<sigsize>").
+const (
+	leavesPage = "leaves:"
+	sigsPage   = "sigs:"
+	// healPage resumes heal at a seq ("heal:<seq>").
+	healPage = "heal:"
+)
+
+// ReplayHeal is the most signatures objects one call of a walk asks for
+// in heal, so that a peer that lacks them does not take every question.
+const ReplayHeal = 16
 
 func parseLeavesPage(at string) (seq uint64, key objKey, err error) {
 	f := strings.Split(at, ":")
@@ -259,6 +299,9 @@ type chainWalk struct {
 	tipMined bool
 	// pieces are the pieces this call answered, by object and index.
 	pieces map[objKey]map[uint64]chainhash.Hash
+	// short are the signatures objects the peer did not answer whole in
+	// this call: they are not asked for again in it.
+	short map[objKey]bool
 }
 
 // run answers the states the peer holds above this host's, each after its
@@ -267,7 +310,24 @@ type chainWalk struct {
 func (x *chainWalk) run(ctx context.Context, page *string) (bool, error) {
 	x.held, x.tipMined = x.s.keptStates(x.c)
 	n := uint64(len(x.held))
-	if at, ok := strings.CutPrefix(*page, leavesPage); ok {
+	if at, ok := strings.CutPrefix(*page, healPage); ok {
+		from, err := strconv.ParseUint(at, 10, 64)
+		if err != nil {
+			return false, fmt.Errorf("ls_bdns: a replay page %q", *page)
+		}
+		return x.heal(ctx, from, page)
+	}
+	if done, err := x.states(ctx, n, page); err != nil || !done {
+		return done, err
+	}
+	*page = ""
+	return x.heal(ctx, 0, page)
+}
+
+// states is run's first part: the states the peer holds above this host's,
+// each after its objects. n is how many states the host keeps.
+func (x *chainWalk) states(ctx context.Context, n uint64, page *string) (bool, error) {
+	if kind, at, ok := pageOf(*page); ok {
 		seq, key, err := parseLeavesPage(at)
 		if err != nil {
 			return false, fmt.Errorf("ls_bdns: a replay page %q", *page)
@@ -276,9 +336,13 @@ func (x *chainWalk) run(ctx context.Context, page *string) (bool, error) {
 			x.w.Gap(fmt.Sprintf("%s: the state at seq %d was offered and is not held; the chain waits for the next walk", x.name, seq-1))
 			return true, nil
 		}
-		whole, err := x.leaves(ctx, seq, key, nil)
-		if err != nil || !whole {
-			return err == nil, err
+		if kind == KindLeaves {
+			whole, err := x.leaves(ctx, seq, key, nil)
+			if err != nil || !whole {
+				return err == nil, err
+			}
+		} else if err := x.sigs(ctx, seq, key, nil, false); err != nil {
+			return false, err
 		}
 		*page = ""
 	}
@@ -317,6 +381,38 @@ func (x *chainWalk) run(ctx context.Context, page *string) (bool, error) {
 			return true, nil
 		}
 	}
+}
+
+// heal is run's second part: for the signed states this host keeps from
+// seq from whose signatures object it does not hold whole, in seq order,
+// the pieces the peer answers (sigs at that seq) that the rules admit now.
+// Admission does not need the object, so a state may be kept without it
+// (replayed from a peer that lacked it, or a piece refused); this is how
+// the host gets it later. A piece is answered only while its writer may
+// still write (rule 10 of spec section 12.2): the owner of the chain's
+// latest state, or the one before while that state is unmined and not
+// past its lapse. Pieces written by an owner the chain has since passed
+// from are refused (writer) and noted. At most ReplayHeal objects are
+// asked for in a call; *page says where the next call resumes.
+func (x *chainWalk) heal(ctx context.Context, from uint64, page *string) (bool, error) {
+	asked := 0
+	for _, k := range x.s.keptSigs(x.c, from) {
+		if x.whole(k.key) || x.short[k.key] {
+			continue
+		}
+		if asked == ReplayHeal {
+			*page = fmt.Sprintf("%s%d", healPage, k.seq)
+			return false, nil
+		}
+		asked++
+		*page = fmt.Sprintf("%s%d", healPage, k.seq)
+		if err := x.sigs(ctx, k.seq, k.key, nil, true); err != nil {
+			return false, err
+		}
+		*page = fmt.Sprintf("%s%d", healPage, k.seq+1)
+	}
+	*page = ""
+	return true, nil
 }
 
 // state answers one state the peer holds and this host does not: the
@@ -397,9 +493,25 @@ func (x *chainWalk) state(ctx context.Context, o *replay.Output, st *zonerec.Sta
 			return false, err
 		}
 	}
-	for i := uint64(0); i < zonerec.Pieces(key.size); i++ {
-		if id, ok := x.pieces[key][i]; ok {
-			after = append(after, id)
+	keys := []objKey{key}
+	if o := st.Origin; o != nil && o.Signed() {
+		sk := objKey{o.DNSSEC.Sigs, o.DNSSEC.SigSize}
+		if !x.whole(sk) && !x.short[sk] {
+			err := x.sigs(ctx, seq, sk, after, false)
+			if errors.Is(err, replay.ErrBudget) {
+				*page = fmt.Sprintf("%s%d:%x:%d", sigsPage, seq, sk.data, sk.size)
+			}
+			if err != nil {
+				return false, err
+			}
+		}
+		keys = append(keys, sk)
+	}
+	for _, k := range keys {
+		for i := uint64(0); i < zonerec.Pieces(k.size); i++ {
+			if id, ok := x.pieces[k][i]; ok {
+				after = append(after, id)
+			}
 		}
 	}
 	if err := x.w.Emit(bmodule.ReplayObject{Txid: o.Txid, BEEF: beef, Kind: replay.KindToken, After: after}); err != nil {
@@ -473,16 +585,68 @@ func (x *chainWalk) whole(k objKey) bool {
 	return true
 }
 
+// pageOf reads a page that names an object: its question's kind, and the
+// rest.
+func pageOf(page string) (kind, at string, ok bool) {
+	if at, ok := strings.CutPrefix(page, leavesPage); ok {
+		return KindLeaves, at, true
+	}
+	if at, ok := strings.CutPrefix(page, sigsPage); ok {
+		return KindSigs, at, true
+	}
+	return "", "", false
+}
+
 // leaves asks the peer for the leaves of its state at seq and answers each
 // piece this host does not hold, as the peer gave it, after the objects
-// after. key is the object the state commits to. whole is false, with a gap counted, when the object
-// is then neither held nor answered whole.
+// after. key is the object the state commits to. whole is false, with a gap
+// counted, when the object is then neither held nor answered whole.
 func (x *chainWalk) leaves(ctx context.Context, seq uint64, key objKey, after []chainhash.Hash) (whole bool, err error) {
-	outs, err := x.w.Ask(ctx, zonerec.LookupService, map[string]string{"kind": KindLeaves, "zone": x.zone, "seq": strconv.FormatUint(seq, 10)})
+	what := fmt.Sprintf("%s: the leaves of the state at seq %d", x.name, seq)
+	why, err := x.object(ctx, KindLeaves, what, seq, key, after, false)
 	if err != nil {
 		return false, err
 	}
-	what := fmt.Sprintf("%s: the leaves of the state at seq %d", x.name, seq)
+	if why != "" {
+		x.w.Gap(why + "; the chain waits for the next walk")
+		return false, nil
+	}
+	return true, nil
+}
+
+// sigs is leaves for a signed origin state's signatures object, key: the
+// pieces of it this host does not hold, as the peer gave them, after the
+// objects after. Admission does not need the object, so one the peer does
+// not answer whole is noted, not counted as a gap, and the state's token is
+// answered all the same. With now, for a state the host keeps, a piece is
+// answered only when the rules admit it now (heal).
+func (x *chainWalk) sigs(ctx context.Context, seq uint64, key objKey, after []chainhash.Hash, now bool) error {
+	what := fmt.Sprintf("%s: the signatures object of the state at seq %d", x.name, seq)
+	why, err := x.object(ctx, KindSigs, what, seq, key, after, now)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		if x.short == nil {
+			x.short = map[objKey]bool{}
+		}
+		x.short[key] = true
+		x.w.Note(why + "; its state is answered without it")
+	}
+	return nil
+}
+
+// object asks the peer the question kind (leaves or sigs) of its state at
+// seq and answers each piece of key this host does not hold, as the peer
+// gave it, after the objects after. why is "" when the object is then held
+// or answered whole, and otherwise says why not; what names the object. A
+// piece is answered when the rules admit it, or, unless now, would once
+// what the same answer carries before it is admitted.
+func (x *chainWalk) object(ctx context.Context, kind, what string, seq uint64, key objKey, after []chainhash.Hash, now bool) (why string, err error) {
+	outs, err := x.w.Ask(ctx, zonerec.LookupService, map[string]string{"kind": kind, "zone": x.zone, "seq": strconv.FormatUint(seq, 10)})
+	if err != nil {
+		return "", err
+	}
 	for _, o := range outs {
 		p, err := pieceOf(o.Tx, transaction.Outpoint{Txid: o.Txid, Index: o.Vout})
 		if err != nil || p.Zone != x.c.zone {
@@ -497,23 +661,20 @@ func (x *chainWalk) leaves(ctx context.Context, seq uint64, key objKey, after []
 		}
 		piece := fmt.Sprintf("%s: piece %d (%s)", what, p.Index, o.Txid)
 		if x.w.Sent(o.Txid) {
-			x.w.Gap(piece + " was offered and is not held; the chain waits for the next walk")
-			return false, nil
+			return piece + " was offered and is not held", nil
 		}
 		wanted, err := x.w.Wanted(ctx, o.Txid)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if !wanted {
-			x.w.Gap(piece + ": the topic applied it and the index does not hold it")
-			return false, nil
+			return piece + ": the topic applied it and the index does not hold it", nil
 		}
-		if err := x.s.admissible(ctx, x.c, o.BEEF, true); err != nil {
-			x.w.Gap(fmt.Sprintf("%s breaks the topic's rules here (%s): %v", piece, zonerec.Reason(err), err))
-			return false, nil
+		if err := x.s.admissible(ctx, x.c, o.BEEF, !now); err != nil {
+			return fmt.Sprintf("%s breaks the topic's rules here (%s): %v", piece, zonerec.Reason(err), err), nil
 		}
 		if err := x.w.Emit(bmodule.ReplayObject{Txid: o.Txid, BEEF: o.BEEF, Kind: string(zonerec.KindLeaves), After: after}); err != nil {
-			return false, err
+			return "", err
 		}
 		if x.pieces[k] == nil {
 			x.pieces[k] = map[uint64]chainhash.Hash{}
@@ -521,10 +682,9 @@ func (x *chainWalk) leaves(ctx context.Context, seq uint64, key objKey, after []
 		x.pieces[k][p.Index] = o.Txid
 	}
 	if !x.whole(key) {
-		x.w.Gap(what + ": the peer does not answer the whole object")
-		return false, nil
+		return what + ": the peer does not answer the whole object", nil
 	}
-	return true, nil
+	return "", nil
 }
 
 // ---- phases 2 and 3: the live records

@@ -276,9 +276,12 @@ signed without the guard. `bdns show` exits 5 on a marked latest state.
 
 A state with a critical extension of a kind the host does not know is
 also admitted and marked, and so is every state after it. The one kind
-defined is 1, `signed`, of a signed origin state (spec section 6.1); this
-version's host and renderer do not know it yet, so a signed state stops
-its chain at them, and `bdns` writes none.
+defined is 1, `signed`, of a signed origin state (spec section 6.1). This
+version's host knows it: a signed state is checked as any other and is
+not marked for the extension. A host's `renderable` does not mean the
+signatures were verified (spec section 6.1). This version's renderer does
+not know kind 1 yet, so a signed state stops its chain there, and `bdns`
+writes none.
 
 ### 4.6 Not a verdict
 
@@ -320,7 +323,7 @@ Each of these is a to-do or a seam. None has a date.
 
 | Gap | State |
 | --- | --- |
-| DNSSEC | not built past the codec. The codec reads and writes a signed origin state and its signatures object (spec section 6.1), and a host holds the object's pieces. A signed chain needs every host that carries it on version 3 first: a version 2 host keeps the object's pieces loose, fills its 256 with them and stops the chain (spec section 6.1). The renderer does not sign or verify, an origin's `signing` field is reserved and must be empty, and no DNSSEC type can be a leaf. `bdns import` leaves RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY out. DS records for a delegated child can be published |
+| DNSSEC | not built past the codec and the host. The codec reads and writes a signed origin state and its signatures object (spec section 6.1). A host knows kind 1: it admits and checks a signed state as any other, holds the object's pieces, answers them (`sigs`) and replays them, but does not need them to admit the state. A signed chain needs every host that carries it on version 3 first: a version 2 host keeps the object's pieces loose, fills its 256 with them and stops the chain (spec section 6.1). The renderer does not know kind 1, so it renders nothing at or after a signed state, and does not sign or verify; an origin's `signing` field is reserved and must be empty, and no DNSSEC type can be a leaf. `bdns import` leaves RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY out. DS records for a delegated child can be published |
 | a change of owner | the record rules admit a state that names a new owner, signed by the owner before. The `bdns` command has no command that writes one |
 | the recovery key | `-recovery` records the SHA-256 of a key in an origin. A host only checks that it stays the same. Nothing uses it to replace a lost owner key |
 | a lost key | a lost wallet cannot write its chains again, and a lost guard key cannot change a protected name or the guard again. Back both up |

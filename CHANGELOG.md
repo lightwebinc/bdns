@@ -15,6 +15,21 @@ until 1.0, a minor release may change the configuration.
   RRSIG's key tag names a key of key 19. New refusal labels `soa`,
   `set`, `nsec`, `rrsig` and `key-tag`. Golden vectors `signatures` and
   `origin_signed_sigs`, with real RRSIGs.
+- Hosts know kind 1, `signed`, in an origin state (spec sections 6.1
+  and 12.5): a signed state no longer stops its chain on a host. It is
+  admitted with checks C2 to C7 and the guard check, as any other, and
+  is renderable unless one marks it. A host's `renderable` does not
+  mean the signatures were verified: a server of the zone verifies the
+  object itself. Admission does not need the
+  signatures object. Kind 1 in a record set state, and any other
+  critical kind, still stop the chain (`zonerec.HostKnows`,
+  `State.HostStops`). The renderer does not know kind 1 yet.
+- The lookup question `sigs`: a signed origin state's signatures
+  object, its pieces in order, as `leaves` answers the leaves object,
+  which is unchanged. Ordered replay takes a signed state's signatures
+  pieces before its token; a peer that does not answer them whole is
+  noted, not a gap. A later walk asks again for the objects of kept
+  signed states that lack them, and takes the pieces rule 10 admits.
 
 ### Changed
 

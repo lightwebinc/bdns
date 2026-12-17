@@ -90,6 +90,15 @@ func TestSignedRoundTrip(t *testing.T) {
 	if _, stop := got.UnknownCritical(func(k uint64) bool { return k == ExtSigned }); stop {
 		t.Fatal("kind 1 stops a reader that knows it")
 	}
+	// A host knows kind 1 in an origin state, and no other kind, nor kind 1
+	// in a record set state.
+	st := &State{Chain: ChainOrigin, Origin: got}
+	if _, stop := st.HostStops(); stop {
+		t.Fatal("a signed state stops its chain on a host")
+	}
+	if HostKnows(ChainRecordSet, ExtSigned) || HostKnows(ChainOrigin, 9) || !HostKnows(ChainOrigin, ExtSigned) {
+		t.Fatal("HostKnows")
+	}
 	// Unsigned again: the state is the plain origin's bytes.
 	plain, _ := origin(t)
 	got.SetDNSSEC(nil)
