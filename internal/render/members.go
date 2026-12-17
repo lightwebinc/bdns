@@ -73,15 +73,17 @@ func rulesOf(answer []*zonerec.Leaf) (rest []*zonerec.Leaf, rules []rule) {
 // those left out.
 func written(answer []*zonerec.Leaf, domain string) (rest []*zonerec.Leaf, rules []rule, kept []*zonerec.Leaf, skipped []Skipped) {
 	rest, rules = rulesOf(answer)
-	kept, skipped = Fit(withoutCutBindings(rest), domain)
+	kept, skipped = Fit(withoutChildLeaves(rest), domain)
 	return rest, rules, kept, skipped
 }
 
-// withoutCutBindings is leaves less each binding of a cut's name,
-// _bweb.<cut> TXT: C5 lets it through in a signed origin only (spec
-// section 8, rule 7), for the child zone. The parent zone never serves it
-// and the signer never signs it there; the child zone reads it from rest.
-func withoutCutBindings(leaves []*zonerec.Leaf) []*zonerec.Leaf {
+// withoutChildLeaves is leaves less what C5 lets through at a cut in a
+// signed origin for the child zone alone (spec section 8): each binding of
+// a cut's name, _bweb.<cut> TXT (rule 7), and each cut's keys, a DNSKEY
+// leaf at the cut's own name (rule 8). The parent zone never serves them
+// and the signer never signs them there; the child zone reads them from
+// rest.
+func withoutChildLeaves(leaves []*zonerec.Leaf) []*zonerec.Leaf {
 	cuts := map[string]bool{}
 	for _, l := range leaves {
 		if l.Type == zonerec.TypeNS && len(l.Name) > 0 {
@@ -94,6 +96,9 @@ func withoutCutBindings(leaves []*zonerec.Leaf) []*zonerec.Leaf {
 	out := make([]*zonerec.Leaf, 0, len(leaves))
 	for _, l := range leaves {
 		if l.IsCutBinding(1) && cuts[string(l.Name[1:].KeyPrefix())] {
+			continue
+		}
+		if l.Type == zonerec.TypeDNSKEY && len(l.Name) > 0 && cuts[string(l.Name.KeyPrefix())] {
 			continue
 		}
 		out = append(out, l)

@@ -195,6 +195,8 @@ func (z *Zone) sets() (signed []*set, cuts map[string][]uint16, names map[string
 			continue // the binding of the cut's name: the child zone's (spec C5 rule 7)
 		case at && l.Type == zonerec.TypeNS:
 			continue // the delegation is the child's to sign
+		case at && l.Type == zonerec.TypeDNSKEY:
+			continue // the cut's keys: the child zone's (spec C5 rule 8)
 		case at && l.Type == zonerec.TypeDS:
 			k := string(l.Name.KeyPrefix())
 			cuts[k] = append(cuts[k], zonerec.TypeDS)

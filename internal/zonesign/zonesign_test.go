@@ -3,6 +3,7 @@ package zonesign
 import (
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -259,6 +260,54 @@ func TestCutBinding(t *testing.T) {
 	zonerec.SortLeaves(direct.Leaves)
 	if _, err := Sign(direct); !errors.Is(err, ErrZone) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A cut's keys (spec C5 rule 8), a DNSKEY leaf at the cut's own name, are
+// the child zone's: Written leaves them out and Sign, given them, skips
+// them, so the parent signs no DNSKEY at the cut and its NSEC there names
+// NS and DS alone.
+func TestCutKeys(t *testing.T) {
+	ksk, zsk := testKey(t, 1, dnskey.KSK, 1), testKey(t, 2, dnskey.ZSK, 1)
+	other := testKey(t, 3, dnskey.ZSK, 1)
+	keys := leaf(t, "www", "3600", "DNSKEY", fmt.Sprintf("256 3 14 %s", other.DNSKEY.PublicKey))
+	ls := append(answer(t), keys)
+	zonerec.SortLeaves(ls)
+	if err := zonerec.CheckSignedAnswer(ls); err != nil {
+		t.Fatal(err)
+	}
+	z := zone(t, ls, ksk, zsk)
+	for _, l := range z.Leaves {
+		if l.Type == zonerec.TypeDNSKEY {
+			t.Fatal("Written keeps the cut's keys")
+		}
+	}
+	direct := zone(t, answer(t), ksk, zsk)
+	direct.Leaves = append(append([]*zonerec.Leaf{}, direct.Leaves...), keys)
+	zonerec.SortLeaves(direct.Leaves)
+	for _, z := range []*Zone{z, direct} {
+		s := mustSign(t, z)
+		for _, x := range s.Sets {
+			if x.Name.String() == "www" && x.Type == zonerec.TypeDNSKEY {
+				t.Fatal("the cut's keys are signed")
+			}
+		}
+		for _, d := range s.Denial {
+			if d.Name.String() != "www" {
+				continue
+			}
+			h := dns.RR_Header{Name: "www.example.com.", Rrtype: dns.TypeNSEC, Class: dns.ClassINET, Rdlength: uint16(len(d.NSEC))} //nolint:gosec // short
+			rr, _, err := dns.UnpackRRWithHeader(h, d.NSEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if nsec := rr.(*dns.NSEC); fmt.Sprint(nsec.TypeBitMap) != fmt.Sprint([]uint16{dns.TypeNS, dns.TypeDS, dns.TypeRRSIG, dns.TypeNSEC}) {
+				t.Fatalf("the NSEC at the cut: %s", nsec)
+			}
+		}
+	}
+	if err := validate(t, z, mustSign(t, z), now); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -367,11 +367,25 @@ The binding is the child zone's: it is not served or signed in yours.
 grant -origin example.com -drop shop`.
 
 When several operators carry the zone, each one's server signs its own
-copy of the child zone with its own keys. Name every operator's DS in the
-one `bdns cut`, a `-ds` for each, since `cut` replaces the DS set. That
-lets each operator's keys validate from your zone, but a resolver that
-mixes two operators' answers can still find them bogus
-([render.md](render.md) section 10.1, "Several operators").
+copy of the child zone with its own keys. For every answer to validate
+whichever server a resolver asks, every copy must carry every operator's
+zone-signing key. Once the cut has its member rule, name them all in one
+`bdns cut`: a `-ds` for each operator's key-signing key, and a `-dnskey`
+for each operator's zone-signing key (flags 256; every operator uses a
+separate key-signing and zone-signing key, P-384):
+
+```console
+$ bdns cut -ds "<A's DS>" -ds "<B's DS>" -dnskey "<A's ZSK>" -dnskey "<B's ZSK>" shop ns.shop ns.operator-b.example.
+```
+
+Each operator's renderer writes the keys into its child zone, and its
+server keeps them beside its own under the `bdns-multi` template. A later
+`bdns cut` without `-dnskey` keeps the keys; `-dnskey none` clears them.
+Each operator gives you its two records, and you run `bdns cut` again
+whenever one of them adds, rolls or drops a key: [render.md](render.md)
+section 10.1, "Several operators", has the order of the steps and the
+waits between them. Under a guard each such change needs `-guard`. One
+operator needs no `-dnskey`, and its server rolls its own keys.
 
 The NS at the apex names the servers that answer your zone. The apex is
 delegated to them by the parent zone, at your registrar, as for any DNS

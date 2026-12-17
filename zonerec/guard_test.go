@@ -159,13 +159,19 @@ func nsAt(name zonerec.Name, host string) *zonerec.Leaf {
 	return &zonerec.Leaf{Name: name, Type: zonerec.TypeNS, TTL: 3600, Data: []zonerec.Data{{zonerec.Abs(host, "example", "net")}}}
 }
 
+// keysAt is a cut's keys at name: one ZSK, its key filled with b.
+func keysAt(name zonerec.Name, b byte) *zonerec.Leaf {
+	return &zonerec.Leaf{Name: name, Type: zonerec.TypeDNSKEY, TTL: 3600,
+		Data: []zonerec.Data{{zonerec.Raw(append([]byte{1, 0, 3, 14}, bytes.Repeat([]byte{b}, 96)...))}}}
+}
+
 func dsAt(name zonerec.Name, b byte) *zonerec.Leaf {
 	return &zonerec.Leaf{Name: name, Type: zonerec.TypeDS, TTL: 3600,
 		Data: []zonerec.Data{{zonerec.Raw(append([]byte{0x30, 0x39, 14, 4}, bytes.Repeat([]byte{b}, 48)...))}}}
 }
 
-// Every NS and DS leaf is protected whatever the state, at the apex or
-// below it; glue depends on the NS beside it (TestProtectedIn), and other
+// Every NS, DS and DNSKEY leaf is protected whatever the state, at the apex
+// or below it; glue depends on the NS beside it (TestProtectedIn), and other
 // leaves of a cut are not protected.
 func TestProtectedDelegation(t *testing.T) {
 	shop := zonerec.Name{"shop"}
@@ -177,6 +183,7 @@ func TestProtectedDelegation(t *testing.T) {
 		{dsAt(nil, 1), true},
 		{nsAt(shop, "ns1"), true},
 		{dsAt(shop, 1), true},
+		{keysAt(shop, 1), true},
 		{nsAt(zonerec.Name{"a", "shop"}, "ns2"), true},
 		{zonetest.A(zonerec.Name{"ns", "shop"}, 9), false},
 		{zonetest.A(zonerec.Name{"www"}, 1), false},
@@ -404,11 +411,13 @@ func FuzzChangesProtectedDelegation(f *testing.F) {
 			}
 			return out
 		}
-		deleg := func(l *zonerec.Leaf) bool { return l.Type == zonerec.TypeNS || l.Type == zonerec.TypeDS }
+		deleg := func(l *zonerec.Leaf) bool {
+			return l.Type == zonerec.TypeNS || l.Type == zonerec.TypeDS || l.Type == zonerec.TypeDNSKEY
+		}
 		g := []byte{2}
 		got := zonerec.ChangesProtected(g, a, g, b)
 		if !slices.EqualFunc(pick(a, deleg), pick(b, deleg), bytes.Equal) && !got {
-			t.Fatal("an NS or DS change is not a protected change")
+			t.Fatal("an NS, DS or DNSKEY change is not a protected change")
 		}
 		targets := map[string]bool{}
 		for _, ls := range [][]*zonerec.Leaf{a, b} {

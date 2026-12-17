@@ -19,7 +19,8 @@ import (
 
 // childKnotConf is docs/render.md section 10's configuration, with the
 // test's port: the bdns-presigned template for the signed parent and the
-// bdns-child template, with its P-384 policy, for the child zone.
+// bdns-child and bdns-multi templates, with their P-384 policies, for the
+// child zones.
 const childKnotConf = `server:
     listen: 0.0.0.0@5353
 
@@ -33,6 +34,18 @@ policy:
     nsec3: off
     rrsig-lifetime: 56d
     rrsig-refresh: 35d
+    dnskey-management: incremental
+    delete-delay: 14d
+  - id: bdns-multi
+    algorithm: ecdsap384sha384
+    nsec3: off
+    rrsig-lifetime: 56d
+    rrsig-refresh: 35d
+    dnskey-ttl: 3600
+    zsk-lifetime: 0
+    dnskey-management: incremental
+    delete-delay: 14d
+    cds-cdnskey-publish: none
 
 template:
   - id: bdns
@@ -58,12 +71,21 @@ template:
     serial-policy: unixtime
     dnssec-signing: on
     dnssec-policy: bdns-child
+  - id: bdns-multi
+    storage: /zones
+    file: "%s.zone"
+    zonefile-load: difference-no-serial
+    zonefile-sync: -1
+    journal-content: all
+    serial-policy: unixtime
+    dnssec-signing: on
+    dnssec-policy: bdns-multi
 
 zone:
   - domain: bdns.catalog.invalid
     template: bdns
     catalog-role: interpret
-    catalog-template: [ bdns, bdns-presigned, bdns-child ]
+    catalog-template: [ bdns, bdns-presigned, bdns-child, bdns-multi ]
 `
 
 // A child zone with a member, end to end, against Knot DNS 3.6.2 and a

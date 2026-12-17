@@ -3,6 +3,50 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Added
+
+- A child zone signed by several operators validates whichever operator
+  answers (RFC 8901 model 2). The cut's keys, a DNSKEY leaf of ZSKs at a
+  cut of a signed origin (spec section 8, C5 rule 8), name every
+  operator's ZSK; `bdns cut -dnskey` (repeated) writes them, of TTL
+  3600, once the cut has its member rule. A cut without `-dnskey` keeps
+  them, `-dnskey none` clears them. Each renderer writes them into its
+  child zone's DNSKEY set and never into the parent; `bdns sign` never
+  signs them there.
+- Catalog group and Knot DNS template `bdns-multi` (render.md section
+  10.1): a child zone whose cut carries keys is in it, under a policy
+  that rolls no ZSK on its own (`zsk-lifetime: 0`), publishes no CDS
+  (`cds-cdnskey-publish: none`) and sets `dnskey-ttl: 3600`. Add it to
+  every operator's Knot DNS before publishing keys. A child zone without
+  keys stays in `bdns-child`, which keeps its automatic ZSK roll.
+
+### Changed
+
+- The `bdns-child` policy, as well as `bdns-multi`, sets
+  `dnskey-management: incremental` and `delete-delay: 14d` (render.md
+  section 10.1): Knot DNS reloads a member's file before it applies a
+  catalog group change, so under `full` a child moving to `bdns-multi`
+  dropped the keys it was moved for until the next reload. Knot DNS
+  refuses `incremental` without `delete-delay`. A child of one operator
+  has no DNSKEY in its file, so it serves as before. Update every
+  operator's `bdns-child` policy. Proven against Knot DNS 3.6.2 with
+  `scripts/knot-multisigner-check.sh`.
+
+### Security
+
+- The guard protects DNSKEY leaves, the cut's keys, as it does NS and DS
+  (spec section 5.1): a thief of the owner's key alone could otherwise
+  add a ZSK of his own to every operator's DNSKEY set.
+
+### Upgrading
+
+- Check C3 lets the cut's keys through in a signed origin: ZSKs of
+  algorithm 14, beside DS of algorithm 14 alone. A host of 0.16.1 or
+  before marks such a state `renderer-type`: upgrade every host that
+  carries a signed origin before publishing them.
+
 ## 0.16.2 - 2026-12-17
 
 ### Changed
