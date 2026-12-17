@@ -3,6 +3,17 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Changed
+
+- bcommon v0.52.2 (was v0.52.0). v0.52.1 reads a wallet's answer to a
+  send by its status, not by the absence of an error; v0.52.2 has
+  `walletfund` wait for a chain view that has not indexed a payment's
+  block yet. bdns calls neither path today (`fund -pay` takes the BEEF
+  the wallet answers, `withdraw` hands a payment over); the pin keeps
+  bdns on the release the other applications build with.
+
 ## 0.16.1 - 2026-12-17
 
 ### Security
