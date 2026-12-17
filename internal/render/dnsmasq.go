@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/netip"
 	"path/filepath"
@@ -94,8 +95,21 @@ func (d *Dnsmasq) Reconcile(zones []ZoneConfig) error {
 	return nil
 }
 
+// ErrSignedHosts is a signed zone given to the dnsmasq back end: a hosts
+// file holds no signature, so the zone would be served unsigned under its
+// DS. It is not written, and a hosts file written for it before is
+// removed.
+var ErrSignedHosts = errors.New("a signed zone is not written to a hosts file: dnsmasq cannot serve its signatures, and validating resolvers would refuse the unsigned answers; use the knot back end for it")
+
 // Render writes the zone's hosts file when it differs from the one there.
+// A signed zone is refused (ErrSignedHosts) and its hosts file removed.
 func (d *Dnsmasq) Render(z *Zone) error {
+	if z.DNSSEC != nil {
+		if err := d.Remove(z.Domain); err != nil {
+			return errors.Join(ErrSignedHosts, err)
+		}
+		return ErrSignedHosts
+	}
 	file, skipped := HostsFile(z)
 	d.skipped(z.Domain, skipped)
 	_, err := writeFile(d.path(z.Domain), file, "#", z.Domain)

@@ -105,6 +105,14 @@ type zone struct {
 	stopped <-chan struct{}
 	// mstate is what the members phase keeps between passes.
 	mstate *memberState
+	// sigs is the signatures object last read for the zone's signed origin
+	// state, and signed what verifying it gave (or err), for the origin and
+	// record set tokens in signedFor: the same inputs verify alike.
+	sigs      *zonerec.Sigs
+	sigsOf    [32]byte
+	signedFor string
+	signed    *Signed
+	signedErr error
 }
 
 // New is a renderer over c, with a back end for each c names and the
@@ -323,14 +331,19 @@ func (r *Renderer) askFor(ctx context.Context, z *zone) bool {
 type view struct {
 	tip    *chainread.Seen
 	leaves []*zonerec.Leaf
+	// rd is the chain's reader and at the index of tip in it. mu guards
+	// rd's use after the read (the zones over one record set share the
+	// view), and keep, the leaves objects read in this pass.
+	rd   *chainread.Reader
+	at   int
+	mu   sync.Mutex
+	keep [][32]byte
 	// passed is whether a later state was passed over, unmined and past
 	// its lapse.
 	passed bool
 	reason string
 	err    error
 }
-
-func unknown(uint64) bool { return false }
 
 // read reads the chain id from the first host that answers it, verified
 // from seq 0, and picks the latest state believed: one known mined, or an
@@ -412,14 +425,16 @@ func (r *Renderer) believe(ctx context.Context, rd *chainread.Reader) *view {
 		return v
 	}
 	// An unknown critical extension stops the chain, not the state: no
-	// state at or after it is rendered by this version.
+	// state at or after it is rendered by this version. This version knows
+	// kind 1, signed, in an origin state (spec section 6.1), as a host does.
 	for _, s := range rd.Chain[:i+1] {
-		if kind, critical := s.St.UnknownCritical(unknown); critical {
+		if kind, critical := s.St.HostStops(); critical {
 			v.reason, v.err = ReasonCritical, fmt.Errorf("the state at seq %d has a critical extension of kind %d that this version does not know", s.St.Seq(), kind)
 			return v
 		}
 	}
-	v.tip = rd.Chain[i]
+	v.tip, v.rd, v.at = rd.Chain[i], rd, i
+	v.keep = [][32]byte{v.tip.St.Data()}
 	leaves, err := rd.Leaves(ctx, v.tip)
 	if err != nil {
 		var ve *chainread.VerifyError
@@ -453,7 +468,6 @@ func (r *Renderer) believe(ctx context.Context, rd *chainread.Reader) *view {
 		v.err = fmt.Errorf("%s: %w", rd.Host, err)
 		return v
 	}
-	rd.Forget(v.tip.St.Data())
 	v.leaves = leaves
 	return v
 }
@@ -467,6 +481,9 @@ type verdict struct {
 	skipped []Skipped
 	origin  *view
 	set     *view
+	// paired is the record set state rendered: the set view's tip, or for
+	// a signed origin the state it covers (spec section 6.1).
+	paired *chainread.Seen
 	// base is the record set the origin's state names, in hex, or "".
 	base string
 	// answer is what the origin answers, member rules taken out, and rules
@@ -571,7 +588,10 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 	}
 	sv := chain(o.Base)
 	out.set = sv
-	if sv.reason != "" {
+	// A signed origin renders the state it covers whatever the record set's
+	// latest state fails: that one is not rendered either way.
+	pairs := o.Signed() && sv.reason == ReasonCheck && sv.rd != nil
+	if sv.reason != "" && !pairs {
 		out.reason, out.err = sv.reason, fmt.Errorf("the record set %s: %w", base, sv.err)
 		if sv.reason == ReasonNoChain {
 			out.reason = ReasonNoRecordSet
@@ -592,16 +612,36 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 		out.reason, out.err = ReasonNotAccepted, fmt.Errorf("the record set's state at seq %d does not list the origin's commitment", s.Seq)
 		return out
 	}
-	answer, err := zonerec.Answer(sv.leaves, ov.leaves, z.cfg.id)
+	// A signed origin renders the record set state it covers, and no
+	// other: until the next signed state arrives the zone answers that
+	// state whole, never a later one unsigned (spec section 6.1).
+	out.paired = sv.tip
+	setLeaves := sv.leaves
+	if o.Signed() {
+		paired, leaves, reason, err := covered(ctx, sv, o)
+		if err != nil {
+			out.reason, out.err = reason, fmt.Errorf("the record set %s: %w", base, err)
+			return out
+		}
+		out.paired, setLeaves = paired, leaves
+		if reason, err := r.checkPaired(z, o, paired); err != nil {
+			out.reason, out.err = reason, err
+			return out
+		}
+	}
+	// Origin.Answer: in a signed origin a member rule at a cut is the child
+	// zone's (spec section 6.1, "At a cut").
+	answer, err := o.Answer(setLeaves, ov.leaves)
 	if err != nil {
 		label := zonerec.Reason(err)
 		out.reason, out.err = ReasonCheck, fmt.Errorf("what the origin answers is refused by check %s (%s): %w", chainread.CheckNumber(label), label, err)
 		return out
 	}
 	// The rendered serial rises with either chain (spec section 6).
-	serial := uint64(o.Serial) + s.Seq
+	seq := out.paired.St.Seq()
+	serial := uint64(o.Serial) + seq
 	if serial > zonerec.MaxSerial {
-		out.reason, out.err = ReasonSerial, fmt.Errorf("the origin's serial %d and the record set's seq %d pass %d", o.Serial, s.Seq, uint64(zonerec.MaxSerial))
+		out.reason, out.err = ReasonSerial, fmt.Errorf("the origin's serial %d and the record set's seq %d pass %d", o.Serial, seq, uint64(zonerec.MaxSerial))
 		return out
 	}
 	var kept []*zonerec.Leaf
@@ -609,7 +649,146 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 	out.answer, out.rules, kept, skipped = written(answer, z.cfg.Domain)
 	out.zone = &Zone{Domain: z.cfg.Domain, Origin: z.cfg.id, Serial: uint32(serial), SOA: z.cfg.SOA, Leaves: kept}
 	out.skipped = skipped
+	if o.Signed() {
+		signed, reason, err := r.signedZone(ctx, z, ov.tip, out.paired, kept, uint32(serial))
+		if err != nil {
+			out.reason, out.err, out.zone = reason, err, nil
+			return out
+		}
+		out.zone.DNSSEC = signed
+		// A name with a member rule in a signed origin is a cut's: its
+		// records are the child zone's, not this zone's, and this version
+		// writes no child zone (docs/render.md section 10).
+		names := make([]string, 0, len(out.rules))
+		for _, ru := range out.rules {
+			names = append(names, ru.name.String())
+		}
+		line := ""
+		if len(names) > 0 {
+			line = fmt.Sprintf("zone %s: signed: the member names %s are cuts, whose child zones this version does not write; the delegation (NS, DS, glue) is written", z.cfg.Domain, strings.Join(names, ", "))
+		}
+		r.logOnce("child "+z.cfg.Domain, line)
+		out.rules = nil
+	}
 	return out
+}
+
+// checkPaired holds the record set state a signed origin renders, when it
+// is not the latest, to what the latest is held to: the refusal list's
+// keys (its genesis and owner), and that it lists the origin's commitment.
+// A signed origin never serves a state that did not accept the origin or
+// that the operator refuses.
+func (r *Renderer) checkPaired(z *zone, o *zonerec.Origin, paired *chainread.Seen) (string, error) {
+	s := paired.St.Set
+	if s == nil {
+		return ReasonNoRecordSet, errors.New("the state the signed origin state covers is not a record set's")
+	}
+	if entry, ok := r.refused(z, s.Genesis, s.Owner); ok {
+		return ReasonRefused, fmt.Errorf("the refusal list names %s (the record set state the signed origin state covers, seq %d)", entry, s.Seq)
+	}
+	if !o.AnswersWith(s) {
+		return ReasonNotAccepted, fmt.Errorf("the record set's state at seq %d, which the signed origin state covers, does not list the origin's commitment", s.Seq)
+	}
+	return "", nil
+}
+
+// covered is the record set state a signed origin state covers (key 22)
+// and its leaves, held as the tip is: among the states this renderer
+// believes, its leaves passing checks C1 to C7 and the guard check. A
+// state it cannot find, or one passed over at its lapse, is ReasonDNSSEC:
+// the signed state is not rendered.
+func covered(ctx context.Context, sv *view, o *zonerec.Origin) (*chainread.Seen, []*zonerec.Leaf, string, error) {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	d := o.DNSSEC
+	for i, st := range sv.rd.Chain {
+		if [32]byte(*st.Tx.TxID()) != d.CoversTxid || st.Vout != d.CoversVout {
+			continue
+		}
+		if i > sv.at {
+			return nil, nil, ReasonDNSSEC, fmt.Errorf("the signed origin state covers the state at seq %d, which is unmined and past its lapse", st.St.Seq())
+		}
+		if i == sv.at {
+			if sv.reason != "" {
+				return nil, nil, sv.reason, sv.err
+			}
+			return st, sv.leaves, "", nil
+		}
+		leaves, err := sv.rd.Leaves(ctx, st)
+		if err == nil {
+			err = sv.rd.Guard(ctx, i)
+		}
+		if err != nil {
+			var ce *chainread.CheckError
+			var ge *chainread.GuardError
+			var ve *chainread.VerifyError
+			switch {
+			case errors.As(err, &ce), errors.As(err, &ge):
+				return nil, nil, ReasonCheck, fmt.Errorf("the state the signed origin state covers: %w", err)
+			case errors.As(err, &ve):
+				return nil, nil, ReasonVerify, err
+			}
+			return nil, nil, ReasonUnreachable, err
+		}
+		sv.keep = append(sv.keep, st.St.Data())
+		return st, leaves, "", nil
+	}
+	return nil, nil, ReasonDNSSEC, fmt.Errorf("the signed origin state covers %s.%d, which is not a state of the record set's chain", chainhashString(d.CoversTxid), d.CoversVout)
+}
+
+// signedZone reads a signed origin state's signatures object from the
+// first host that answers it whole, and verifies it over what the zone
+// writes for the covered state (VerifySigned). Neither is taken on a
+// host's word: the object is held to the state's keys 20 and 21, and
+// every RRSIG is verified here. A verdict is kept for the same origin and
+// record set states, so a pass that changes nothing verifies nothing.
+func (r *Renderer) signedZone(ctx context.Context, z *zone, ot, paired *chainread.Seen, kept []*zonerec.Leaf, serial uint32) (*Signed, string, error) {
+	o := ot.St.Origin
+	key := ot.Outpoint().String() + " " + paired.Outpoint().String()
+	if key == z.signedFor {
+		if z.signedErr != nil {
+			return nil, ReasonDNSSEC, z.signedErr
+		}
+		return z.signed, "", nil
+	}
+	if z.sigs == nil || z.sigsOf != o.DNSSEC.Sigs {
+		z.sigs = nil
+		var errs []error
+		for _, host := range r.cfg.Hosts {
+			s, err := chainread.Sigs(ctx, host, z.cfg.id, ot)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", host, err))
+				continue
+			}
+			if s != nil {
+				z.sigs = s
+				break
+			}
+		}
+		if z.sigs == nil {
+			err := fmt.Errorf("no host answers the signatures object of the origin state at seq %d whole", ot.St.Seq())
+			if len(errs) > 0 {
+				err = fmt.Errorf("%w: %w", err, errors.Join(errs...))
+			}
+			return nil, ReasonNoSigs, err
+		}
+		z.sigsOf = o.DNSSEC.Sigs
+	}
+	z.signedFor = key
+	z.signed, z.signedErr = VerifySigned(z.cfg.Domain, o.DNSSEC.DNSKEYs, z.sigs, kept, serial)
+	if z.signedErr != nil {
+		z.signedErr = fmt.Errorf("the origin state at seq %d: %w", ot.St.Seq(), z.signedErr)
+		return nil, ReasonDNSSEC, z.signedErr
+	}
+	return z.signed, "", nil
+}
+
+func chainhashString(h [32]byte) string {
+	b := make([]byte, 32)
+	for i := range h {
+		b[31-i] = h[i]
+	}
+	return hex.EncodeToString(b)
 }
 
 // Pass reads, judges and writes every zone once, then flushes the back
@@ -661,6 +840,12 @@ func (r *Renderer) Pass(ctx context.Context) (asked bool) {
 		}()
 	}
 	wg.Wait()
+	// A reader keeps only the leaves objects this pass rendered from.
+	for _, rd := range p.views {
+		if v := rd.v; v != nil && v.rd != nil {
+			v.rd.Forget(v.keep...)
+		}
+	}
 	if ctx.Err() != nil {
 		return asked // stopped mid-read: nothing is concluded
 	}
@@ -712,7 +897,7 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 			}
 		}
 	case "":
-		ot, st := v.origin.tip, v.set.tip
+		ot, st := v.origin.tip, v.paired
 		state = ot.Tx.TxID().String() + " " + st.Tx.TxID().String()
 		if v.members != nil {
 			// What the members answer changes without a new state.
@@ -742,11 +927,22 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 		r.reportMembers(domain, v.members)
 	}
 	if v.reason == "" && state != z.state {
-		ot, st := v.origin.tip, v.set.tip
+		ot, st := v.origin.tip, v.paired
 		r.Metrics.rendered(domain, v.zone.Serial, ot.St.Seq(), st.St.Seq(), len(v.zone.Leaves), len(v.skipped), r.Now())
+		expires := uint32(0)
+		if v.zone.DNSSEC != nil {
+			expires = v.zone.DNSSEC.Expires
+		}
+		r.Metrics.signatures(domain, expires)
 		note := ""
 		if passed {
 			note = "; a later state is passed over, unmined and past its lapse"
+		}
+		if v.zone.DNSSEC != nil {
+			note += fmt.Sprintf("; signed, its signatures valid until %s", time.Unix(int64(v.zone.DNSSEC.Expires), 0).UTC().Format(time.RFC3339))
+			if v.set != nil && v.set.tip != nil && v.set.tip != st {
+				note += fmt.Sprintf("; the record set's latest state, seq %d, waits for a signed origin state that covers it", v.set.tip.St.Seq())
+			}
 		}
 		r.logf("zone %s: rendered serial %d (origin seq %d, record set seq %d), %d record set(s)%s", domain, v.zone.Serial, ot.St.Seq(), st.St.Seq(), len(v.zone.Leaves), note)
 		for _, k := range v.skipped {

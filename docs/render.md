@@ -123,7 +123,8 @@ Every pass, for each zone, the renderer:
 6. computes what the origin answers (spec section 6) and applies checks C3
    to C7 to it as one zone;
 7. computes the serial: the origin state's `serial` plus the record set
-   state's `seq`;
+   state's `seq`. A signed origin state renders the record set state it
+   covers, not the latest, and its signatures are verified (section 10);
 8. leaves out, and reports, each record set whose name, or a name in its
    data, would pass 255 bytes under the domain, and each record set with
    a record that is not data of its type (section 4);
@@ -175,14 +176,17 @@ zone writes nothing for it.
 | `lapsed` | every state read is unmined and past its `lapse` |
 | `check` | the latest state of the origin or of the record set fails one of checks C2 to C7, or what the origin answers breaks one of C3 to C7; the line names it, as `check C4 (cname)`. Or the state fails the guard check (spec section 5.1): it changes a protected name without the guard's signature; the line says `fails the guard check`. The renderer decides both from the leaves itself, not from a host's `renderable` or `check` |
 | `serial` | the origin's `serial` plus the record set's `seq` passes 4,294,967,295 |
-| `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file |
+| `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file. Another is a signed zone given to a dnsmasq back end (section 10) |
+| `dnssec` | a signed origin state's signatures do not sign what the renderer writes for the record set state it covers, or it covers a state that is not in the record set's chain or not believed (section 10) |
+| `no-sigs` | no host answers a signed origin state's signatures object whole (spec section 13, `sigs`) |
 
 A host that answers what does not verify ends the read of that chain: the
 next host is not asked in its place. A host that does not answer, or that
 holds nothing of the chain, is passed and the next is asked.
 
-**An unknown critical extension stops the zone, not the state.** Version 1
-defines no extension kind. A chain with a state that carries a critical
+**An unknown critical extension stops the zone, not the state.** This
+version knows one kind, 1 (`signed`), in an origin state (section 10). A
+chain with a state that carries a critical
 extension stays stopped while that state is in it, also when a later state
 carries none, until a version that knows the kind is run. A host says the
 same in its lookup answers (spec section 12.4).
@@ -239,6 +243,7 @@ between runs keeps the topics carried.
 | `catalog_zone` | `bdns.catalog.invalid` | the catalog zone's name |
 | `reload` | `["knotc", "zone-reload"]` | the command run after a file changed; `[]` runs nothing |
 | `reload_timeout_seconds` | 60 | the bound on one run of the reload command |
+| `catalog_groups` | false | name each signed zone's catalog group, `bdns-presigned` (RFC 9432 section 4.4.2), so Knot DNS takes that template for it (section 10). Needs `catalog`. Set it once the server's configuration has the templates below |
 
 **The zone file** is `<dir>/<domain>.zone`, an RFC 1035 master file:
 
@@ -283,7 +288,9 @@ www 300 IN A 192.0.2.1
   The same holds for the catalog file, whose refusal is a flush error, and
   for a hosts file. Move the file away or name another directory.
 
-**The SOA record** is the renderer's; a state holds none (check C3).
+**The SOA record** is the renderer's; a state holds none (check C3). A
+signed zone's SOA is its signatures object's, and the `soa` setting is
+ignored for it (section 10).
 
 | Field | Value | `soa` key |
 | --- | --- | --- |
@@ -302,7 +309,7 @@ new record set state raises `seq` (spec section 6). Every renderer
 computes the same serial for the same two states. A state passed over at
 its `lapse` takes the serial back to the earlier state's; a server that
 loads the whole file takes that, and a secondary or a cache that compares
-serials keeps what it has until the serial passes it again (section 10).
+serials keeps what it has until the serial passes it again (section 11).
 
 **The catalog zone** (RFC 9432, version 2) is `<dir>/<catalog_zone>.zone`.
 It lists the zones that have a file, so Knot DNS adds and drops zones with
@@ -366,8 +373,10 @@ zone:
   control socket.
 - Without `catalog`, name each zone in Knot's own `zone` section with the
   template.
+- For signed zones, add the `bdns-presigned` template of section 10 to
+  `template` and to `catalog-template`, and set `catalog_groups`.
 
-The integration test (section 11) runs this configuration against Knot DNS
+The integration test (section 12) runs this configuration against Knot DNS
 3.6.2: a zone taken from an empty directory through the catalog, a change
 with a greater serial and with a lower one, a second
 zone joining, a zone withdrawn and brought back.
@@ -722,7 +731,7 @@ AAAA records, each name in full:
 ```
 
 A member name's addresses (section 5) are A and AAAA records like any
-other, and reach the hosts file. Every other type, and a wildcard name,
+other, and reach the hosts file. A signed zone is refused (section 10). Every other type, and a wildcard name,
 cannot be held by a hosts file.
 They are left out and counted (`bdns_render_dnsmasq_not_representable`),
 not an error. A hosts file carries no TTL: dnsmasq answers with the one
@@ -848,6 +857,7 @@ runtime's and the process's own.
 | `bdns_render_zone_leaves` | `zone` | record sets written at the state last rendered |
 | `bdns_render_zone_leaves_skipped` | `zone` | record sets left out: a name would pass 255 bytes, or the data is not data of its type |
 | `bdns_render_zone_unmined` | `zone` | 1 while a state rendered is not known mined |
+| `bdns_render_zone_signatures_expire_timestamp_seconds` | `zone` | a signed zone: the earliest expiration of the RRSIGs last rendered, in Unix seconds; 0 for a zone not signed (section 10) |
 | `bdns_render_zone_lapsed_passed_over` | `zone` | 1 while a later state is passed over, unmined and past its `lapse` |
 | `bdns_render_polls_total` | `zone`, `result` | passes over a zone: `error` when the zone was `unreachable` (section 2), else `ok` |
 | `bdns_render_asks_total` | `zone`, `result` | asks sent to the engine: `ok`, `failed` |
@@ -871,7 +881,8 @@ Alert on `bdns_render_zone_not_rendered == 1` for any reason, on
 `bdns_render_members{state="answered"} == 0` for a name that has members,
 on a rising `bdns_render_challenges_total{result="error"}`, on
 `bdns_render_ask_ok == 0`, on `bdns_render_refusal_list_problems > 0`, on
-failed reloads, and on a
+failed reloads, on a `bdns_render_zone_signatures_expire_timestamp_seconds`
+above 0 that comes within a week of the clock, and on a
 `bdns_render_zone_last_render_timestamp_seconds` that falls behind a zone
 known to change.
 
@@ -880,14 +891,153 @@ change of a zone's reason, for each record set left out, for each ask's
 change of outcome, for each back end error, for each change of what a
 member name answers, and for each change of a server's challenge verdict.
 
-## 10. What is not done in this version
+## 10. Signed zones (DNSSEC)
+
+A **signed origin state** (spec section 6.1) carries the zone's DNSKEY set
+and commits to a signatures object: the SOA, an RRSIG over every set the
+zone is authoritative for, and the NSEC chain, made by the publisher
+(`bdns sign`, [command.md](command.md)). The renderer serves the
+publisher's signatures as they were made and signs nothing: a server that
+holds no key can then refuse an answer but not forge one. The keys are
+ECDSA P-384, algorithm 14.
+
+**Pairing.** A signed origin state names the record set state whose answer
+was signed (key 22, `covers`), and the renderer renders that state and no
+other. When the record set moves on, the zone keeps answering the covered
+state whole until a signed origin state covers the new one: a later record
+set state is never rendered unsigned. The log says so when it renders
+(`the record set's latest state, seq N, waits for a signed origin state
+that covers it`). The covered state is held as the latest is: it must be a
+state of the record set's chain that this renderer believes, and its
+leaves pass checks C1 to C7 and the guard check. A latest record set state
+that fails a check does not stop a signed origin that covers an earlier
+one. The record set's latest state must still list the origin's
+commitment (`not-accepted`).
+
+**What is verified, on this machine.** The renderer asks the hosts, in
+order, for the state's signatures object (spec section 13, `sigs`), holds
+it to the state (keys 20 and 21, and each RRSIG's key tag a key of key 19:
+`zonerec.Origin.CheckSigs`), then verifies it against what it writes for
+the covered state:
+
+| Check | Refused when |
+| --- | --- |
+| the serial | the object was made for another serial than the origin state's `serial` plus the covered state's `seq` |
+| the sets | the object signs a set the renderer does not write, or a set it writes has no RRSIG. The sets are every record set written but a delegation's NS and its glue (a delegation's DS is signed), the SOA and the DNSKEY set; the SOA set and the DNSKEY set must be among them |
+| each RRSIG | it is not algorithm 14, by the zone's apex, of the set's type, labels and TTL, or does not verify under a key of key 19 over the set as the renderer writes it |
+| the NSEC chain | it is not one NSEC record for each name with a signed set and each cut, in canonical order, the last naming the apex, each with exactly its name's types, each signed as above |
+
+A state that fails one is not rendered (reason `dnssec`): the zone stays
+as it was last rendered, the earlier signed state whole, and the next
+signed state that passes is rendered. A state whose object no host answers
+whole is not rendered either (`no-sigs`), and is asked for again at every
+pass: hosts take the object's pieces after the state at times (spec
+section 12.5). A host's `renderable` is not read. A verdict is kept while
+the origin and record set states stay the same, so a pass that changes
+nothing verifies nothing again.
+
+The renderer does not judge an RRSIG's validity period: an expired
+signature is the publisher's to renew, and serving the zone without it
+would not help. The earliest expiration of what it renders is
+`bdns_render_zone_signatures_expire_timestamp_seconds`, and the log line of
+each new state names it. Alert on it.
+
+**What is written.** The zone file is section 4's, with the object's SOA
+(the operator's `soa` setting is ignored for a signed zone), then the
+DNSKEY set, every RRSIG and every NSEC record exactly as signed, one a
+line, each name in full:
+
+```text
+@ 3600 IN SOA ns1.example.net. hostmaster.example.com. 7 3600 600 2419200 300
+@ 300 IN A 192.0.2.1
+www 300 IN NS ns1.example.net.
+www 300 IN DS 54321 14 2 2102...
+example.com.	3600	IN	DNSKEY	257 3 14 H2Er...
+example.com.	300	IN	RRSIG	A 14 2 300 20270312080000 20270115070000 51119 example.com. oQYR...
+example.com.	300	IN	NSEC	ns1.example.com. A NS SOA RRSIG NSEC DNSKEY
+```
+
+A record whose presentation form does not read back as the same bytes is
+written in RFC 3597 form, as in section 4.
+
+**The dnsmasq back end refuses a signed zone.** A hosts file holds no
+signature, so dnsmasq would answer the zone unsigned under its DS, and
+validating resolvers would refuse it. The renderer writes no hosts file
+for a signed zone, removes the one it wrote before the zone was signed,
+and reports the zone `backend` with the line `dnsmasq back end: a signed
+zone is not written to a hosts file`. The knot back end beside it writes
+the zone all the same. Name only knot back ends for signed zones.
+
+**Knot DNS.** The server serves the file as it is and signs nothing: the
+`bdns-presigned` template, picked for a signed zone through its catalog
+group (`catalog_groups`):
+
+```yaml
+template:
+  - id: bdns
+    storage: /var/lib/bdns/knot
+    file: "%s.zone"
+    zonefile-load: whole
+    zonefile-sync: -1
+    journal-content: none
+  - id: bdns-presigned
+    storage: /var/lib/bdns/knot
+    file: "%s.zone"
+    zonefile-load: whole
+    zonefile-sync: -1
+    journal-content: none
+    dnssec-signing: off
+    dnssec-validation: on
+
+zone:
+  - domain: bdns.catalog.invalid
+    template: bdns
+    catalog-role: interpret
+    catalog-template: [ bdns, bdns-presigned ]
+```
+
+- `dnssec-signing: off`: the publisher signs, never the server.
+- `dnssec-validation: on`: Knot DNS checks the signatures again as it
+  loads the file, and keeps the zone it served when a file does not
+  validate. The renderer has verified them already; this guards against a
+  file changed on the disk.
+- `zonefile-load: whole` and `journal-content: none`, as section 4: a
+  signed state passed over at its `lapse` takes the serial back, and the
+  file is the zone.
+
+A secondary by zone transfer takes the zone as it is, signatures and all,
+with `dnssec-signing: off`, and holds no key.
+
+**Lifetimes** are the publisher's (`bdns sign`, config.json's `signing`
+block): signatures valid 56 days and made again at 35 days left by
+default, so a signer that is off for four weeks leaves a margin of a week.
+A lab that rolls keys in hours sets shorter ones (valid 6 hours, signed
+every 2, DNSKEY TTL 300). The renderer adds none of its own. A secondary
+should hold the zone at least as long as the signatures last
+(`expire-min-interval` on Knot DNS), or set a larger SOA expire with
+`bdns sign -expire`.
+
+**A member name at a cut.** In a signed origin a name with a member rule
+is the name of a cut, with NS and DS leaves (spec section 6.1, "At a
+cut"), and its members' records belong in a child zone that the
+operator's server signs. This version writes the delegation (NS, DS and
+glue) in the signed zone and no child zone: such a name's members are not
+answered, and the log says so once (section 11).
+
+**An older renderer** does not know kind 1 and stops the zone at the first
+signed state (reason `critical`): it never serves a signed zone's records
+unsigned under a DS.
+
+## 11. What is not done in this version
 
 - **No control proof.** Zones come from the configuration alone.
 - **No Extended DNS Error of the blocked or censored kind** for a refused
   zone: Knot DNS cannot be made to attach one (section 7).
-- **No DNSSEC.** The zone is not signed. A signed origin state (spec
-  section 6.1) carries a critical extension of kind 1, which this renderer
-  does not know, so it renders nothing at or after that state.
+- **No child zones.** A member name at a cut of a signed origin gets its
+  delegation written in the signed zone, and no child zone: its members
+  are not answered (section 10).
+- **The renderer never signs.** A signed zone carries the publisher's
+  signatures, as made (section 10).
 - **Member changes keep the serial** (section 5.2).
 - **No member rule beyond `grant` and `advert`**, and no admission
   parameters in a rule (spec section 4.1).
@@ -916,7 +1066,7 @@ member name answers, and for each change of a server's challenge verdict.
   zones is not measured here.
 - **A change of the configuration takes a restart.**
 
-## 11. Tests
+## 12. Tests
 
 `go test ./...` covers the master file writer with golden files (each
 parsed back and held to the zone on the wire), data that reads as lines of
@@ -951,4 +1101,27 @@ BDNS_TEST_KNOT=1 go test -run Integration ./internal/render
 ```
 
 It starts the Knot DNS image, pinned by digest, on a high loopback port,
-and `dnsmasq` unprivileged on another, and removes both when it ends.
+and `dnsmasq` unprivileged on another, and removes both when it ends. With
+`BDNS_TEST_KNOT=1` set, a host without docker fails the Knot tests: they
+do not pass by skipping.
+
+Signed zones (section 10):
+
+| Case | Shown by |
+| --- | --- |
+| Verify | `TestVerifySigned`: the publisher's object (`internal/zonesign`) over a zone with a wildcard, a delegation with glue and a DS, and a member name at a cut verifies, and the file written validates from the DS by a resolver's checks apart from both (`internal/dnssectest`) |
+| Refusals | `TestVerifySignedRefuses`: a tampered RRSIG (a set's, the DNSKEY set's, an NSEC record's), an RRSIG under a key not in key 19, no SOA set, no DNSKEY set, a set written with no RRSIG, the object of another record set state (a set added, a set gone, a TTL changed), another serial, an NSEC record missing; `TestCheckSigsKeyTag`: a key tag of no key of key 19 |
+| Pairing | `TestCovered`: the covered state is rendered, not the latest; one passed over at its `lapse` or not in the chain is `dnssec`; a covered tip that fails a check is `check` |
+| End to end | `TestRenderSigned` (`cmd/bdns`): `bdns sign` on the rig, the renderer writes a zone that validates from the DS, with the object's SOA over the operator's; a record set change no signed state covers leaves the file as it was; `bdns keep -sign` brings the change; a host that answers no `sigs` renders nothing (`no-sigs`) |
+| Catalog groups | `TestCatalogGroups`: a signed zone is in group `bdns-presigned` with `catalog_groups`, kept across a restart, and none without it |
+
+`TestDNSSECIntegration`, under the same `BDNS_TEST_KNOT=1`, runs Knot DNS
+3.6.2 with section 10's templates and a validating Unbound (Alpine's
+package on a pinned Alpine, built once) whose trust anchors are the
+zones' KSKs, on a Docker network of its own:
+
+| Asked | Answer |
+| --- | --- |
+| a name, the wildcard, the SOA and a missing name of the signed zone | NOERROR or NXDOMAIN, with AD |
+| a name whose RRSIG was tampered with after signing, in a zone served under the plain template | SERVFAIL; with CD, the data and no AD; the zone's other names keep AD |
+| a tampered file under `bdns-presigned` | Knot DNS refuses to load it (`DNSSEC, validation failed`) and keeps answering the zone it had, with AD |

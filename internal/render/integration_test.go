@@ -219,11 +219,13 @@ func testZones(t *testing.T) (com, org *Zone) {
 // It binds a high loopback port and is removed when the test ends.
 func TestKnotIntegration(t *testing.T) {
 	integration(t)
+	// BDNS_TEST_KNOT=1 asks for the servers: without docker the test fails,
+	// it does not pass by skipping.
 	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skip("no docker")
+		t.Fatal("BDNS_TEST_KNOT=1 and no docker")
 	}
 	if out, err := exec.Command("docker", "info").CombinedOutput(); err != nil {
-		t.Skipf("docker does not answer: %v: %s", err, out)
+		t.Fatalf("BDNS_TEST_KNOT=1 and docker does not answer: %v: %s", err, out)
 	}
 	zones, conf := t.TempDir(), t.TempDir()
 	for _, d := range []string{zones, conf} {

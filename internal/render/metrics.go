@@ -25,11 +25,14 @@ const (
 	ReasonCheck       = "check"         // what the origin answers breaks a check (spec section 8)
 	ReasonSerial      = "serial"        // the origin's serial plus the record set's seq passes 4,294,967,295
 	ReasonBackend     = "backend"       // a back end could not write it
+	ReasonDNSSEC      = "dnssec"        // a signed origin state's signatures do not sign what is rendered (spec section 6.1)
+	ReasonNoSigs      = "no-sigs"       // no host answers a signed origin state's signatures object whole
 )
 
 // Reasons are every value of the reason label.
 var Reasons = []string{ReasonRefused, ReasonUnreachable, ReasonNoChain, ReasonVerify, ReasonNotOrigin, ReasonKey,
-	ReasonNoRecordSet, ReasonNotAccepted, ReasonCritical, ReasonLapsed, ReasonCheck, ReasonSerial, ReasonBackend}
+	ReasonNoRecordSet, ReasonNotAccepted, ReasonCritical, ReasonLapsed, ReasonCheck, ReasonSerial, ReasonBackend,
+	ReasonDNSSEC, ReasonNoSigs}
 
 // Metrics are the renderer's metrics, in Prometheus form. Every method is
 // safe on a nil Metrics.
@@ -62,6 +65,8 @@ type Metrics struct {
 	lastGoodNow    *prometheus.GaugeVec     // zone, name
 	nameTopics     *prometheus.GaugeVec     // zone, name
 	recordsBad     *prometheus.GaugeVec     // zone
+
+	sigExpires *prometheus.GaugeVec // zone
 }
 
 // NewMetrics are metrics for one renderer, with the Go runtime's and the
@@ -114,7 +119,15 @@ func NewMetrics(version string) *Metrics {
 	m.lastGoodNow = gauge("bdns_render_name_last_good", "1 while a name answers its last good set.", "zone", "name")
 	m.nameTopics = gauge("bdns_render_name_topics", "Topics one front-door name costs this node: the origin's, the record set's, the bound site's and its bucket's records topic, as far as they are known.", "zone", "name")
 	m.recordsBad = gauge("bdns_render_records_bad", "Records a host answered for the zone at the last pass that do not hold to their writer's signature, chain or expiry, and were left out.", "zone")
+	m.sigExpires = gauge("bdns_render_zone_signatures_expire_timestamp_seconds", "A signed zone: the earliest expiration of the RRSIGs last rendered, in Unix seconds; 0 for a zone not signed.", "zone")
 	return m
+}
+
+// signatures sets a zone's earliest RRSIG expiration, 0 when unsigned.
+func (m *Metrics) signatures(zone string, expires uint32) {
+	if m != nil {
+		m.sigExpires.WithLabelValues(zone).Set(float64(expires))
+	}
 }
 
 // Handler serves the metrics.
@@ -127,7 +140,7 @@ func (m *Metrics) preset(zone string, asks bool) {
 	if m == nil {
 		return
 	}
-	for _, g := range []*prometheus.GaugeVec{m.serial, m.originSeq, m.setSeq, m.renderedAt, m.leaves, m.skipped, m.heldBack, m.unmined} {
+	for _, g := range []*prometheus.GaugeVec{m.serial, m.originSeq, m.setSeq, m.renderedAt, m.leaves, m.skipped, m.heldBack, m.unmined, m.sigExpires} {
 		g.WithLabelValues(zone)
 	}
 	for _, r := range Reasons {

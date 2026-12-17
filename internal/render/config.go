@@ -291,6 +291,10 @@ type BackendConfig struct {
 	// ReloadTimeoutSeconds bounds one run of the reload command (default
 	// 60).
 	ReloadTimeoutSeconds int `json:"reload_timeout_seconds,omitempty"`
+	// CatalogGroups has a knot back end's catalog name each signed zone's
+	// group, bdns-presigned, so the server takes that template for it
+	// (docs/render.md section 4). Needs catalog.
+	CatalogGroups bool `json:"catalog_groups,omitempty"`
 	// HostsDir is where a dnsmasq back end writes <domain>.hosts.
 	HostsDir string `json:"hostsdir,omitempty"`
 }
@@ -472,8 +476,8 @@ func (c *Config) check() error {
 					return fmt.Errorf("backend %d: catalog_zone %s is also a zone", i, name)
 				}
 				b.CatalogZone = name
-			} else if b.CatalogZone != "" {
-				return fmt.Errorf("backend %d: catalog_zone needs catalog", i)
+			} else if b.CatalogZone != "" || b.CatalogGroups {
+				return fmt.Errorf("backend %d: catalog_zone and catalog_groups need catalog", i)
 			}
 			if b.Reload == nil {
 				b.Reload = &[]string{"knotc", "zone-reload"}
@@ -482,8 +486,8 @@ func (c *Config) check() error {
 				return fmt.Errorf("backend %d: reload_timeout_seconds is 0 (the default, 60) or from 1 to 3600", i)
 			}
 		case "dnsmasq":
-			if b.Dir != "" || b.Catalog || b.CatalogZone != "" || b.Reload != nil || b.ReloadTimeoutSeconds != 0 {
-				return fmt.Errorf("backend %d: dir, catalog, catalog_zone, reload and reload_timeout_seconds are a knot back end's", i)
+			if b.Dir != "" || b.Catalog || b.CatalogZone != "" || b.CatalogGroups || b.Reload != nil || b.ReloadTimeoutSeconds != 0 {
+				return fmt.Errorf("backend %d: dir, catalog, catalog_zone, catalog_groups, reload and reload_timeout_seconds are a knot back end's", i)
 			}
 			dir = &b.HostsDir
 		default:

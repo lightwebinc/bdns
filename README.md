@@ -90,7 +90,7 @@ $ make quickstart-check   # QUICKSTART.md, run end to end and checked
 ```
 
 The back ends against real servers, when Docker and `dnsmasq` are there
-([docs/render.md](docs/render.md) section 11):
+([docs/render.md](docs/render.md) section 12):
 
 ```console
 $ BDNS_TEST_KNOT=1 go test -run Integration ./internal/render
