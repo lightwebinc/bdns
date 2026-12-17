@@ -885,7 +885,9 @@ member name answers, and for each change of a server's challenge verdict.
 - **No control proof.** Zones come from the configuration alone.
 - **No Extended DNS Error of the blocked or censored kind** for a refused
   zone: Knot DNS cannot be made to attach one (section 7).
-- **No DNSSEC.** The zone is not signed, and `signing` is not read.
+- **No DNSSEC.** The zone is not signed. A signed origin state (spec
+  section 6.1) carries a critical extension of kind 1, which this renderer
+  does not know, so it renders nothing at or after that state.
 - **Member changes keep the serial** (section 5.2).
 - **No member rule beyond `grant` and `advert`**, and no admission
   parameters in a rule (spec section 4.1).

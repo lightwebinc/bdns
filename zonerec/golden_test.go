@@ -18,7 +18,11 @@ const goldenFile = "testdata/golden.json"
 func golden(t *testing.T) map[string]string {
 	s, setObject := recordSet(t)
 	o, ownObject := origin(t)
+	so, signedObject := signedOrigin(t)
 	out := map[string]string{
+		// Version 3: a signed origin state (spec section 6.1) and its own
+		// leaves, which delegate www with a member rule at the cut.
+		"origin_signed_leaves":   hex.EncodeToString(signedObject),
 		"record_set_leaves":      hex.EncodeToString(setObject),
 		"record_set_root":        hex.EncodeToString(s.Root[:]),
 		"record_set_id":          hex.EncodeToString(s.ID[:]),
@@ -42,6 +46,7 @@ func golden(t *testing.T) map[string]string {
 		// and are version 1's bytes.
 		"finding": finding(), "challenge": challenge(), "member_rule_grant": grantTwo(t), "member_rule_advert": advertLeaf(t),
 		"record_set_guarded": guardedSet(t), "origin_guarded": guardedOrigin(t),
+		"origin_signed": so,
 	} {
 		raw, err := r.Encode()
 		if err != nil {
@@ -168,5 +173,16 @@ func TestGoldenDecodes(t *testing.T) {
 	}
 	if s.Guard != nil || o.Guard != nil {
 		t.Fatal("a version 1 state names a guard")
+	}
+	so, err := DecodeOrigin(b("origin_signed"))
+	if err != nil || !so.Signed() || len(so.DNSSEC.DNSKEYs) != 2 || so.Signed() == o.Signed() {
+		t.Fatalf("origin_signed: %v", err)
+	}
+	if _, err := so.Check(b("origin_signed_leaves")); err != nil {
+		t.Fatalf("origin_signed: %v", err)
+	}
+	so.SetDNSSEC(nil)
+	if _, err := so.Check(b("origin_signed_leaves")); Reason(err) != "cut" {
+		t.Fatalf("origin_signed's leaves pass unsigned: %v", err)
 	}
 }

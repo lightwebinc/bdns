@@ -10,7 +10,8 @@ import (
 	"github.com/lightwebinc/bcommon/record"
 )
 
-// The origin state's keys (docs/spec.md section 6).
+// The origin state's keys (docs/spec.md section 6). Keys 19 to 22, a signed
+// state's, are in signed.go.
 const (
 	OKMagic      = 0
 	OKID         = 1  // the origin's identifier: 32 bytes, the same in every state
@@ -26,12 +27,12 @@ const (
 	OKData       = 11 // SHA-256 of its leaves object
 	OKSize       = 12 // bytes of its leaves object
 	OKRecovery   = 13 // empty, or SHA-256 of a key that may replace a lost owner key
-	OKSigning    = 14 // reserved for the zone's signing keys; empty
+	OKSigning    = 14 // reserved; empty in every version (signed keys are 19 to 22)
 	OKExtensions = 15 // extensions, as a record set's
 	OKLapse      = 16 // Unix seconds after which an unmined state is not believed
 	OKGuard      = 17 // optional: the second key from this state on, as a record set's
 	OKGuardSig   = 18 // optional: the previous state's guard's field signature
-	OKLast       = OKGuardSig
+	OKLast       = OKCovers
 )
 
 // Origin is one state of an origin: a zone apex that answers with a record
@@ -59,6 +60,9 @@ type Origin struct {
 	// Guard and GuardSig are keys 17 and 18, nil when absent.
 	Guard    []byte
 	GuardSig []byte
+	// DNSSEC is keys 19 to 22, nil when the state is not signed (spec
+	// section 6.1). A signed state also carries the ExtSigned extension.
+	DNSSEC *DNSSEC
 	// Extra holds keys above OKLast, verbatim.
 	Extra cbor.Map
 }
@@ -87,7 +91,8 @@ func (o *Origin) fields() cbor.Map {
 		{Key: uint64(OKExtensions), Val: extensionValues(o.Extensions)},
 		{Key: uint64(OKLapse), Val: o.Lapse},
 	}
-	return appendGuard(m, OKGuard, OKGuardSig, o.Guard, o.GuardSig)
+	m = appendGuard(m, OKGuard, OKGuardSig, o.Guard, o.GuardSig)
+	return appendDNSSEC(m, o.DNSSEC)
 }
 
 // Encode writes the record canonically, refusing what DecodeOrigin refuses.
@@ -103,7 +108,8 @@ func (o *Origin) Encode() ([]byte, error) {
 }
 
 // DecodeOrigin reads an origin state, key by key, then the rules that join
-// keys, as DecodeRecordSet.
+// keys, as DecodeRecordSet, and last the signed rule (ErrSigned): keys 19 to
+// 22 together or not at all, and the signed extension exactly with them.
 func DecodeOrigin(raw []byte) (*Origin, error) {
 	f, err := record.Decode(raw, MaxRecord, OKLast, MagicOrigin)
 	if err != nil {
@@ -172,11 +178,21 @@ func DecodeOrigin(raw []byte) (*Origin, error) {
 	if o.Guard, o.GuardSig, err = readGuard(f, OKGuard, OKGuardSig); err != nil {
 		return nil, err
 	}
+	d, signedKeys, err := readDNSSEC(f)
+	if err != nil {
+		return nil, err
+	}
+	if signedKeys != 0 {
+		o.DNSSEC = d
+	}
 	if o.Seq == 0 && !bytes.Equal(o.Owner, o.Genesis) {
 		return nil, fieldErr(ErrGenesis, OKOwner)
 	}
 	if o.ID != OriginID(o.Genesis, o.AnchorTxid, o.AnchorVout) {
 		return nil, fieldErr(ErrID, OKID)
+	}
+	if err := checkSigned(signedKeys, o.Extensions); err != nil {
+		return nil, err
 	}
 	return o, nil
 }
@@ -215,6 +231,16 @@ func (o *Origin) Precedes(next *Origin) bool {
 // here: a name that would pass 255 bytes under it is the renderer's to
 // leave out and report.
 func Answer(recordSet, own []*Leaf, originID [32]byte) ([]*Leaf, error) {
+	return answer(recordSet, own, originID, false)
+}
+
+// Answer is the package's Answer for this origin state: for a signed state,
+// the result is held to CheckSignedAnswer (spec section 6.1, "At a cut").
+func (o *Origin) Answer(recordSet, own []*Leaf) ([]*Leaf, error) {
+	return answer(recordSet, own, o.ID, o.Signed())
+}
+
+func answer(recordSet, own []*Leaf, originID [32]byte, signed bool) ([]*Leaf, error) {
 	if err := CheckOrder(recordSet); err != nil {
 		return nil, err
 	}
@@ -247,7 +273,7 @@ func Answer(recordSet, own []*Leaf, originID [32]byte) ([]*Leaf, error) {
 	for i, k := range keys {
 		leaves[i] = byKey[k]
 	}
-	if err := CheckAnswer(leaves); err != nil {
+	if err := checkLeaves(leaves, true, signed); err != nil {
 		return nil, err
 	}
 	return leaves, nil

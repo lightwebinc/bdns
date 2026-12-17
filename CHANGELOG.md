@@ -3,6 +3,19 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Added
+
+- Signed origin states in the codec (spec section 6.1): the origin's
+  keys 19 to 22 (`dnskeys`, `sigs`, `sigsize`, `covers`), the `signed`
+  extension of kind 1, and the refusal label `signed`. Key 14 stays
+  empty. Check C5 lets a member rule through at a cut's own name in a
+  signed origin (`Origin.Check`, `Origin.Answer`). Golden vectors
+  `origin_signed` and `origin_signed_leaves`. Hosts and the renderer do
+  not know kind 1 yet, so a signed state still stops its chain there; no
+  command writes one.
+
 ## 0.13.1 - 2026-12-16
 
 ### Changed

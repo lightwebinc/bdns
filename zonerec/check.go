@@ -85,13 +85,22 @@ func (l *Leaf) names(name Name) bool {
 // it: of the same scope, or with either scope empty. It lets through the NS
 // leaves at the cut, DS at the cut, and A and AAAA leaves whose name an NS
 // record of the cut gives as a single name part relative to the origin.
-func CheckLeaves(leaves []*Leaf) error { return checkLeaves(leaves, false) }
+func CheckLeaves(leaves []*Leaf) error { return checkLeaves(leaves, false, false) }
+
+// CheckSignedLeaves is CheckLeaves for a signed origin state's own leaves
+// (spec section 6.1): C5 also lets through a member rule at a cut's own
+// name, whose members are the child zone's.
+func CheckSignedLeaves(leaves []*Leaf) error { return checkLeaves(leaves, false, true) }
 
 // CheckAnswer applies C3 to C7 to what an origin answers: the leaves are
 // one zone, so C4 and C5 hold whatever scope a leaf was written with.
-func CheckAnswer(leaves []*Leaf) error { return checkLeaves(leaves, true) }
+func CheckAnswer(leaves []*Leaf) error { return checkLeaves(leaves, true, false) }
 
-func checkLeaves(leaves []*Leaf, merged bool) error {
+// CheckSignedAnswer is CheckAnswer for what a signed origin answers, with
+// CheckSignedLeaves's C5.
+func CheckSignedAnswer(leaves []*Leaf) error { return checkLeaves(leaves, true, true) }
+
+func checkLeaves(leaves []*Leaf, merged, signed bool) error {
 	scope := func(l *Leaf) []byte {
 		if merged {
 			return nil
@@ -134,7 +143,7 @@ func checkLeaves(leaves []*Leaf, merged bool) error {
 	if len(cuts) > 0 {
 		for i, l := range leaves {
 			for j := range l.Name {
-				if !l.underCut(cuts[string(l.Name[j:].appendKey(nil))], j == 0, merged) {
+				if !l.underCut(cuts[string(l.Name[j:].appendKey(nil))], j == 0, merged, signed) {
 					continue
 				}
 				return fmt.Errorf("%w: leaf %d, %s type %d under %s", ErrCut, i, l.Name, l.Type, l.Name[j:])
@@ -156,8 +165,9 @@ func checkLeaves(leaves []*Leaf, merged bool) error {
 
 // underCut reports whether the NS leaves of one name, at or above l's,
 // refuse l. atCut is whether that name is l's own; merged is whether every
-// leaf is of one zone.
-func (l *Leaf) underCut(ns []*Leaf, atCut, merged bool) bool {
+// leaf is of one zone; signed is whether the leaves are a signed origin's,
+// where a member rule at the cut's own name is let through.
+func (l *Leaf) underCut(ns []*Leaf, atCut, merged, signed bool) bool {
 	cut, glue := false, false
 	for _, c := range ns {
 		if !merged && !scopesMeet(c.Scope, l.Scope) {
@@ -171,6 +181,8 @@ func (l *Leaf) underCut(ns []*Leaf, atCut, merged bool) bool {
 		return false
 	case atCut && (l.Type == TypeNS || l.Type == TypeDS):
 		return false
+	case atCut && signed && l.Type == TypeMemberRule:
+		return false
 	case (l.Type == TypeA || l.Type == TypeAAAA) && glue:
 		return false
 	}
@@ -183,8 +195,8 @@ func (l *Leaf) underCut(ns []*Leaf, atCut, merged bool) bool {
 //	    (the decoder's own refusal), and holds count leaves under root
 //	    (ErrMismatch)
 //	C2  for an origin, no leaf has a scope (ErrScope)
-//	C3 to C7  CheckLeaves
-func check(object []byte, own bool, maxCount, maxSize int, data, root [32]byte, size, count uint64) ([]*Leaf, error) {
+//	C3 to C7  CheckLeaves, or CheckSignedLeaves when signed
+func check(object []byte, own, signed bool, maxCount, maxSize int, data, root [32]byte, size, count uint64) ([]*Leaf, error) {
 	if uint64(len(object)) != size {
 		return nil, fmt.Errorf("%w: %d bytes, the state says %d", ErrMismatch, len(object), size)
 	}
@@ -212,7 +224,7 @@ func check(object []byte, own bool, maxCount, maxSize int, data, root [32]byte, 
 			}
 		}
 	}
-	if err := CheckLeaves(leaves); err != nil {
+	if err := checkLeaves(leaves, false, signed); err != nil {
 		return leaves, &CheckFailure{Number: checkNumber(err), Err: err}
 	}
 	return leaves, nil
@@ -263,13 +275,13 @@ func checkNumber(err error) string {
 // its leaves object, and returns the leaves or the first refusal. A refusal
 // by C2 to C7 is a CheckFailure, returned with the leaves.
 func (s *RecordSet) Check(object []byte) ([]*Leaf, error) {
-	return check(object, false, MaxSetCount, MaxSetSize, s.Data, s.Root, s.Size, s.Count)
+	return check(object, false, false, MaxSetCount, MaxSetSize, s.Data, s.Root, s.Size, s.Count)
 }
 
 // Check applies checks C1 to C7 to an origin state and its own leaves
-// object.
+// object; for a signed state, C5 is CheckSignedLeaves's.
 func (o *Origin) Check(object []byte) ([]*Leaf, error) {
-	return check(object, true, MaxOriginCount, MaxOriginSize, o.Data, o.Root, o.Size, o.Count)
+	return check(object, true, o.Signed(), MaxOriginCount, MaxOriginSize, o.Data, o.Root, o.Size, o.Count)
 }
 
 // Commit sets the state's root, count, data and size from leaves and

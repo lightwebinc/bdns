@@ -36,12 +36,26 @@ func FuzzDecodeRecordSet(f *testing.F) {
 func FuzzDecodeOrigin(f *testing.F) {
 	s, _ := recordSet(f)
 	o, _ := origin(f)
-	seed(f, s, o, guardedOrigin(f))
+	so, _ := signedOrigin(f)
+	seed(f, s, o, guardedOrigin(f), so)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if o, err := DecodeOrigin(b); err == nil {
-			if again, err := o.Encode(); err != nil || !bytes.Equal(again, b) {
-				t.Fatalf("accepted bytes that do not re-encode to themselves: %v", err)
+		o, err := DecodeOrigin(b)
+		if err != nil {
+			if Reason(err) == "other" {
+				t.Fatalf("a refusal with no label: %v", err)
 			}
+			return
+		}
+		if again, err := o.Encode(); err != nil || !bytes.Equal(again, b) {
+			t.Fatalf("accepted bytes that do not re-encode to themselves: %v", err)
+		}
+		// Signed exactly when the signed extension is there (spec 6.1).
+		kind1 := false
+		for _, e := range o.Extensions {
+			kind1 = kind1 || e.Kind == ExtSigned
+		}
+		if o.Signed() != kind1 {
+			t.Fatalf("signed %v with kind 1 %v", o.Signed(), kind1)
 		}
 	})
 }
