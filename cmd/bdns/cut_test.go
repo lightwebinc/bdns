@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -38,7 +39,23 @@ func TestCutSigned(t *testing.T) {
 	if msg := r.exits(exitUsage, "cut", "-ds", child.String(), "other", "ns1.example.net."); !strings.Contains(msg, "not of other.example.com.") {
 		t.Fatal(msg)
 	}
-	r.exits(exitUsage, "cut", "-ds", "sub.example.com. 3600 IN CDS 0 0 0 00", "sub", "ns1.example.net.")
+	for _, bad := range []string{
+		"sub.example.com. 3600 IN CDS 0 0 0 00",                              // RFC 8078 delete
+		"sub.example.com. 3600 IN CDNSKEY 0 3 0 AA==",                        // delete, key form
+		"sub.example.com. 3600 IN DNSKEY 0 3 0 AA==",                         // delete, key form
+		"1 0 2 " + strings.Repeat("ab", 32),                                  // algorithm 0
+		"1 5 2 " + strings.Repeat("ab", 32),                                  // RSASHA1, retired
+		"1 14 1 " + strings.Repeat("ab", 20),                                 // SHA-1 digest
+		"1 14 2 " + strings.Repeat("ab", 31),                                 // short digest
+		"1 14 4 " + strings.Repeat("ab", 32),                                 // SHA-384 of SHA-256's length
+		"1 14 2 " + strings.Repeat("zz", 32),                                 // not hexadecimal
+		strings.Replace(child.String(), "DNSKEY\t257", "DNSKEY\t256", 1),     // a ZSK
+		strings.Replace(child.String(), "DNSKEY\t257", "DNSKEY\t385", 1),     // revoked
+		strings.Replace(child.String(), "DNSKEY\t257 3", "DNSKEY\t257 2", 1), // protocol 2
+	} {
+		r.exits(exitUsage, "cut", "-ds", bad, "sub", "ns1.example.net.")
+	}
+	r.exits(exitUsage, "cut", "-digest", "1", "-ds", child.String(), "sub", "ns1.example.net.")
 	if msg := r.exits(exitFailed, "cut", "-drop", "sub"); !strings.Contains(msg, "nothing to drop") {
 		t.Fatal(msg)
 	}
@@ -46,13 +63,19 @@ func TestCutSigned(t *testing.T) {
 	// A cut over a name the record set answers is refused.
 	r.exits(exitCheck, "cut", "www", "ns1.example.net.")
 
-	// The cut, from the child's DNSKEY; the same DS as data is no change.
-	r.afterSigned("cut", "-ds", child.String(), "sub", "ns1.sub", "ns2.example.net.")
-	if out := r.ok("cut", "-ds", strings.Join(strings.Fields(childDS.String())[4:], " "), "sub", "ns1.sub", "ns2.example.net."); !strings.Contains(out, "no change") {
+	// The cut, from the child's DNSKEY; the same DS as data, its digest in
+	// spaced groups, is no change. Nothing is said of a cut refused.
+	if out := r.exits(exitCheck, "cut", "www", "ns1.example.net."); strings.Contains(out, "insecure") {
 		t.Fatal(out)
 	}
-	r.afterSigned("set", "-origin", "example.com", "ns1.sub", "300", "A", "192.0.2.53")
-	r.afterSigned("grant", "-origin", "example.com", "sub", "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
+	r.exits(0, "cut", "-ds", child.String(), "sub", "ns1.sub", "ns2.example.net.")
+	f := strings.Fields(childDS.String())
+	spaced := strings.Join(f[4:7], " ") + " " + f[7][:32] + " " + f[7][32:]
+	if out := r.ok("cut", "-ds", spaced, "sub", "ns1.sub", "ns2.example.net."); !strings.Contains(out, "no change") {
+		t.Fatal(out)
+	}
+	r.exits(0, "set", "-origin", "example.com", "ns1.sub", "300", "A", "192.0.2.53")
+	r.exits(0, "grant", "-origin", "example.com", "sub", "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
 
 	v := signed(t, r)
 	own := r.ownLeaves()
@@ -99,12 +122,13 @@ func TestCutSigned(t *testing.T) {
 	if msg := r.exits(exitUsage, "cut", "-drop", "sub"); !strings.Contains(msg, "member rule") {
 		t.Fatal(msg)
 	}
-	r.afterSigned("grant", "-origin", "example.com", "-drop", "sub")
-	r.afterSigned("delete", "-origin", "example.com", "ns1.sub")
-	r.afterSigned("cut", "-drop", "sub")
+	r.exits(0, "grant", "-origin", "example.com", "-drop", "sub")
+	if out := r.exits(0, "cut", "-drop", "sub"); !strings.Contains(out, "glue A ns1.sub removed") {
+		t.Fatal(out)
+	}
 	for _, l := range r.ownLeaves() {
-		if l.Name.Equal(zonerec.Name{"sub"}) {
-			t.Fatalf("type %d left at sub", l.Type)
+		if below(l.Name, zonerec.Name{"sub"}) {
+			t.Fatalf("type %d left at %s", l.Type, l.Name)
 		}
 	}
 	v = signed(t, r)
@@ -128,4 +152,20 @@ func (r *rig) ownLeaves() []*zonerec.Leaf {
 		r.t.Fatal(err)
 	}
 	return ls
+}
+
+// A DNSKEY gives the DS of the digest type asked for.
+func TestCutDSDigest(t *testing.T) {
+	k := &dns.DNSKEY{Hdr: dns.RR_Header{Name: "sub.example.com.", Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: 3600},
+		Flags: 257, Protocol: 3, Algorithm: dns.ECDSAP384SHA384, PublicKey: strings.Repeat("A", 128)}
+	for _, d := range []uint8{dns.SHA256, dns.SHA384} {
+		got, err := cutDS(k.String(), "sub.example.com.", d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := k.ToDS(d)
+		if got != fmt.Sprintf("%d %d %d %s", want.KeyTag, want.Algorithm, want.DigestType, strings.ToUpper(want.Digest)) {
+			t.Fatalf("digest %d: %s", d, got)
+		}
+	}
 }
