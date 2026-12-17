@@ -235,3 +235,52 @@ func TestCutGuarded(t *testing.T) {
 	signed(t, r)
 	r.ok("set", "-origin", "example.com", "api", "300", "A", "192.0.2.9")
 }
+
+// Glue under a guard (spec section 5.1): an A or AAAA record of a
+// nameserver in the zone, at the apex's NS or a cut's, needs the guard's
+// signature, in the record set and in the origin, signed or not, and is
+// refused by name, marked glue, without it; an A record at a name no NS
+// names needs none.
+func TestGlueGuarded(t *testing.T) {
+	r, _, _ := keyRig(t)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("set", "-origin", "example.com", "@", "3600", "NS", "ns1")
+	r.ok("set", "-origin", "example.com", "ns1", "300", "A", "192.0.2.53")
+	r.ok("set", "ns", "3600", "NS", "ns1.ns")
+	r.ok("set", "ns1.ns", "300", "A", "192.0.2.54")
+	guard := filepath.Join(t.TempDir(), "guard.key")
+	r.ok("guard", "new", guard)
+	r.ok("guard", "set", "-origin", "example.com", guard)
+	r.ok("guard", "set", guard)
+	refused := func(name string, args ...string) {
+		t.Helper()
+		got := r.exits(exitCheck, args...)
+		if !strings.Contains(got, name) || !strings.Contains(got, "nothing was signed") {
+			t.Fatalf("bdns %s: the refusal does not name %q:\n%s", strings.Join(args, " "), name, got)
+		}
+	}
+
+	// The apex's nameserver, and a cut's in the record set.
+	refused("ns1.example.com A (glue)", "set", "-origin", "example.com", "ns1", "300", "A", "192.0.2.66")
+	refused("ns1.example.com AAAA (glue)", "set", "-origin", "example.com", "ns1", "300", "AAAA", "2001:db8::66")
+	refused("ns1.ns.example.com A (glue)", "set", "ns1.ns", "300", "A", "192.0.2.66")
+	if out := r.exits(0, "set", "-guard", guard, "ns1.ns", "300", "A", "192.0.2.55"); !strings.Contains(out, "signed by the guard too: ns1.ns.example.com A (glue)") {
+		t.Fatal(out)
+	}
+	r.ok("set", "-origin", "example.com", "ns9", "300", "A", "192.0.2.9")
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+
+	// A cut of the signed origin, its glue written with the guard.
+	file, cold := coldKey(t, r)
+	r.ok("key", "ksk", "-ksk-wallet", file)
+	r.ok("sign", "-ksk-wallet", file)
+	child := derived(t, cold, dnskey.KSK, 7)
+	child.Hdr.Name = "sub.example.com."
+	r.ok("cut", "-guard", guard, "-ds", child.String(), "sub", "ns1.sub")
+	r.ok("set", "-origin", "example.com", "-guard", guard, "ns1.sub", "300", "A", "192.0.2.53")
+	refused("ns1.sub.example.com A (glue)", "set", "-origin", "example.com", "ns1.sub", "300", "A", "192.0.2.66")
+	refused("ns1.sub.example.com AAAA (glue)", "set", "-origin", "example.com", "ns1.sub", "300", "AAAA", "2001:db8::66")
+	r.ok("set", "-origin", "example.com", "-guard", guard, "ns1.sub", "300", "AAAA", "2001:db8::53")
+	r.ok("set", "-origin", "example.com", "api", "300", "A", "192.0.2.9")
+}

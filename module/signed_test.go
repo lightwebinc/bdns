@@ -498,3 +498,62 @@ func TestGuardDelegationAdmission(t *testing.T) {
 	tx = again.guarded(seq, tx, base, g.ID, nil, sign)
 	again.wantCheck(seq, tx, "guard")
 }
+
+// Rule 17 over glue (spec section 5.1): changing, adding or dropping an A
+// or AAAA leaf of a nameserver in the zone, at the apex's NS or a cut's,
+// needs the guard, in both chains and in a signed origin; an A leaf at a
+// name no NS names does not. A restored host decides alike.
+func TestGuardGlueAdmission(t *testing.T) {
+	keys := testDNSKEYs(t)
+	ns1, ns1shop, shop := zonerec.Name{"ns1"}, zonerec.Name{"ns1", "shop"}, zonerec.Name{"shop"}
+	ns := func(name zonerec.Name, target ...string) *zonerec.Leaf {
+		return &zonerec.Leaf{Name: name, Type: zonerec.TypeNS, TTL: 3600, Data: []zonerec.Data{{zonerec.Rel(target...)}}}
+	}
+	aaaa := &zonerec.Leaf{Name: ns1shop, Type: zonerec.TypeAAAA, TTL: 300, Data: []zonerec.Data{{zonerec.Raw(append(make([]byte, 15), 9))}}}
+	deleg := func(more ...*zonerec.Leaf) []*zonerec.Leaf {
+		return withLeaves(append([]*zonerec.Leaf{ns(nil, "ns1"), ns(shop, "ns1", "shop")}, more...)...)
+	}
+	base := deleg(zonetest.A(ns1, 1), zonetest.A(ns1shop, 1))
+	apexGlue := deleg(zonetest.A(ns1, 66), zonetest.A(ns1shop, 1))
+	cutGlue := deleg(zonetest.A(ns1, 1), zonetest.A(ns1shop, 66))
+	added := deleg(zonetest.A(ns1, 1), zonetest.A(ns1shop, 1), aaaa)
+	dropped := deleg(zonetest.A(ns1, 1))
+	plain := deleg(zonetest.A(ns1, 1), zonetest.A(ns1shop, 1), zonetest.A(zonerec.Name{"ns9"}, 66))
+	for _, kind := range zonerec.Chains {
+		for _, signed := range []bool{false, true} {
+			if signed && kind != zonerec.ChainOrigin {
+				continue
+			}
+			var more []func(*zonerec.RecordSet, *zonerec.Origin)
+			if signed {
+				more = append(more, func(_ *zonerec.RecordSet, o *zonerec.Origin) {
+					o.SetDNSSEC(&zonerec.DNSSEC{DNSKEYs: keys, Sigs: [32]byte{1}, SigSize: 1})
+				})
+			}
+			r := zonetest.NewRig(t, kind)
+			n := newNode(t, r, nil, true)
+			g := zonetest.NewParty(t, 31)
+			st0, o0 := r.State(0, r.Owner, base, lapse, append([]func(*zonerec.RecordSet, *zonerec.Origin){setGuard(g.ID)}, more...)...)
+			tx := n.publish(st0, o0, r.Tree, 0, r.Owner, true)
+			n.wantCheck(0, tx, "")
+			seq := uint64(1)
+			step := func(leaves []*zonerec.Leaf, signer *zonetest.Party, want string) {
+				t.Helper()
+				tx = n.guarded(seq, tx, leaves, g.ID, signer, more...)
+				n.wantCheck(seq, tx, want)
+				seq++
+			}
+			step(apexGlue, nil, "guard") // the apex's glue changed
+			step(cutGlue, nil, "guard")  // the cut's glue changed
+			step(added, nil, "guard")    // AAAA glue added
+			step(dropped, nil, "guard")  // the cut's glue dropped
+			step(plain, nil, "")         // an A no NS names: not glue
+			step(cutGlue, &g, "")        // the cut's glue changed, by the guard
+			step(plain, nil, "guard")    // and back, unsigned
+
+			again := newNode(t, r, n.st, true)
+			tx = again.guarded(seq, tx, base, g.ID, nil, more...)
+			again.wantCheck(seq, tx, "guard")
+		}
+	}
+}

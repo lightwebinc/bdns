@@ -155,12 +155,14 @@ func leafText(l *zonerec.Leaf, domain string) string {
 }
 
 // protectedChanges are what a change of a chain's guard and leaves changes
-// that the guard protects, for a person.
+// that the guard protects, for a person, by zonerec.ProtectedIn: a leaf that
+// answers for a nameserver in the zone is marked glue.
 func protectedChanges(domain string, oldGuard []byte, before []*zonerec.Leaf, guard []byte, after []*zonerec.Leaf) []string {
+	protected := zonerec.ProtectedIn(before, after)
 	enc := func(ls []*zonerec.Leaf) map[string][]byte {
 		m := map[string][]byte{}
 		for _, l := range ls {
-			if zonerec.Protected(l) {
+			if protected(l) {
 				b, _ := l.Encode()
 				m[string(l.Key())] = b
 			}
@@ -173,11 +175,15 @@ func protectedChanges(domain string, oldGuard []byte, before []*zonerec.Leaf, gu
 	for _, ls := range [][]*zonerec.Leaf{before, after} {
 		for _, l := range ls {
 			k := string(l.Key())
-			if !zonerec.Protected(l) || seen[k] || bytes.Equal(a[k], b[k]) {
+			if !protected(l) || seen[k] || bytes.Equal(a[k], b[k]) {
 				continue
 			}
 			seen[k] = true
-			out = append(out, leafText(l, domain))
+			t := leafText(l, domain)
+			if !zonerec.Protected(l) {
+				t += " (glue)"
+			}
+			out = append(out, t)
 		}
 	}
 	sort.Strings(out)

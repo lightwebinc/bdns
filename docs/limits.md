@@ -314,9 +314,12 @@ Keys are secp256k1, as compressed public keys of 33 bytes, 66
 hexadecimal digits. Record identifiers and leaf hashes are SHA-256. A
 guard is a second secp256k1 key. Without a guard, whoever holds the home
 can change every name; with one, a protected name needs both. Every NS
-and DS record is protected, so a delegation cannot be moved with the
-home alone; glue (an A or AAAA record of a nameserver in the zone) is
-not (spec section 5.1).
+and DS record is protected, and so is glue (an A or AAAA record of a
+nameserver in the zone, or a wildcard, CNAME or DNAME that answers for
+it), so a delegation cannot be moved with the home alone (spec section
+5.1). A nameserver named by an absolute name in the zone's own domain is
+not glue: an origin does not carry its domain, so its address records
+are not protected; name an in-zone nameserver relative to the origin.
 
 ## 6. Not built
 

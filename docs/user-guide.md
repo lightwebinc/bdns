@@ -468,8 +468,13 @@ name needs the guard's signature as well as the home's. A thief of the
 home alone cannot then move a name to other servers.
 
 Protected: every `_bweb` name, CAA records, member rules, every NS and DS
-record (the apex's and each delegated name's, `bdns cut`), a TXT at a
-wildcard name, and the guard itself.
+record (the apex's and each delegated name's, `bdns cut`), glue, a TXT at
+a wildcard name, and the guard itself. Glue is the address of a
+nameserver inside the zone: the A and AAAA records of `ns1` when an NS
+record names `ns1` (relative, no trailing dot), and a wildcard, CNAME or
+DNAME that could answer for it. A refusal marks it `(glue)`. Write an
+in-zone nameserver relative: as `ns1.example.com.` it is not glue, and
+its address is not protected.
 
 ```console
 $ bdns guard new /media/usb/example.guard

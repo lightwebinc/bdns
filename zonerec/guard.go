@@ -19,14 +19,15 @@ const TypeCAA = 257
 // LabelBinding is the first label of a binding to a bweb site, _bweb.<name>.
 const LabelBinding = "_bweb"
 
-// Protected reports whether a leaf is at a protected name (docs/spec.md
-// section 5.1): a binding (a name whose first label is _bweb, of any type),
-// a CAA leaf, a member rule leaf, an NS or DS leaf at any name, or a TXT
-// leaf at a wildcard name, which can answer for a _bweb name with no leaf
-// of its own. NS and DS at a cut are a child zone's delegation: in a signed
-// origin a member rule stands there (check C5, rule 6), so a thief of the
-// owner's key alone, signing with the ZSK the same wallet derives, would
-// otherwise move a guarded name by moving its cut.
+// Protected reports whether a leaf is protected whatever the state it
+// stands in (docs/spec.md section 5.1): a binding (a name whose first label
+// is _bweb, of any type), a CAA leaf, a member rule leaf, an NS or DS leaf
+// at any name, or a TXT leaf at a wildcard name, which can answer for a
+// _bweb name with no leaf of its own. NS and DS at a cut are a child zone's
+// delegation: in a signed origin a member rule stands there (check C5, rule
+// 6), so a thief of the owner's key alone, signing with the ZSK the same
+// wallet derives, would otherwise move a guarded name by moving its cut.
+// Glue depends on the NS leaves beside it: ProtectedIn is the whole rule.
 func Protected(l *Leaf) bool {
 	switch {
 	case l.Type == TypeCAA, l.Type == TypeMemberRule:
@@ -39,12 +40,62 @@ func Protected(l *Leaf) bool {
 	return len(l.Name) > 0 && l.Name[0] == LabelBinding
 }
 
-// protectedLeaves is the encodings of the protected leaves, in the order
-// given (key order, for a state's leaves).
-func protectedLeaves(leaves []*Leaf) ([][]byte, error) {
+// ProtectedIn is the rule of spec section 5.1 for a change from the leaves
+// before to the leaves after: a leaf is protected when Protected says so,
+// or when it can answer for the address of a nameserver the zone names.
+// A nameserver is in the zone when a record of an NS leaf, at the apex or
+// at a cut, in either state, is a single name part relative to the origin
+// (check C5, rule 3); call its name G. Then protected are:
+//
+//   - an A, AAAA or CNAME leaf at G, or at a wildcard name *.P with P an
+//     ancestor of G (G less one or more first labels, the apex included);
+//   - a DNAME leaf at an ancestor of G, which answers for every name below.
+//
+// Each state's NS leaves are protected, so the two states name the same
+// nameservers unless the change is protected anyway; reading both only
+// names in a refusal the glue an NS change leaves behind.
+func ProtectedIn(before, after []*Leaf) func(*Leaf) bool {
+	glue, above := map[string]bool{}, map[string]bool{}
+	for _, ls := range [][]*Leaf{before, after} {
+		for _, l := range ls {
+			if l.Type != TypeNS {
+				continue
+			}
+			for _, d := range l.Data {
+				if len(d) != 1 || !d[0].IsName || d[0].Absolute {
+					continue
+				}
+				g := d[0].Name
+				glue[string(g.appendKey(nil))] = true
+				for k := 1; k <= len(g); k++ {
+					above[string(g[k:].appendKey(nil))] = true
+				}
+			}
+		}
+	}
+	return func(l *Leaf) bool {
+		if Protected(l) {
+			return true
+		}
+		switch l.Type {
+		case TypeA, TypeAAAA, TypeCNAME:
+			if glue[string(l.Name.appendKey(nil))] {
+				return true
+			}
+			return len(l.Name) > 0 && l.Name[0] == wildcard && above[string(l.Name[1:].appendKey(nil))]
+		case TypeDNAME:
+			return above[string(l.Name.appendKey(nil))]
+		}
+		return false
+	}
+}
+
+// protectedLeaves is the encodings of the leaves protected says are, in the
+// order given (key order, for a state's leaves).
+func protectedLeaves(leaves []*Leaf, protected func(*Leaf) bool) ([][]byte, error) {
 	var out [][]byte
 	for _, l := range leaves {
-		if !Protected(l) {
+		if !protected(l) {
 			continue
 		}
 		b, err := l.Encode()
@@ -58,14 +109,15 @@ func protectedLeaves(leaves []*Leaf) ([][]byte, error) {
 
 // ChangesProtected reports whether a state with guard and leaves changes a
 // protected name from the state before, with beforeGuard and beforeLeaves:
-// its protected leaves are not those of the state before, byte for byte in
-// key order, or its guard differs.
+// its protected leaves (ProtectedIn) are not those of the state before,
+// byte for byte in key order, or its guard differs.
 func ChangesProtected(beforeGuard []byte, beforeLeaves []*Leaf, guard []byte, leaves []*Leaf) bool {
 	if !bytes.Equal(beforeGuard, guard) {
 		return true
 	}
-	a, err1 := protectedLeaves(beforeLeaves)
-	b, err2 := protectedLeaves(leaves)
+	p := ProtectedIn(beforeLeaves, leaves)
+	a, err1 := protectedLeaves(beforeLeaves, p)
+	b, err2 := protectedLeaves(leaves, p)
 	if err1 != nil || err2 != nil || len(a) != len(b) {
 		return true
 	}
