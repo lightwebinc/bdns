@@ -333,35 +333,47 @@ func checkGlueChain(leaves []*Leaf, own func(*Leaf) bool) error {
 		}
 		return "the record set's leaves"
 	}
-	hasLeaf := map[string]bool{}
-	for _, l := range leaves {
-		hasLeaf[string(l.Name.appendKey(nil))] = true
+	// The leaves by name, so each nameserver looks up its few names: the
+	// work is one pass over the leaves and a walk up each nameserver's name.
+	byName := map[string][]int{}
+	for i, l := range leaves {
+		k := string(l.Name.appendKey(nil))
+		byName[k] = append(byName[k], i)
 	}
+	address := func(t uint16) bool { return t == TypeA || t == TypeAAAA || t == TypeCNAME }
 	for _, k := range order {
 		s := servers[k]
 		if s.own && s.set {
 			return fmt.Errorf("%w: nameserver %s is named by NS leaves in both the origin's own leaves and the record set's", ErrCut, s.name)
 		}
-		above := map[string]bool{}
-		for j := 1; j <= len(s.name); j++ {
-			above[string(s.name[j:].appendKey(nil))] = true
+		// The first leaf, in key order, that answers for the nameserver's
+		// address from the other chain.
+		first := -1
+		other := func(i int, answers bool) {
+			if answers && own(leaves[i]) != s.own && (first < 0 || i < first) {
+				first = i
+			}
 		}
-		for i, l := range leaves {
-			var answers bool
-			switch l.Type {
-			case TypeA, TypeAAAA, TypeCNAME:
-				if string(l.Name.appendKey(nil)) == k {
-					answers = true
-				} else if len(l.Name) > 0 && l.Name[0] == wildcard && !hasLeaf[k] {
-					answers = above[string(l.Name[1:].appendKey(nil))]
+		_, exists := byName[k]
+		for _, i := range byName[k] {
+			other(i, address(leaves[i].Type))
+		}
+		for j := 1; j <= len(s.name); j++ {
+			p := s.name[j:]
+			for _, i := range byName[string(p.appendKey(nil))] {
+				other(i, leaves[i].Type == TypeDNAME)
+			}
+			if !exists {
+				w := append(Name{wildcard}, p...)
+				for _, i := range byName[string(w.appendKey(nil))] {
+					other(i, address(leaves[i].Type))
 				}
-			case TypeDNAME:
-				answers = above[string(l.Name.appendKey(nil))]
 			}
-			if answers && own(l) != s.own {
-				return fmt.Errorf("%w: leaf %d, %s type %d, answers for nameserver %s in %s, but the NS leaves that name it are in %s",
-					ErrCut, i, l.Name, l.Type, s.name, chain(own(l)), chain(s.own))
-			}
+		}
+		if first >= 0 {
+			l := leaves[first]
+			return fmt.Errorf("%w: leaf %d, %s type %d, answers for nameserver %s in %s, but the NS leaves that name it are in %s",
+				ErrCut, first, l.Name, l.Type, s.name, chain(own(l)), chain(s.own))
 		}
 	}
 	return nil

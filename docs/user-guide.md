@@ -491,8 +491,12 @@ in-zone nameserver relative: as `ns1.example.com.` it is not glue, and
 its address is not protected. Keep an in-zone nameserver's NS records
 and its addresses in one chain, both in the origin's own leaves
 (`-origin`) or both in the record set: each chain's guard sees its own
-records only, so a command that would split them is refused (check C5),
-and a renderer does not render a split.
+records only, so a renderer does not render a split (check C5) and keeps
+the zone as it was last rendered. A command that writes a state refuses
+the split for the origins this home holds; another home's origin over the
+same record set meets it only when rendered. NS records of both chains
+that name one in-zone nameserver, an apex NS in one and a cut's in the
+other, are a split too.
 
 ```console
 $ bdns guard new /media/usb/example.guard
