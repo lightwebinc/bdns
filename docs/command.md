@@ -406,6 +406,40 @@ it returns as soon as the split is sent. It prints a note on standard
 error each time: pay the fund address in a transaction that pays no other
 home (section 1).
 
+### withdraw
+
+```text
+bdns withdraw [-wallet URL] [-sats N] [-yes]
+bdns withdraw -redeliver TXID [-wallet URL]
+```
+
+Pays the wallet's free coin back to the home's BRC-100 wallet: the
+home's `wallet_url`, or `-wallet URL`, on this machine (loopback only).
+The payment is BRC-29 to the identity key that wallet answers. withdraw
+takes no address and no key, so a command line cannot send the home's
+coin anywhere else.
+
+| Flag | Meaning |
+| --- | --- |
+| `-sats N` | pay `N` satoshis and keep the change; default every free coin, less the fee |
+| `-yes` | pay; without it, print what would be paid and spend nothing |
+| `-redeliver TXID` | hand an earlier withdrawal to the wallet again; spends nothing |
+| `-wallet URL` | the wallet paid (`json+http://127.0.0.1:PORT` or the wire); default `wallet_url` |
+
+Only free coin is paid: mined wallet coins locked to this home's key.
+The pool's outputs (chain, leaves, attach and host), coins another
+command took, and payments, splits or change not mined yet stay where
+they are. The withdrawal is recorded, and its notice written to
+`withdrawals/TXID.json` in the home, before it is sent. Then it is
+handed to the wallet (`internalizeAction`). If the wallet does not take
+it, nothing is lost: the coin is paid on chain, and `-redeliver` hands it
+over again. A notice the network refused is marked so and is never
+handed over. A withdrawal not yet sent is sent again by `bdns fund`, as a
+split is, and its change enters the wallet once it mines.
+
+Coin paid back to the wallet is the wallet's: once the wallet spends it
+with other coin, the home and the wallet are tied together on chain.
+
 ### pool
 
 ```text

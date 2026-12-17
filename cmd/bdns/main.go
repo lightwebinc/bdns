@@ -48,6 +48,7 @@ const usage = `bdns <command> [flags]
   init      create a home: the identity's wallet and config.json
   fund      take a payment into the wallet and build the pool of ready outputs
   pool      the pool's depths
+  withdraw  pay the wallet's free coin back to the home's BRC-100 wallet
   create    mint a record set and one origin over it
   origin    add: a second origin over a record set
   set       write one record set (name, TTL, type, records)
@@ -152,6 +153,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.cmdFund(ctx, args[1:])
 	case "pool":
 		return c.cmdPool(ctx, args[1:])
+	case "withdraw":
+		return c.cmdWithdraw(ctx, args[1:])
 	case "create":
 		return c.cmdCreate(ctx, args[1:])
 	case "origin":

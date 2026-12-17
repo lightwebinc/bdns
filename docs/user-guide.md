@@ -145,6 +145,11 @@ Run `bdns fund` again whenever a command says the pool is too shallow
 (exit 4). With no flags it tops the pool up from the coin the wallet
 holds.
 
+To take the wallet's free coin back into your BRC-100 wallet, run
+`bdns withdraw` to see what it would pay, then `bdns withdraw -yes`.
+It pays only the home's own wallet (`wallet_url` or `-wallet`), and
+never the pool's outputs.
+
 ## 5. Create a zone
 
 ```console

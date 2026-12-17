@@ -13,6 +13,14 @@ until 1.0, a minor release may change the configuration.
   replaces paying the address by hand and then `fund -txid`; the wallet
   keeps the change.
 
+- `bdns withdraw [-wallet URL] [-sats N] [-yes]`: the wallet's free coin
+  goes back to the home's own BRC-100 wallet as a BRC-29 payment to its
+  identity key. It takes no destination of the caller's choosing.
+  Nothing is spent without `-yes`, and the pool's outputs are never
+  paid. The notice is written before the payment is sent, and
+  `-redeliver TXID` hands it to the wallet again if the wallet did not
+  take it.
+
 ### Fixed
 
 - A payment taken before its block (`fund -beef`) waited in the pool for

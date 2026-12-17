@@ -13,7 +13,6 @@ import (
 	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/jsonwallet"
 	"github.com/lightwebinc/bcommon/walletfund"
-	"github.com/lightwebinc/bcommon/wirewallet"
 )
 
 // payTimeout bounds the wallet's createAction: a spend waits on its user's
@@ -34,18 +33,9 @@ var openPayer = func(url string) (wallet.Interface, error) {
 // may already sign with can make the payment itself, choose its coins and
 // keep its change; bdns takes what it answers.
 func (c *cli) fundFromWallet(ctx context.Context, h *home, url string, sats uint64) error {
-	if url == "" {
-		url = h.cfg.WalletURL
-	}
-	if url == "" {
-		return usagef("-pay needs a wallet: -wallet URL, or a home with wallet_url")
-	}
-	if err := wirewallet.CheckURL(strings.TrimPrefix(url, jsonwallet.Scheme)); err != nil {
-		return usagef("-wallet: %v", err)
-	}
-	w, err := openPayer(url)
+	url, w, err := payWallet(h, url, "-pay")
 	if err != nil {
-		return fmt.Errorf("the wallet at %s: %w", url, err)
+		return err
 	}
 	lock, err := h.fund.FundScript()
 	if err != nil {
