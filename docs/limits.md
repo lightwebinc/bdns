@@ -332,6 +332,10 @@ it), so a delegation cannot be moved with the home alone (spec section
 5.1). A nameserver named by an absolute name in the zone's own domain is
 not glue: an origin does not carry its domain, so its address records
 are not protected; name an in-zone nameserver relative to the origin.
+Each chain's guard reads its own leaves, so an in-zone nameserver's NS
+records and its glue stand in one chain, the origin's own leaves or the
+record set's: an origin that answers with them split is not rendered
+(spec section 8, C5 rule 9), and the zone stays as it was last rendered.
 
 ## 6. Not built
 

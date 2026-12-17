@@ -241,7 +241,11 @@ that changes one needs the guard's field signature as well as the owner's.
 A thief of the owner's key alone then cannot move a name to his own site or
 servers. Record set and origin states each have a guard, over their own
 leaves. An origin's own leaves win over the record set's (section 6), so a
-publisher that protects a name sets a guard on both.
+publisher that protects a name sets a guard on both. An in-zone nameserver
+and its glue stand in one chain (section 8, C5 rule 9), so that chain's
+guard covers both: a thief of the other chain's key alone who writes an
+address for it holds the zone as it was last rendered, and cannot move
+it.
 
 **Protected names.** A leaf is protected when it is:
 
@@ -293,7 +297,9 @@ and DS and glue but not DNSKEY, which no earlier release let stand as a
 leaf; releases 0.15.1 to 0.16.0 protected every NS and DS but not glue;
 version 2, and version 3 in release 0.15.0, protected NS at the apex
 alone. A host of those releases admits a change of glue, or refuses the
-cut's keys (C3), so every host is upgraded.
+cut's keys (C3), so every host is upgraded. Release 0.16.4 adds C5 rule
+9; a renderer before it renders glue written in the other chain from its
+NS.
 This is a stricter admission rule inside version 3, not a new version.
 More protected names would be a later version's, written on the chain,
 so that the check stays a function of the chain alone.
@@ -686,6 +692,15 @@ order, and the first refusal is the result.
    DNSKEY leaf anywhere else, with a record of another form, beside no DS
    or a DS of another algorithm, or in an unsigned origin is refused by
    C3. It is protected (section 5.1).
+9. Over what an origin answers (section 6), a nameserver in the zone
+   (section 5.1, "Glue"), G, stands in one chain: the NS leaves that name
+   G are all the origin's own or all the record set's, and so is every
+   leaf that can answer for G's address, an A, AAAA or CNAME leaf at G,
+   one at a wildcard name `*.P` (P an ancestor of G) while G has no leaf
+   of its own, or a DNAME leaf at an ancestor of G. Each chain's guard
+   reads its own leaves alone, so glue in the other chain from its NS
+   would be guarded by neither. A state alone is one chain, so the rule
+   reads only what an origin answers (`zonerec.Answer`).
 
 Over what an origin answers (section 6), C3 to C7 are applied with every
 leaf read as of one scope.

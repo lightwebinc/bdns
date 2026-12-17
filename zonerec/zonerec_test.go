@@ -645,3 +645,52 @@ func TestAnswer(t *testing.T) {
 		}
 	}
 }
+
+// TestAnswerGlueChain is check C5 rule 9: an in-zone nameserver's NS leaves
+// and every leaf that can answer for its address are of one chain, the
+// record set's or the origin's own.
+func TestAnswerGlueChain(t *testing.T) {
+	a := func(name Name, last byte) *Leaf {
+		return &Leaf{Name: name, Type: TypeA, TTL: 300, Data: []Data{{Raw([]byte{192, 0, 2, last})}}}
+	}
+	aaaa := func(name Name) *Leaf {
+		return &Leaf{Name: name, Type: TypeAAAA, TTL: 300, Data: []Data{{Raw(append([]byte{0x20, 0x01, 0x0d, 0xb8}, make([]byte, 12)...))}}}
+	}
+	ns := func(name Name, host ...string) *Leaf {
+		return &Leaf{Name: name, Type: TypeNS, TTL: 3600, Data: []Data{{Rel(host...)}}}
+	}
+	nsAbs := &Leaf{Type: TypeNS, TTL: 3600, Data: []Data{{Abs("ns1", "example", "net")}}}
+	dname := &Leaf{Name: Name{"x"}, Type: TypeDNAME, TTL: 60, Data: []Data{{Abs("evil", "example")}}}
+	shop := Name{"shop"}
+	for _, tc := range []struct {
+		name     string
+		set, own []*Leaf
+		reason   string
+	}{
+		{"apex NS and its glue in the origin", nil, []*Leaf{ns(nil, "ns1"), a(Name{"ns1"}, 1), aaaa(Name{"ns1"})}, ""},
+		{"apex NS and its glue in the record set", []*Leaf{ns(nil, "ns1"), a(Name{"ns1"}, 1)}, nil, ""},
+		{"a cut and its glue in the record set", []*Leaf{ns(shop, "ns1", "shop"), a(Name{"ns1", "shop"}, 1)}, nil, ""},
+		{"an absolute nameserver, address in the other chain", []*Leaf{a(Name{"ns1"}, 1)}, []*Leaf{nsAbs}, ""},
+		{"a wildcard in the other chain when the nameserver has a leaf", []*Leaf{a(Name{"*"}, 2)}, []*Leaf{ns(nil, "ns1"), a(Name{"ns1"}, 1)}, ""},
+		{"apex NS in the origin, glue in the record set", []*Leaf{a(Name{"ns1"}, 1)}, []*Leaf{ns(nil, "ns1")}, "cut"},
+		{"apex NS in the record set, glue in the origin", []*Leaf{ns(nil, "ns1")}, []*Leaf{a(Name{"ns1"}, 1)}, "cut"},
+		{"a second address type in the other chain", []*Leaf{aaaa(Name{"ns1"})}, []*Leaf{ns(nil, "ns1"), a(Name{"ns1"}, 1)}, "cut"},
+		{"a cut in the origin, its glue in the record set", []*Leaf{a(Name{"ns1", "shop"}, 1)}, []*Leaf{ns(shop, "ns1", "shop")}, "cut"},
+		{"a wildcard in the other chain answers a nameserver with no leaf", []*Leaf{a(Name{"*"}, 2)}, []*Leaf{ns(nil, "ns1")}, "cut"},
+		{"a DNAME above the nameserver in the other chain", []*Leaf{dname}, []*Leaf{ns(nil, "ns1", "x"), a(Name{"ns1", "x"}, 1)}, "cut"},
+		{"one nameserver named from both chains", []*Leaf{ns(shop, "ns1")}, []*Leaf{ns(nil, "ns1"), a(Name{"ns1"}, 1)}, "cut"},
+	} {
+		SortLeaves(tc.set)
+		SortLeaves(tc.own)
+		if err := CheckLeaves(tc.set); err != nil {
+			t.Fatalf("%s: the record set alone: %v", tc.name, err)
+		}
+		if err := CheckLeaves(tc.own); err != nil {
+			t.Fatalf("%s: the origin alone: %v", tc.name, err)
+		}
+		_, err := Answer(tc.set, tc.own, originID)
+		if got := Reason(err); (tc.reason == "" && err != nil) || (tc.reason != "" && (got != tc.reason || !strings.Contains(err.Error(), "nameserver"))) {
+			t.Errorf("%s: %v (%s), want %q", tc.name, err, got, tc.reason)
+		}
+	}
+}
