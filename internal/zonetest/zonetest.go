@@ -29,7 +29,9 @@ type Chain struct {
 	roots  map[uint32]chainhash.Hash
 }
 
-func newChain() *Chain { return &Chain{height: 900_000, roots: map[uint32]chainhash.Hash{}} }
+func newChain(height uint32) *Chain {
+	return &Chain{height: height, roots: map[uint32]chainhash.Hash{}}
+}
 
 // IsValidRootForHeight implements chaintracker.ChainTracker.
 func (c *Chain) IsValidRootForHeight(_ context.Context, root *chainhash.Hash, h uint32) (bool, error) {
@@ -107,8 +109,12 @@ type Rig struct {
 }
 
 // NewRig is a chain of kind whose chain tree, of two outputs, is mined.
-func NewRig(t testing.TB, kind zonerec.Chain) *Rig {
-	r := &Rig{T: t, C: newChain(), Kind: kind, Owner: NewParty(t, 7), Other: NewParty(t, 5)}
+func NewRig(t testing.TB, kind zonerec.Chain) *Rig { return NewRigAt(t, kind, 900_000) }
+
+// NewRigAt is NewRig on a chain whose tip is at height before anything is
+// mined: a low height is a regtest or development chain's.
+func NewRigAt(t testing.TB, kind zonerec.Chain, height uint32) *Rig {
+	r := &Rig{T: t, C: newChain(height), Kind: kind, Owner: NewParty(t, 7), Other: NewParty(t, 5)}
 	r.Tree = transaction.NewTransaction()
 	r.Tree.AddInput(r.Coin())
 	for i := 0; i < 2; i++ {

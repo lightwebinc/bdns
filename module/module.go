@@ -10,6 +10,9 @@
 // | BDNS_MAX_BEEF             | the BEEF bound, at least 262144 (the default)                    |
 // | BDNS_CHAIN                | a chain view (woc:main, woc:test, asset:URL) an ordered replay   |
 // |                           | reads a chain's first parent from; none by default               |
+// | BDNS_NETWORK              | the network the host follows (main, test, regtest, teratestnet): |
+// |                           | the activation heights an unmined token's scripts run under;     |
+// |                           | main by default                                                  |
 //
 // Metrics, each label value preset at zero:
 //
@@ -70,6 +73,10 @@ type Config struct {
 	// Chain is the chain view an ordered replay reads a chain tree from
 	// (bcommon nodeapi.ParseChain), "" for none.
 	Chain string
+	// Network names the network the host follows (Networks), "" for
+	// DefaultNetwork: its activation heights are those an unmined token's
+	// scripts run under.
+	Network string
 }
 
 // ParseZone reads an identifier: 64 lower-case hex digits.
@@ -124,6 +131,13 @@ func ParseConfig(getenv func(string) string) (*Config, error) {
 		c.MaxBEEF = n
 	}
 	c.Chain = strings.TrimSpace(getenv("BDNS_CHAIN"))
+	c.Network = strings.TrimSpace(getenv("BDNS_NETWORK"))
+	if c.Network == "" {
+		c.Network = DefaultNetwork
+	}
+	if _, err := Heights(c.Network); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -179,8 +193,13 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 	if now == nil {
 		now = time.Now
 	}
+	heights, err := Heights(c.Network)
+	if err != nil {
+		return nil, err
+	}
 	ls := NewService(host, hdrs, now)
 	ls.maxBEEF = c.MaxBEEF
+	ls.UseHeights(heights)
 	if c.Chain != "" {
 		view, err := nodeapi.ParseChain(c.Chain, nodeapi.ChainOptions{Headers: hdrs})
 		if err != nil {
@@ -198,14 +217,15 @@ func Mount(host bmodule.Host, c *Config, hdrs chaintracker.ChainTracker, now fun
 	}
 	topics := map[string]bmodule.TopicManager{}
 	for _, zone := range c.Zones {
-		tm, err := NewTopicManager(host, zonerec.Admitter{Zone: zone, Headers: hdrs, MaxBEEF: c.MaxBEEF, Now: now, View: ls.Carry(zone)})
+		tm, err := NewTopicManager(host, zonerec.Admitter{Zone: zone, Headers: hdrs, MaxBEEF: c.MaxBEEF, Now: now, View: ls.Carry(zone),
+			Heights: heights})
 		if err != nil {
 			return nil, err
 		}
 		topics[tm.Topic] = tm
 	}
 	host.Log("bdns module mounted", map[string]any{"zones": len(c.Zones), "lookup": zonerec.LookupService, "headers": headersLine,
-		"max_beef": c.MaxBEEF, "build": Build})
+		"max_beef": c.MaxBEEF, "network": c.Network, "build": Build})
 	return &Mounted{Module: bmodule.Module{Topics: topics, Lookups: map[string]bmodule.LookupService{zonerec.LookupService: ls}}, LS: ls, config: c}, nil
 }
 

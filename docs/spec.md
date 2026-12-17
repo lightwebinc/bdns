@@ -998,6 +998,7 @@ admits then: while their writer may still write the chain's next state.
 | `BDNS_HEADERS_URL` | the http or https URL of a native header source (`/v1/root/<height>`, `/v1/tip`) proofs are checked against; else `OVERLAY_CHAIN_TRACKER_URL` when it is an http or https URL |
 | `BDNS_MAX_BEEF` | the largest submission the module reads, at least 262,144 (the default). A token, a piece and a record each keep their own bound of 196,608 |
 | `BDNS_CHAIN` | optional: a chain view (`woc:main`, `woc:test`, `asset:URL`) a replay reads a chain tree from, the parent of a chain's first token |
+| `BDNS_NETWORK` | the network the host follows, `main` (the default), `test`, `regtest` or `teratestnet`: the activation heights under which an unmined token's scripts run (label `script`) |
 
 ### 12.7 Attached and host records
 

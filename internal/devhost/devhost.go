@@ -20,10 +20,12 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/overlay/lookup"
+	"github.com/bsv-blockchain/go-sdk/script/interpreter/scriptflag"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
 	"github.com/lightwebinc/bcommon/chaintoken"
+	"github.com/lightwebinc/bcommon/headers"
 	bmodule "github.com/lightwebinc/bcommon/module"
 	"github.com/lightwebinc/bcommon/pushdrop"
 
@@ -39,10 +41,11 @@ const maxBody = zonerec.DefaultMaxBEEF + 1<<16
 // answers POST /submit (the topic in the x-topics header, the BEEF as the
 // body) and POST /lookup as an overlay engine does, and GET /healthz.
 type Host struct {
-	hdrs chaintracker.ChainTracker
-	now  func() time.Time
-	logf func(format string, args ...any)
-	ls   *module.Service
+	hdrs    chaintracker.ChainTracker
+	heights *scriptflag.ActivationHeights
+	now     func() time.Time
+	logf    func(format string, args ...any)
+	ls      *module.Service
 
 	mu    sync.Mutex // one submission or lookup at a time
 	tms   map[string]*module.TopicManager
@@ -67,11 +70,21 @@ func (sink) Preset(string, map[string]string)       {}
 func (sink) Gauge(string, func() float64)           {}
 
 // New is a host that checks proofs against hdrs. logf, when not nil,
-// receives the module's log lines.
+// receives the module's log lines. When hdrs is a bcommon headers.Client
+// whose Network is set, an unmined token's scripts run under that
+// network's activation heights (module.Heights), else under mainnet's.
 func New(hdrs chaintracker.ChainTracker, now func() time.Time, logf func(format string, args ...any)) (*Host, error) {
 	h := &Host{hdrs: hdrs, now: now, logf: logf, tms: map[string]*module.TopicManager{}, shown: map[string]bool{},
 		rows: map[transaction.Outpoint]*bmodule.Output{}}
+	if c, ok := hdrs.(*headers.Client); ok && c.Network != "" {
+		heights, err := module.Heights(c.Network)
+		if err != nil {
+			return nil, err
+		}
+		h.heights = heights
+	}
 	h.ls = module.NewService(sink{h}, hdrs, now)
+	h.ls.UseHeights(h.heights)
 	// As a host does at startup: the service reads pieces back through storage.
 	if _, err := h.ls.Restore(context.Background(), nil, h); err != nil {
 		return nil, err
@@ -145,7 +158,7 @@ func (h *Host) submit(topic string, beef []byte) (admit, retain []uint32, status
 			return nil, nil, http.StatusBadRequest, "no such topic"
 		}
 		if tm, err = module.NewTopicManager(sink{h}, zonerec.Admitter{Zone: zone, Headers: h.hdrs, MaxBEEF: zonerec.DefaultMaxBEEF,
-			Now: h.now, View: h.ls.Carry(zone)}); err != nil {
+			Now: h.now, View: h.ls.Carry(zone), Heights: h.heights}); err != nil {
 			return nil, nil, http.StatusInternalServerError, err.Error()
 		}
 		h.tms[topic] = tm
