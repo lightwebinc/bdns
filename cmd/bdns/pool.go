@@ -608,6 +608,26 @@ func (h *home) collect(ctx context.Context, resend bool) error {
 		h.c.notef("split %s mined at height %d: its outputs are ready", s.Txid, height)
 	}
 	h.st.Splits = kept
+	// A payment taken before its block (fund -beef, fund -pay) waits in the
+	// pool as unproven: its proof is collected here, as a split's is, or its
+	// coins would never become spendable.
+	if h.coin != nil {
+		for _, txid := range h.coin.UnprovenTxids() {
+			mp, height, err := h.proof(ctx, txid)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if mp == nil {
+				continue
+			}
+			if n, err := h.coin.Prove(txid, mp.Hex(), height); err != nil {
+				errs = append(errs, fmt.Errorf("payment %s mined, and its proof was not recorded (asked again on the next run): %w", txid, err))
+			} else if n > 0 {
+				h.c.notef("payment %s mined at height %d: %d coin(s) ready", txid, height, n)
+			}
+		}
+	}
 	if changed {
 		if err := h.save(); err != nil {
 			return err
@@ -616,14 +636,15 @@ func (h *home) collect(ctx context.Context, resend bool) error {
 	return errors.Join(errs...)
 }
 
-// pending reports a split that has no proof yet.
+// pending reports a split, or a payment the pool holds, that has no proof
+// yet.
 func (h *home) pending() bool {
 	for _, s := range h.st.Splits {
 		if s.BumpHex == "" {
 			return true
 		}
 	}
-	return false
+	return h.coin != nil && len(h.coin.UnprovenTxids()) > 0
 }
 
 // topUp builds, records and sends one split that brings the pool to want,
@@ -792,7 +813,7 @@ func (h *home) topUpOnce(ctx context.Context, want Depths) (*Split, error) {
 	return s, nil
 }
 
-const fundSynopsis = `fund [-txid TXID | -beef FILE | -blocks N | -from H] [-wait D] [depth flags]
+const fundSynopsis = `fund [-txid TXID | -beef FILE | -pay S [-wallet URL] | -blocks N | -from H] [-wait D] [depth flags]
 
 Take a payment to the fund address into the wallet, then build the pool:
 one transaction, a split, that turns a wallet coin into the ready outputs
@@ -800,11 +821,20 @@ the publishing commands spend. The outputs are ready once the split has a
 block; a publish takes them and never waits for one. With no flags fund
 tops the pool up from the coin the wallet holds and prints the pool.
 
+-pay S has a BRC-100 wallet pay S satoshis to the fund address and takes
+the payment at once, with no address to copy: the home's wallet_url, or
+-wallet URL (BSV Desktop: json+http://127.0.0.1:3321). The wallet asks its
+user before it pays, picks the coins and keeps its own change. A payment
+the wallet made from coin that has not mined yet is taken once it has a
+block, with fund -txid and the txid printed.
+
 -blocks and -from are coinbase: only on a regtest chain you run.`
 
 func (c *cli) cmdFund(ctx context.Context, args []string) error {
 	fs := c.flagSet("fund", fundSynopsis)
 	txid := fs.String("txid", "", "a mined payment to the fund address")
+	pay := fs.Uint64("pay", 0, "have a BRC-100 wallet pay this many satoshis to the fund address")
+	payWallet := fs.String("wallet", "", "with -pay: the wallet that pays (default the home's wallet_url)")
 	beef := fs.String("beef", "", `a payment as BEEF, a file or "-" for standard input`)
 	refuse := fs.Bool("refuse-unmined", false, "with -beef, take a mined payment only")
 	blocks := fs.Int("blocks", 0, "blocks to mine to the fund address (regtest, settle rpc:URL)")
@@ -827,13 +857,16 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 		return usagef("fund takes flags only")
 	}
 	ways := 0
-	for _, on := range []bool{*txid != "", *beef != "", *blocks != 0, *from != 0} {
+	for _, on := range []bool{*txid != "", *beef != "", *pay != 0, *blocks != 0, *from != 0} {
 		if on {
 			ways++
 		}
 	}
 	if ways > 1 || *blocks < 0 {
-		return usagef("fund takes one of -txid, -beef, -blocks and -from")
+		return usagef("fund takes one of -txid, -beef, -pay, -blocks and -from")
+	}
+	if *payWallet != "" && *pay == 0 {
+		return usagef("-wallet goes with -pay: the wallet that pays the fund address")
 	}
 	h, err := c.open(ctx, *fs.home)
 	if err != nil {
@@ -854,6 +887,10 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 		return usagef("%v", err)
 	}
 	switch {
+	case *pay != 0:
+		if err := c.fundFromWallet(ctx, h, *payWallet, *pay); err != nil {
+			return err
+		}
 	case *txid != "" || *beef != "":
 		var res chaincfg.Funded
 		if *txid != "" {
@@ -945,7 +982,7 @@ func (c *cli) cmdFund(ctx context.Context, args []string) error {
 	case built != nil:
 		return built
 	case *wait > 0 && h.pending():
-		return failf(exitUnmined, "a split has no block yet: its outputs are not ready (bdns fund or bdns pool asks again)")
+		return failf(exitUnmined, "a split or a payment has no block yet: its outputs are not ready (bdns fund or bdns pool asks again)")
 	}
 	return nil
 }

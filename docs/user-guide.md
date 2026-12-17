@@ -101,7 +101,15 @@ Publishing spends outputs that are already mined. `bdns fund` makes them.
    ```
 
 2. Pay the fund address from your own wallet, in one output of at least
-   the amount the message names. Pay each home in a transaction of its
+   the amount the message names. A BRC-100 wallet on this host (BSV
+   Desktop) can pay it for you, and step 3 is then done as well:
+
+   ```console
+   $ bdns fund -pay 12000 -wallet json+http://127.0.0.1:3321
+   ```
+
+   The wallet asks you to approve the payment. The home's `wallet_url`
+   is used when `-wallet` is left out. Pay each home in a transaction of its
    own, from coins never spent with another home's payment: one payment
    to two homes ties them together. 11277 satoshis is the figure at the
    default depths and fee; section 13 says what it is made of.

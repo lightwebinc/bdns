@@ -3,6 +3,23 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Added
+
+- `bdns fund -pay S [-wallet URL]`: a BRC-100 wallet (BSV Desktop over
+  `json+http://127.0.0.1:PORT`, or the home's `wallet_url`) pays the
+  fund address and hands the payment back, which is taken at once. It
+  replaces paying the address by hand and then `fund -txid`; the wallet
+  keeps the change.
+
+### Fixed
+
+- A payment taken before its block (`fund -beef`) waited in the pool for
+  ever: no command collected its proof. `bdns fund`, `bdns pool` and
+  every publishing command now collect it, as they collect a split's,
+  and `fund -wait` waits for it.
+
 ## 0.15.1 - 2026-12-17
 
 ### Security
