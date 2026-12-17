@@ -353,7 +353,9 @@ func TestDnsmasqIntegration(t *testing.T) {
 	integration(t)
 	bin, err := exec.LookPath("dnsmasq")
 	if err != nil {
-		t.Skip("no dnsmasq")
+		// Asked for (BDNS_TEST_KNOT=1): without dnsmasq the test fails, it
+		// does not pass by skipping.
+		t.Fatalf("BDNS_TEST_KNOT=1 and no dnsmasq on the PATH: %v", err)
 	}
 	dir := t.TempDir()
 	port := freePort(t)

@@ -81,7 +81,9 @@ until 1.0, a minor release may change the configuration.
   parent is configured under its origin, withdrawn once the origin no
   longer has it. The dnsmasq back end refuses one (`backend`), and so
   does a knot back end without `catalog_groups`: Knot DNS would serve it
-  unsigned under the parent's DS.
+  unsigned under the parent's DS. No child zone is written inside
+  another configured zone's namespace, or when its name or file name
+  would not fit.
 
 ### Changed
 

@@ -3,6 +3,7 @@ package render
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -192,5 +193,48 @@ func TestKnotRefusesUngroupedChild(t *testing.T) {
 	}
 	if len(k.ChildrenOf(a)) != 0 {
 		t.Fatal("a refused child is a member")
+	}
+}
+
+// A child zone is not written inside another configured zone's namespace
+// (of any origin), nor when its name or file name would not fit; each is
+// logged. A configured zone above the parent is not in the way.
+func TestChildZonesRefused(t *testing.T) {
+	long := strings.Repeat("a", 63)
+	cuts := []zonerec.Name{{"shop"}, {"x", "www"}, {"www"}, {long, long, long, long}, {long, long, long, strings.Repeat("b", 47)}}
+	var answer []*zonerec.Leaf
+	var rules []rule
+	for _, n := range cuts {
+		answer = append(answer, &zonerec.Leaf{Name: n, Type: zonerec.TypeNS, TTL: 300, Data: []zonerec.Data{{zonerec.Abs("ns", "example", "net")}}})
+		rules = append(rules, rule{name: n, mr: &zonerec.MemberRule{Rule: zonerec.RuleGrant}})
+	}
+	zonerec.SortLeaves(answer)
+	var logs []string
+	r := &Renderer{logged: map[string]string{}, Logf: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}
+	for _, d := range []string{"com", "example.com", "www.example.com"} {
+		r.zones = append(r.zones, &zone{cfg: zoneConfig(d, id(byte(len(d))))})
+	}
+	out := &verdict{answer: answer, rules: rules, zone: &Zone{Domain: "example.com", Serial: 3}}
+	r.childZones(r.zones[1], out)
+	var got []string
+	for _, c := range out.children {
+		got = append(got, c.Domain)
+	}
+	if strings.Join(got, " ") != "shop.example.com" || len(out.rules) != 1 {
+		t.Fatalf("children %v, %d rules", got, len(out.rules))
+	}
+	line := strings.Join(logs, "\n")
+	for _, want := range []string{
+		"no child zone x.www.example.com: it is at or below the configured zone www.example.com",
+		"no child zone www.example.com: it is at or below the configured zone www.example.com",
+		"its name passes 253 bytes",
+		"its file name would pass 255 bytes",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the log lacks %q:\n%s", want, line)
+		}
+	}
+	if childFits("shop.example.com") != "" {
+		t.Fatal("childFits")
 	}
 }

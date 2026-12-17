@@ -1060,10 +1060,11 @@ Take the algorithm 14 line with digest type 4 (SHA-384).
 **What is not a child zone.** A name with a member rule that is not a cut
 (no NS leaves at it) answers no member in a signed zone, and the log says
 so once: `bdns sign` refuses such a rule, so only a state signed elsewhere
-has one. A child zone whose domain is a configured zone's own is not
-written: that zone is the operator's, and the log says so once. Two
-configured zones never write one child zone: the first pass's owner keeps
-it.
+has one. No child zone is written at or below another configured zone
+that sits below the parent, of any origin: that namespace is the other
+zone's. Nor is one whose name passes 253 bytes or whose file name,
+`<domain>.zone`, passes 255. The log says so once for each. Two configured
+zones never write one child zone: the first pass's owner keeps it.
 
 **Withdrawal and restarts.** A child zone the next rendered state no
 longer has (its rule or its cut gone, or the zone no longer signed) is
@@ -1138,6 +1139,11 @@ unsigned under a DS.
 - **A child zone needs `catalog_groups`** on a knot back end, and is
   refused without it (`backend`, section 10.1): no back end writes a
   child zone its server would serve unsigned.
+- **No child zone inside another configured zone, or too long to write.**
+  A child zone whose domain is at or below another configured zone's
+  (one below the parent, of any origin), or whose name passes 253 bytes
+  or whose file name, `<domain>.zone`, passes 255, is not written; the
+  log says so once (section 10.1).
 - **The child zone's DS is the operator's to publish** (section 10.1):
   the renderer does not read the server's keys, and a KSK roll in the
   child needs a new signed origin state with the new DS.
@@ -1207,8 +1213,8 @@ BDNS_TEST_KNOT=1 go test -run Integration ./internal/render
 
 It starts the Knot DNS image, pinned by digest, on a high loopback port,
 and `dnsmasq` unprivileged on another, and removes both when it ends. With
-`BDNS_TEST_KNOT=1` set, a host without docker fails the Knot tests: they
-do not pass by skipping.
+`BDNS_TEST_KNOT=1` set, a host without docker fails the Knot tests, and
+one without `dnsmasq` the dnsmasq test: they do not pass by skipping.
 
 Signed zones (section 10):
 
@@ -1219,7 +1225,7 @@ Signed zones (section 10):
 | Pairing | `TestCovered`: the covered state is rendered, not the latest; one passed over at its `lapse` or not in the chain is `dnssec`; a covered tip that fails a check is `check` |
 | End to end | `TestRenderSigned` (`cmd/bdns`): `bdns sign` on the rig, the renderer writes a zone that validates from the DS, with the object's SOA over the operator's; a record set change no signed state covers leaves the file as it was; `bdns keep -sign` brings the change; a host that answers no `sigs` renders nothing (`no-sigs`) |
 | Catalog groups | `TestCatalogGroups`: a signed zone is in group `bdns-presigned` with `catalog_groups`, kept across a restart, and none without it |
-| Child zones | `TestChildOf`: the child's apex NS, glue and binding, names rebased, no DS, no glue at the cut, the members at its apex; `TestChildLabel`: a child's catalog label is neither its parent's nor another child's; `TestKnotChildren`: group `bdns-child`, kept across a restart under its parent's origin, withdrawn under another; `TestKnotRefusesUngroupedChild`: without `catalog_groups` a child zone is refused and not written, a signed zone is written; `TestDnsmasqRefusesChild` |
+| Child zones | `TestChildOf`: the child's apex NS, glue and binding, names rebased, no DS, no glue at the cut, the members at its apex; `TestChildLabel`: a child's catalog label is neither its parent's nor another child's; `TestKnotChildren`: group `bdns-child`, kept across a restart under its parent's origin, withdrawn under another; `TestKnotRefusesUngroupedChild`: without `catalog_groups` a child zone is refused and not written, a signed zone is written; `TestChildZonesRefused`: no child inside another configured zone below the parent, none too long, each logged, a configured zone above the parent not in the way; `TestDnsmasqRefusesChild` |
 | C5 rule 7 | `TestSignedCutBinding` (`zonerec`): `_bweb.<cut>` TXT passes in a signed origin only; any other type there, any other name below the cut, refused; `TestCutBinding` (`zonesign`): never signed in the parent |
 | Child end to end | `TestRenderSignedChild` (`cmd/bdns`): a cut with glue, DS, member rule and binding written with `bdns set -origin`, `grant` and `bind`, each signed as written; the parent validates and holds no `_bweb`; the child zone holds NS, glue, binding and `CAA 0 issue ";"`; without `catalog_groups` the child is refused (`backend`, logged) and the parent written; a restart keeps it; dropping the rule withdraws it |
 

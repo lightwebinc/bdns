@@ -679,44 +679,64 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 // a configured zone's is that zone's, and is not written.
 func (r *Renderer) childZones(z *zone, out *verdict) {
 	var rules []rule
-	var taken, notCut []string
+	var why []string
 	for _, ru := range out.rules {
 		if !isCut(out.answer, ru.name) {
 			// A signed zone holds no member record: a member name that is
 			// not a cut answers none (bdns sign refuses such a rule).
-			notCut = append(notCut, ru.name.String())
+			why = append(why, fmt.Sprintf("%s is not a cut: a signed zone holds no member record, so it answers none", ru.name))
+			continue
+		}
+		domain := childDomain(ru.name, z.cfg.Domain)
+		if reason := childFits(domain); reason != "" {
+			why = append(why, fmt.Sprintf("no child zone %s: %s", domain, reason))
+			continue
+		}
+		if other := r.within(domain, z.cfg.Domain); other != "" {
+			why = append(why, fmt.Sprintf("no child zone %s: it is at or below the configured zone %s", domain, other))
 			continue
 		}
 		c, skipped := childOf(out.answer, ru.name, z.cfg.Domain)
-		if r.configured(c.Domain) {
-			taken = append(taken, c.Domain)
-			continue
-		}
 		c.Origin, c.Serial, c.SOA = z.cfg.id, out.zone.Serial, z.cfg.SOA
 		out.children = append(out.children, c)
 		out.skipped = append(out.skipped, skipped...)
 		rules = append(rules, ru)
 	}
 	line := ""
-	if len(taken) > 0 {
-		line = fmt.Sprintf("zone %s: the child zones %s are configured zones of their own: they are not written as child zones", z.cfg.Domain, strings.Join(taken, ", "))
-	}
-	if len(notCut) > 0 {
-		line += fmt.Sprintf("; zone %s: signed: the member names %s are not cuts: a signed zone holds no member record, so they answer none", z.cfg.Domain, strings.Join(notCut, ", "))
-		line = strings.TrimPrefix(line, "; ")
+	if len(why) > 0 {
+		line = fmt.Sprintf("zone %s: signed: %s", z.cfg.Domain, strings.Join(why, "; "))
 	}
 	r.logOnce("child "+z.cfg.Domain, line)
 	out.rules = rules
 }
 
-// configured reports whether domain is a configured zone's.
-func (r *Renderer) configured(domain string) bool {
+// childFits is "" when a child zone at domain can be written: its name
+// within 253 bytes, and its file name, <domain>.zone, within 255.
+func childFits(domain string) string {
+	switch {
+	case len(domain) > 253:
+		return "its name passes 253 bytes"
+	case len(domain)+len(zoneSuffix) > 255:
+		return "its file name would pass 255 bytes"
+	}
+	return ""
+}
+
+// within is the configured zone, other than parent and its ancestors, at
+// or above the child domain, or "": such a zone (of any origin) owns that
+// namespace, and a child zone there would be served inside it. parent's
+// ancestors are not in the way: parent itself sits below them.
+func (r *Renderer) within(domain, parent string) string {
 	for _, z := range r.zones {
-		if z.cfg.Domain == domain {
-			return true
+		d := z.cfg.Domain
+		if d == parent || !strings.HasSuffix(d, "."+parent) {
+			continue
+		}
+		if domain == d || strings.HasSuffix(domain, "."+d) {
+			return d
 		}
 	}
-	return false
+	return ""
 }
 
 // childAt is the verdict's child zone at the cut name, or nil.
