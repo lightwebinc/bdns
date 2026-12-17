@@ -194,7 +194,7 @@ outputs are already there, and every command says so.
 
 ### DNSSEC signing keys
 
-A home's DNSSEC keys, the ones that will sign its zones (spec.md section
+A home's DNSSEC keys, the ones that sign its zones (`sign`, spec.md section
 6.1), are made from wallets the way the publisher key is, so nothing of a
 private key is written to disk and the wallets are what to back up. There
 are two sources:
