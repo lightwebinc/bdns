@@ -52,6 +52,12 @@ until 1.0, a minor release may change the configuration.
 - `bdns keep -sign`: signs a signed origin again when its record set moves
   on or its signatures are due.
 - Every state written to a signed origin's own leaves is signed.
+- `bdns key bundle`: pre-signed bundles. In one session the KSK signs
+  each signed origin's DNSKEY set ahead, a quarter's worth by default,
+  with staggered validity; signing carries the next one as each falls
+  due, so the KSK source is needed once a span or when the DNSKEY set
+  changes. Ordinary RRSIGs, kept in `state.json`; `keep -sign` warns 30
+  days before a bundle runs out.
 - `internal/zonesign` (the signer) and `internal/dnssectest` (a resolver's
   validation for tests, apart from the signer).
 

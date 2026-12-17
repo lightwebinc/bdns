@@ -55,10 +55,10 @@ func TestLockWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
+	go func(unlock func()) {
 		time.Sleep(300 * time.Millisecond)
 		unlock()
-	}()
+	}(unlock)
 	r.ok("pool")
 	raw, err := os.ReadFile(configPath(r.home))
 	if err != nil {

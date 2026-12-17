@@ -305,6 +305,19 @@ func (z *Zone) sign(k Key, rrs []dns.RR) ([]byte, error) {
 	return RDATA(sig)
 }
 
+// SignKeys is one RRSIG by the KSK k over the zone's DNSKEY set, valid
+// from the zone's Inception to its Expiration, as RDATA: a signature made
+// ahead, to be carried (Carried) once it is valid.
+func (z *Zone) SignKeys(k Key) ([]byte, error) {
+	if k.DNSKEY == nil || k.DNSKEY.Flags != zonerec.FlagsKSK || k.Signer == nil {
+		return nil, fmt.Errorf("%w: the DNSKEY set is signed by a KSK", ErrKeys)
+	}
+	if len(z.DNSKEYs) == 0 {
+		return nil, fmt.Errorf("%w: no DNSKEY set", ErrKeys)
+	}
+	return z.sign(k, z.keyRRs())
+}
+
 // keyRRs is the DNSKEY set as records at the apex.
 func (z *Zone) keyRRs() []dns.RR {
 	keys := make([]dns.RR, len(z.DNSKEYs))
