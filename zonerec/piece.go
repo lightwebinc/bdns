@@ -85,9 +85,10 @@ func (p *Piece) Encode() ([]byte, error) {
 // DecodePiece reads a leaves piece: the record rules with its own bound,
 // key by key, then the rules that join keys, in this order: the zone is the
 // identifier the genesis key and the anchor give, as a record set or as an
-// origin (id); then the object is within its chain's bound (an origin's
-// MaxSigSize, its greater object), the index is
-// one of its pieces and the bytes are that piece's length (piece).
+// origin (id); then the index is one of its object's pieces and the bytes
+// are that piece's length (piece). An origin's object is held to key 6's
+// bound, as a record set's: its greater object, the signatures object, has
+// a record set's leaves object's bound (MaxSigSize is MaxSetSize).
 func DecodePiece(raw []byte) (*Piece, error) {
 	f, err := record.Decode(raw, MaxPieceRecord, PKLast, MagicPiece)
 	if err != nil {
@@ -123,12 +124,6 @@ func DecodePiece(raw []byte) (*Piece, error) {
 	var ok bool
 	if p.Chain, ok = ChainOf(p.Zone, p.Genesis, p.AnchorTxid, p.AnchorVout); !ok {
 		return nil, fieldErr(ErrID, PKZone)
-	}
-	// An origin's pieces carry its leaves object, at most MaxOriginSize,
-	// or a signed state's signatures object, at most MaxSigSize: a piece
-	// does not say which, so it is held to the greater.
-	if p.Chain == ChainOrigin && p.Size > MaxSigSize {
-		return nil, fmt.Errorf("%w: an origin's object of %d bytes", ErrPiece, p.Size)
 	}
 	if p.Index >= Pieces(p.Size) || uint64(len(p.Bytes)) != pieceLen(p.Size, p.Index) {
 		return nil, fmt.Errorf("%w: piece %d of %d bytes in an object of %d", ErrPiece, p.Index, len(p.Bytes), p.Size)

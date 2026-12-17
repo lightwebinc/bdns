@@ -147,7 +147,7 @@ func TestSignedRefusals(t *testing.T) {
 		{"a DNSKEY twice", func(o *Origin) { o.DNSSEC.DNSKEYs = [][]byte{keys[0], keys[0]} }, "signed"},
 		{"DNSKEYs descending", func(o *Origin) { o.DNSSEC.DNSKEYs = [][]byte{keys[1], keys[0]} }, "signed"},
 		{"sigsize 0", func(o *Origin) { o.DNSSEC.SigSize = 0 }, "range"},
-		{"sigsize over 4 MiB", func(o *Origin) { o.DNSSEC.SigSize = MaxSigSize + 1 }, "range"},
+		{"sigsize over 16 MiB", func(o *Origin) { o.DNSSEC.SigSize = MaxSigSize + 1 }, "range"},
 		{"no signed extension", func(o *Origin) { o.Extensions = nil }, "signed"},
 		{"the extension not critical", func(o *Origin) { o.Extensions[0].Critical = false }, "signed"},
 		{"the extension with a body", func(o *Origin) { o.Extensions[0].Body = []byte{0} }, "signed"},
@@ -161,7 +161,7 @@ func TestSignedRefusals(t *testing.T) {
 			t.Errorf("%s: %v (%s), want %s", c.name, err, Reason(err), c.label)
 		}
 	}
-	// The bounds themselves are admitted: four keys, one KSK, sigsize 4 MiB.
+	// The bounds themselves are admitted: four keys, one KSK, sigsize 16 MiB.
 	o, _ := signedOrigin(t)
 	four := [][]byte{keys[0], keys[1], zsk, testDNSKEY(t, dnskey.KSK, 0x60)}
 	sortBytes(four)

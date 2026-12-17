@@ -27,7 +27,7 @@ const (
 // Bounds and fields of a signatures object.
 const (
 	// MaxSigPieces is how many pieces a signatures object of MaxSigSize
-	// bytes is cut into: 4,194,304 / 131,072.
+	// bytes is cut into: 16,777,216 / 131,072, a record set's 128.
 	MaxSigPieces = MaxSigSize / MaxPiece
 	MaxRRSIGs    = 4  // RRSIGs of one set or one NSEC record
 	P384SigLen   = 96 // an algorithm 14 signature: r then s, 48 bytes each
