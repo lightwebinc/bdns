@@ -284,3 +284,114 @@ func TestGlueGuarded(t *testing.T) {
 	r.ok("set", "-origin", "example.com", "-guard", guard, "ns1.sub", "300", "AAAA", "2001:db8::53")
 	r.ok("set", "-origin", "example.com", "api", "300", "A", "192.0.2.9")
 }
+
+// A cut's keys (spec section 8, C5 rule 8): -dnskey writes every operator's
+// ZSK in a DNSKEY leaf at the cut, beside its NS and DS, in a signed origin
+// only. The parent neither serves nor signs it, and its NSEC at the cut
+// names NS and DS alone. A cut without -dnskey drops the leaf, and -drop
+// removes it with the delegation.
+func TestCutKeys(t *testing.T) {
+	r, _, _ := keyRig(t)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("set", "@", "3600", "NS", "ns1.example.net.")
+	file, cold := coldKey(t, r)
+	ksk := derived(t, cold, dnskey.KSK, 7)
+	ksk.Hdr.Name = "sub.example.com."
+	zskA, zskB := derived(t, cold, dnskey.ZSK, 8), derived(t, cold, dnskey.ZSK, 9)
+	zskA.Hdr.Name, zskB.Hdr.Name = "sub.example.com.", "sub.example.com."
+	data := func(k *dns.DNSKEY) string {
+		return fmt.Sprintf("%d %d %d %s", k.Flags, k.Protocol, k.Algorithm, k.PublicKey)
+	}
+
+	// Refusals before anything is written.
+	if msg := r.exits(exitUsage, "cut", "-dnskey", zskA.String(), "sub", "ns1.example.net."); !strings.Contains(msg, "-ds") {
+		t.Fatal(msg)
+	}
+	for _, bad := range []string{
+		strings.Replace(zskA.String(), "DNSKEY\t256 3 14", "DNSKEY\t256 3 13", 1), // another algorithm
+		strings.Replace(zskA.String(), "DNSKEY\t256", "DNSKEY\t384", 1),           // revoked
+		strings.Replace(zskA.String(), "DNSKEY\t256 3", "DNSKEY\t256 2", 1),       // protocol 2
+		"256 3 14 AAAA", // short
+		"other.example.com. 3600 IN DNSKEY " + data(zskA), // another name
+		"sub.example.com. 3600 IN DS 1 14 2 " + strings.Repeat("ab", 32),
+	} {
+		r.exits(exitUsage, "cut", "-ds", ksk.String(), "-dnskey", bad, "sub", "ns1.example.net.")
+	}
+	if msg := r.exits(exitUsage, "cut", "-ds", "1 13 2 "+strings.Repeat("ab", 32), "-dnskey", zskA.String(), "sub", "ns1.example.net."); !strings.Contains(msg, "algorithm 14") {
+		t.Fatal(msg)
+	}
+	r.exits(exitUsage, "cut", "-drop", "-dnskey", zskA.String(), "sub")
+
+	// In an unsigned origin a DNSKEY leaf is the renderer's: C3.
+	if msg := r.exits(exitCheck, "cut", "-ds", ksk.String(), "-dnskey", zskA.String(), "sub", "ns1.example.net."); !strings.Contains(msg, "C3") {
+		t.Fatal(msg)
+	}
+
+	r.ok("key", "ksk", "-ksk-wallet", file)
+	r.ok("sign", "-ksk-wallet", file)
+	ds := []*dns.DS{derived(t, cold, dnskey.KSK, 1).ToDS(dns.SHA256)}
+	r.ok("cut", "-ds", ksk.String(), "-dnskey", zskA.String(), "-dnskey", data(zskB), "sub", "ns1.example.net.")
+	keys := func() []string {
+		var out []string
+		for _, l := range r.ownLeaves() {
+			if l.Name.Equal(zonerec.Name{"sub"}) && l.Type == zonerec.TypeDNSKEY {
+				for _, d := range l.Data {
+					out = append(out, fmt.Sprintf("%x", d.Wire(nil)))
+				}
+			}
+		}
+		return out
+	}
+	if got := keys(); len(got) != 2 {
+		t.Fatalf("the cut's keys: %v", got)
+	}
+	own := r.ownLeaves()
+	if err := zonerec.CheckSignedLeaves(own); err != nil {
+		t.Fatal(err)
+	}
+	if err := zonerec.CheckLeaves(own); err == nil || zonerec.Reason(err) != "renderer-type" {
+		t.Fatalf("unsigned: %v", err)
+	}
+	v := signed(t, r)
+	if err := dnssectest.Validate(v.zone, v.zone, "example.com", ds, r.now); err != nil {
+		t.Fatal(err)
+	}
+	for _, rr := range v.zone {
+		h := rr.Header()
+		if h.Name == "sub.example.com." && (h.Rrtype == dns.TypeDNSKEY || isRRSIGOver(rr, dns.TypeDNSKEY)) {
+			t.Fatalf("the parent serves the cut's keys: %s", rr)
+		}
+		if n, ok := rr.(*dns.NSEC); ok && n.Hdr.Name == "sub.example.com." && fmt.Sprint(n.TypeBitMap) != fmt.Sprint([]uint16{dns.TypeNS, dns.TypeDS, dns.TypeRRSIG, dns.TypeNSEC}) {
+			t.Fatalf("the NSEC at the cut: %s", n)
+		}
+	}
+
+	// The same keys in another order are no change; a cut without -dnskey
+	// drops them; -drop removes them with the delegation.
+	if out := r.ok("cut", "-ds", ksk.String(), "-dnskey", data(zskB), "-dnskey", zskA.String(), "sub", "ns1.example.net."); !strings.Contains(out, "no change") {
+		t.Fatal(out)
+	}
+	r.ok("cut", "-ds", ksk.String(), "-dnskey", zskA.String(), "sub", "ns1.example.net.")
+	if got := keys(); len(got) != 1 {
+		t.Fatalf("the cut's keys: %v", got)
+	}
+	r.ok("cut", "-ds", ksk.String(), "sub", "ns1.example.net.")
+	if got := keys(); len(got) != 0 {
+		t.Fatalf("the cut's keys: %v", got)
+	}
+	r.ok("cut", "-ds", ksk.String(), "-dnskey", zskA.String(), "sub", "ns1.example.net.")
+	r.ok("cut", "-drop", "sub")
+	for _, l := range r.ownLeaves() {
+		if below(l.Name, zonerec.Name{"sub"}) {
+			t.Fatalf("type %d left at %s", l.Type, l.Name)
+		}
+	}
+	signed(t, r)
+}
+
+// isRRSIGOver reports whether rr is an RRSIG over typ.
+func isRRSIGOver(rr dns.RR, typ uint16) bool {
+	s, ok := rr.(*dns.RRSIG)
+	return ok && s.TypeCovered == typ
+}

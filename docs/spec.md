@@ -461,7 +461,8 @@ that name is let through: its members are the child zone's (render.md).
 So is a TXT leaf at `_bweb.<cut>`, the binding of the cut's name (section
 11), one label below the cut: a renderer reads it for the child zone and
 never serves it in the parent, and a signer does not sign it there. No
-other leaf below a cut is let through.
+other leaf below a cut is let through. Nor is a DNSKEY leaf at the cut,
+but the cut's keys (below).
 "In a signed origin" is the origin state's own leaves when the state is
 signed (`zonerec.Origin.Check`), and what a signed origin answers
 (`zonerec.Origin.Answer`). A record set state does not know which origins
@@ -470,6 +471,27 @@ member rule at a cut in a record set is refused there (`cut`): a publisher
 writes the cut and its member rule in the signed origin's own leaves.
 Under a guard the cut's NS and DS leaves and its glue are protected
 names (section 5.1), as its member rule and binding are.
+
+**Several operators** (RFC 8901 model 2). A child zone carried by several
+operators is signed by each operator's server with keys of its own. The
+cut's DS leaf names every operator's KSK, and the **cut's keys**, a DNSKEY
+leaf at the cut's own name (section 8, C5 rule 8), name every operator's
+ZSK: its active one and any it has published ahead of a roll, or its CSK
+when it signs with one. Each renderer writes the cut's keys into the
+child zone's apex DNSKEY set, and each operator's server keeps them beside
+its own keys and signs the set with its own KSK (render.md section 10.1).
+So every operator's DNSKEY set holds every operator's ZSK, and a resolver
+that holds any one of them validates any operator's answers. Every
+operator signs with algorithm 14: a key of another algorithm in the
+DNSKEY set would ask every operator to sign every set with it too (RFC
+4035 section 2.2). The cut's keys are 1 to 64 records, a leaf's bound.
+This is a check of version 3, not a new version: a host of release
+0.16.0 or before marks a state with the cut's keys `renderer-type`, so its
+guard reference (section 5.1) differs from an upgraded host's, and every
+host that carries a signed origin is upgraded before the cut's keys are
+first published. The cut's keys are not yet a protected name (section 5.1): a
+thief of the owner's key alone could add a ZSK of his own to every
+operator's DNSKEY set. They are made protected before a release.
 
 **The signatures object** is a record (section 1), magic `bds` 0x01, last
 key 4, read by section 1's rules with a bound of 16,777,216 bytes in place
@@ -620,7 +642,7 @@ order, and the first refusal is the result.
 | --- | --- | --- |
 | C1 | `mismatch`, or the decoder's own | a leaves object that is not `size` bytes or does not hash to `data` (`mismatch`); then one that does not decode as section 5's leaves object within the state's bounds (the decoder's label); then one that does not hold `count` leaves under `root` (`mismatch`) |
 | C2 | `scope` | in an origin state, a leaf with a non-empty scope |
-| C3 | `renderer-type` | a leaf of type SOA (6) or of a DNSSEC type (RRSIG 46, NSEC 47, DNSKEY 48, NSEC3 50, NSEC3PARAM 51): a renderer writes these. Also OPT 41, CDS 59, CDNSKEY 60, TKEY 249, TSIG 250 and 251 to 255: these are not zone data |
+| C3 | `renderer-type` | a leaf of type SOA (6) or of a DNSSEC type (RRSIG 46, NSEC 47, DNSKEY 48, NSEC3 50, NSEC3PARAM 51): a renderer writes these, but a cut's keys in a signed origin (C5 rule 8). Also OPT 41, CDS 59, CDNSKEY 60, TKEY 249, TSIG 250 and 251 to 255: these are not zone data |
 | C4 | `cname` | a leaf of type CNAME (5) at the apex; one that holds more than one record; one at a name that has a leaf of another type under the same scope |
 | C5 | `cut` | a leaf at or below a name, other than the apex, that has a leaf of type NS (2), but for the exceptions below |
 | C6 | `no-name` | a leaf of type NS, CNAME, MX (15), PTR (12), SRV (33), DNAME (39), SVCB (64) or HTTPS (65) with a record whose data holds no name part |
@@ -648,6 +670,14 @@ order, and the first refusal is the result.
    the child zone's. A renderer never serves it in the parent zone and a
    signer never signs it there. Any other type at `_bweb.<cut>`, and any
    `_bweb` name deeper below the cut, is refused.
+8. In a signed origin, a DNSKEY (48) leaf at the cut's own name, every
+   record of section 6.1's key 19 form (flags 256 or 257, protocol 3,
+   algorithm 14, a 96-byte P-384 key), passes C3 and is let through: the
+   **cut's keys**, every operator's keys that each operator's copy of the
+   child zone carries (section 6.1, "Several operators"). A renderer never
+   serves it in the parent zone and a signer never signs it there. A
+   DNSKEY leaf anywhere else, of another form, or in an unsigned origin is
+   refused by C3.
 
 Over what an origin answers (section 6), C3 to C7 are applied with every
 leaf read as of one scope.

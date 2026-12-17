@@ -3,6 +3,33 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Added
+
+- A child zone signed by several operators validates whichever operator
+  answers (RFC 8901 model 2). The cut's keys, a DNSKEY leaf at a cut of a
+  signed origin (spec section 8, C5 rule 8), name every operator's ZSK;
+  `bdns cut -dnskey` (repeated, beside `-ds`) writes them. Each renderer
+  writes them into its child zone's DNSKEY set and never into the parent;
+  `bdns sign` never signs them there.
+
+### Changed
+
+- The `bdns-child` Knot DNS policy (render.md section 10.1) adds
+  `dnskey-management: incremental` (keep the cut's keys),
+  `zsk-lifetime: 0` (ZSK rolls by hand, published first),
+  `cds-cdnskey-publish: none` and `dnskey-ttl: 3600`. Apply it to every
+  operator's Knot DNS.
+- Check C3 lets the cut's keys through in a signed origin. A host of
+  0.16.0 or before marks such a state `renderer-type`: upgrade every host
+  that carries a signed origin before publishing them.
+
+### Not yet
+
+- The cut's keys are not a protected name under a guard (spec section
+  5.1). They are made protected before this is released.
+
 ## 0.16.2 - 2026-12-17
 
 ### Changed

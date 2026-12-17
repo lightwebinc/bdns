@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,17 +15,21 @@ import (
 	"github.com/lightwebinc/bdns/zonerec"
 )
 
-const cutSynopsis = `cut [-origin ID] [-wait D] [-guard KEY] [-ttl N] [-ds RECORD]... [-digest 2|4] NAME NS...
+const cutSynopsis = `cut [-origin ID] [-wait D] [-guard KEY] [-ttl N] [-ds RECORD]... [-digest 2|4] [-dnskey RECORD]... NAME NS...
 cut -drop [-origin ID] [-wait D] [-guard KEY] NAME
 
 Delegate NAME to a child zone: its NS records and, for a signed child, its
 DS records, in one new state of an origin's own leaves (spec section 6.1,
-"At a cut"). It replaces the NS and DS records NAME had. -ds takes a DS
-record's data ("TAG ALG TYPE DIGEST") or a whole DS, CDS, DNSKEY or CDNSKEY
-record of the child's apex; a DNSKEY gives its DS of digest type -digest
-(2, SHA-256, by default; or 4, SHA-384). With no -ds the delegation is
-insecure. Glue is written with bdns set -origin, and the cut's member rule
-with bdns grant -origin. -drop removes the delegation and its glue.`
+"At a cut"). It replaces the NS, DS and DNSKEY records NAME had. -ds takes
+a DS record's data ("TAG ALG TYPE DIGEST") or a whole DS, CDS, DNSKEY or
+CDNSKEY record of the child's apex; a DNSKEY gives its DS of digest type
+-digest (2, SHA-256, by default; or 4, SHA-384). With no -ds the delegation
+is insecure. -dnskey names a key every operator's copy of the child zone
+carries, for a child signed by several operators (RFC 8901): each
+operator's ZSK, as DNSKEY data ("FLAGS 3 14 KEY") or a whole DNSKEY or
+CDNSKEY record of the child's apex, ECDSA P-384 only. Glue is written with
+bdns set -origin, and the cut's member rule with bdns grant -origin. -drop
+removes the delegation, its keys and its glue.`
 
 // cutAlgorithms are the DNSSEC algorithms a child's DS may name: those RFC
 // 8624 has a signer use or a validator support (RSASHA256, RSASHA512,
@@ -115,6 +120,51 @@ func cutDS(v, fqdn string, digest uint8) (string, error) {
 	return fmt.Sprintf("%d %d %d %X", ds.KeyTag, ds.Algorithm, ds.DigestType, raw), nil
 }
 
+// cutDNSKEY reads one -dnskey value as DNSKEY data in zone file form: the
+// data of a DNSKEY record or a whole DNSKEY or CDNSKEY record whose owner
+// is fqdn. The key is held to spec section 6.1's key 19 form, the one form
+// a cut's keys take (check C3): flags 256 or 257, protocol 3, algorithm 14,
+// a 96-byte P-384 key. Every operator signs with one algorithm (RFC 4035
+// section 2.2, RFC 8901 section 4), and bdns's is 14.
+func cutDNSKEY(v, fqdn string) (string, error) {
+	var k *dns.DNSKEY
+	if f := strings.Fields(v); len(f) >= 4 && !strings.Contains(v, " IN ") && !strings.HasSuffix(f[0], ".") {
+		rr, err := dns.NewRR(fqdn + " 3600 IN DNSKEY " + v)
+		if err != nil || rr == nil {
+			return "", fmt.Errorf("-dnskey %q: not DNSKEY data (FLAGS 3 14 KEY)", v)
+		}
+		k = rr.(*dns.DNSKEY)
+	} else {
+		rr, err := dns.NewRR(v)
+		if err != nil || rr == nil {
+			return "", fmt.Errorf("-dnskey %q: neither DNSKEY data nor a record", v)
+		}
+		if !strings.EqualFold(rr.Header().Name, fqdn) {
+			return "", fmt.Errorf("-dnskey %q: a record of %s, not of %s", v, rr.Header().Name, fqdn)
+		}
+		switch x := rr.(type) {
+		case *dns.DNSKEY:
+			k = x
+		case *dns.CDNSKEY:
+			k = &x.DNSKEY
+		default:
+			return "", fmt.Errorf("-dnskey %q: a %s record, not DNSKEY or CDNSKEY", v, dns.TypeToString[rr.Header().Rrtype])
+		}
+	}
+	raw, err := base64.StdEncoding.DecodeString(k.PublicKey)
+	switch {
+	case k.Flags != zonerec.FlagsZSK && k.Flags != zonerec.FlagsKSK:
+		return "", fmt.Errorf("-dnskey %q: flags %d: 256 (a ZSK) or 257", v, k.Flags)
+	case k.Protocol != zonerec.DNSProtocol:
+		return "", fmt.Errorf("-dnskey %q: protocol %d, not 3", v, k.Protocol)
+	case k.Algorithm != zonerec.AlgP384:
+		return "", fmt.Errorf("-dnskey %q: algorithm %d: every operator signs with ECDSA P-384, 14 (RFC 4035 section 2.2)", v, k.Algorithm)
+	case err != nil || len(raw) != zonerec.DNSKEYLen-4:
+		return "", fmt.Errorf("-dnskey %q: a P-384 key is %d bytes", v, zonerec.DNSKEYLen-4)
+	}
+	return fmt.Sprintf("%d %d %d %s", k.Flags, k.Protocol, k.Algorithm, base64.StdEncoding.EncodeToString(raw)), nil
+}
+
 // below reports whether name is at or below cut.
 func below(name, cut zonerec.Name) bool {
 	return len(name) >= len(cut) && name[len(name)-len(cut):].Equal(cut)
@@ -124,12 +174,16 @@ func (c *cli) cmdCut(ctx context.Context, args []string) error {
 	fs := c.flagSet("cut", cutSynopsis)
 	t := targetFlags(fs, false)
 	t.own = true
-	ttl := fs.Uint64("ttl", 3600, "the TTL of the NS and DS records")
-	drop := fs.Bool("drop", false, "remove NAME's delegation and its glue")
+	ttl := fs.Uint64("ttl", 3600, "the TTL of the NS, DS and DNSKEY records")
+	drop := fs.Bool("drop", false, "remove NAME's delegation, its keys and its glue")
 	digest := fs.Uint("digest", 2, "the digest type of a DS made from a DNSKEY: 2 (SHA-256) or 4 (SHA-384)")
-	var dsArgs []string
+	var dsArgs, keyArgs []string
 	fs.Func("ds", "a DS record of the child zone, its data or a whole DS, CDS, DNSKEY or CDNSKEY record (repeat for more)", func(v string) error {
 		dsArgs = append(dsArgs, v)
+		return nil
+	})
+	fs.Func("dnskey", "a key every operator's copy of the child zone carries, its DNSKEY data or a whole DNSKEY or CDNSKEY record (repeat for more)", func(v string) error {
+		keyArgs = append(keyArgs, v)
 		return nil
 	})
 	rest, err := fs.parse(args)
@@ -137,8 +191,10 @@ func (c *cli) cmdCut(ctx context.Context, args []string) error {
 		return err
 	}
 	switch {
-	case *drop && (len(rest) != 1 || len(dsArgs) > 0):
-		return usagef("cut -drop NAME takes no NS and no -ds")
+	case *drop && (len(rest) != 1 || len(dsArgs) > 0 || len(keyArgs) > 0):
+		return usagef("cut -drop NAME takes no NS, no -ds and no -dnskey")
+	case len(keyArgs) > 0 && len(dsArgs) == 0:
+		return usagef("-dnskey is for a signed child: name its operators' DS with -ds")
 	case !*drop && len(rest) < 2:
 		return usagef("cut NAME NS...")
 	case *t.zone != "":
@@ -178,6 +234,9 @@ func (c *cli) cmdCut(ctx context.Context, args []string) error {
 					if err != nil {
 						return nil, false, usagef("%v", err)
 					}
+					if len(keyArgs) > 0 && strings.Fields(d)[1] != "14" {
+						return nil, false, usagef("-ds %q: with -dnskey every operator signs with ECDSA P-384: a DS of algorithm 14 (RFC 4035 section 2.2)", v)
+					}
 					data = append(data, d)
 				}
 				ds, err := present.Leaf(rest[0], ttlText, "DS", data, p.domain)
@@ -185,6 +244,21 @@ func (c *cli) cmdCut(ctx context.Context, args []string) error {
 					return nil, false, usagef("%v", err)
 				}
 				add = append(add, ds)
+				if len(keyArgs) > 0 {
+					var keys []string
+					for _, v := range keyArgs {
+						k, err := cutDNSKEY(v, fqdn)
+						if err != nil {
+							return nil, false, usagef("%v", err)
+						}
+						keys = append(keys, k)
+					}
+					kl, err := present.Leaf(rest[0], ttlText, "DNSKEY", keys, p.domain)
+					if err != nil {
+						return nil, false, usagef("%v", err)
+					}
+					add = append(add, kl)
+				}
 			}
 		}
 		var kept, removed, glue []*zonerec.Leaf
@@ -192,7 +266,7 @@ func (c *cli) cmdCut(ctx context.Context, args []string) error {
 		for _, l := range leaves {
 			switch {
 			case !below(l.Name, name):
-			case l.Name.Equal(name) && (l.Type == zonerec.TypeNS || l.Type == zonerec.TypeDS):
+			case l.Name.Equal(name) && (l.Type == zonerec.TypeNS || l.Type == zonerec.TypeDS || l.Type == zonerec.TypeDNSKEY):
 				removed = append(removed, l)
 				continue
 			case l.Name.Equal(name) && l.Type == zonerec.TypeMemberRule:

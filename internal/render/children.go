@@ -64,8 +64,10 @@ func isCut(answer []*zonerec.Leaf, name zonerec.Name) bool {
 
 // childOf is the child zone at the cut name under domain, before its
 // members (members.go) are added: the cut's NS as the child's apex NS, the
-// glue below the cut, and the binding _bweb.<cut> TXT (C5 rule 7), each
-// rebased. Glue at the cut's own name stays the parent's: the child's apex
+// cut's keys (C5 rule 8) as DNSKEY records at the child's apex, which the
+// child's server keeps beside its own keys and signs with its own KSK
+// (RFC 8901 model 2, render.md section 10.1), the glue below the cut, and
+// the binding _bweb.<cut> TXT (C5 rule 7), each rebased. Glue at the cut's own name stays the parent's: the child's apex
 // addresses are its members'. answer is what the origin answers, its member
 // rules taken out; the leaves the child cannot hold under its domain are
 // left out (Fit).
@@ -78,7 +80,7 @@ func childOf(answer []*zonerec.Leaf, name zonerec.Name, domain string) (*Zone, [
 			continue
 		}
 		switch {
-		case len(rel) == 0 && l.Type == zonerec.TypeNS,
+		case len(rel) == 0 && (l.Type == zonerec.TypeNS || l.Type == zonerec.TypeDNSKEY),
 			len(rel) > 0 && (l.Type == zonerec.TypeA || l.Type == zonerec.TypeAAAA),
 			len(rel) == 1 && l.IsCutBinding(1):
 			leaves = append(leaves, rebase(l, name, parent))

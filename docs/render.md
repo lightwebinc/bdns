@@ -1035,10 +1035,12 @@ the delegation (NS, DS and glue), signed by the publisher.
 | apex NS | the cut's NS leaves: a name at or below the cut becomes the child's, any other relative name absolute under the parent |
 | glue | A and AAAA leaves below the cut, renamed under the child. Glue at the cut's own name stays the parent's: the child's apex addresses are its members' |
 | `_bweb` TXT | the binding `_bweb.<cut>` TXT, which C5 lets through in a signed origin (spec section 8, rule 7). The parent never serves it, and `bdns sign` does not sign it there |
+| apex DNSKEY, other operators' | the cut's keys, a DNSKEY leaf at the cut (spec section 8, rule 8), when several operators sign the child (below). The parent never serves them, and `bdns sign` does not sign them there |
 | apex A, AAAA, CAA, HTTPS and `_acme-challenge` TXT | the members phase (section 5), as for any member name |
 | SOA | the operator's `soa`, as for an unsigned zone (section 4); the serial is the parent's. Knot DNS sets its own (`serial-policy`) |
 
-No DS, RRSIG, NSEC or DNSKEY record is written in it: the server signs.
+No DS, RRSIG or NSEC record is written in it, and no DNSKEY but the
+cut's keys: the server signs, with keys of its own.
 Each child zone is a catalog member under a label of its own (28 letters
 of a hash over the origin and the child's domain, never the parent's
 label), in group `bdns-child` with `catalog_groups`. Its file's marker
@@ -1057,22 +1059,60 @@ keymgr <cut>.<domain>. ds
 
 Take the algorithm 14 line with digest type 4 (SHA-384).
 
-**Several operators.** Each renderer writes its own child zone and its
-own server signs it with its own keys, so a child zone carried by several
-operators has one key set per operator. A server that holds the parent
-and the child answers for names under the cut from its own child zone.
-What is published today is the parent's DS set: one DS leaf at the cut,
-1 to 64 records (C5 rule 2 lets it through at the cut's own name, and
-`bdns cut` takes `-ds` once for each). Naming every operator's KSK there
-lets each operator's DNSKEY set validate from the parent. It does not
-make every answer validate: each operator's DNSKEY set holds that
-operator's keys alone, so a resolver that holds one operator's DNSKEY set
-and is answered by another's server finds the RRSIGs under keys it does
-not have, and the answer bogus, until the set it holds expires. Keeping
-every operator's ZSK in every DNSKEY set is RFC 8901's multi-signer model,
-not in version 3. `bdns cut` replaces the DS set, so every operator's DS
-is named in one run; a change of one operator's keys takes a new cut with
-all of them.
+**Several operators** (RFC 8901 model 2). Each renderer writes its own
+child zone and its own server signs it with its own keys. For every
+answer to validate, whichever operator a resolver asks and whichever
+operator's DNSKEY set it holds, every operator's DNSKEY set must hold
+every operator's ZSK. The chain carries them: the owner names every
+operator's KSK in the cut's DS and every operator's ZSK in the **cut's
+keys**, one `bdns cut` with a `-ds` and a `-dnskey` for each
+([command.md](command.md)). Each renderer writes the cut's keys at the
+child's apex, with the leaf's TTL; the server keeps them beside its own
+(`dnskey-management: incremental`, below) and signs the DNSKEY set with
+its own KSK and everything else with its own ZSK. A resolver holding
+operator A's set then holds B's ZSK, and B's answers validate.
+
+| Operator's DNSKEY set | Holds |
+| --- | --- |
+| A's | A's KSK, A's ZSK, B's ZSK |
+| B's | B's KSK, B's ZSK, A's ZSK |
+
+A single operator names no `-dnskey`, and its child zone is as before.
+Every operator signs with ECDSA P-384, algorithm 14: the cut's keys take
+no other (RFC 4035 section 2.2 would have every operator sign with every
+algorithm in the set). Each operator takes its keys from its server:
+
+```sh
+keymgr <cut>.<domain>. ds             # its KSK's DS, for -ds
+keymgr <cut>.<domain>. list           # its keys: the ZSK's key tag
+keymgr <cut>.<domain>. dnskey <tag>   # the ZSK's DNSKEY, for -dnskey
+```
+
+`bdns cut` replaces the NS, DS and DNSKEY records of the cut together, so
+every operator's are named in each run. Every change is a cut, and the
+waits between them are DNS TTLs, counted from when every operator's
+renderer has written the new state:
+
+| Change | Cuts |
+| --- | --- |
+| add operator C | 1. DS and keys with C's, NS without C. 2. After the larger of the DS and DNSKEY TTLs, NS with C |
+| remove operator C | 1. NS without C. 2. After the NS TTL, DS and keys without C's. Then C withdraws the zone |
+| a ZSK roll at A (RFC 8901 section 6.2) | 1. A makes its new ZSK, published but not active. 2. Keys with both of A's ZSKs. 3. After the DNSKEY TTL, A makes the new one active and retires the old. 4. After the zone's largest TTL, keys without A's old ZSK |
+| a KSK roll at A | 1. A makes its new KSK, which signs A's set beside the old. 2. DS with both of A's KSKs. 3. After the DS TTL, A retires the old KSK. 4. DS without it. No other operator changes |
+
+**Check it from outside.** The renderer does not read its server's keys.
+Each operator compares `dig @<server> <cut>.<domain> DNSKEY` with the cut's
+keys (`bdns show`): every key of the cut's keys must be in every
+operator's answer. A server that dropped them (left at
+`dnskey-management: full`) or signs with a ZSK not yet published (left at
+Knot's 30-day ZSK roll) shows here first.
+
+**NSEC.** Every operator's server makes its own NSEC chain (`nsec3: off`
+in every `bdns-child` policy), RFC 8901 section 5.1's single method. The
+chains match while the operators' child zones do; their members can
+differ, since each renderer answers the members its own checker passes
+(section 5), and a resolver may then cache one operator's denial. This is
+so with one key set too.
 
 **What is not a child zone.** A name with a member rule that is not a cut
 (no NS leaves at it) answers no member in a signed zone, and the log says
@@ -1112,6 +1152,10 @@ policy:
     nsec3: off
     rrsig-lifetime: 56d
     rrsig-refresh: 35d
+    dnskey-ttl: 3600
+    zsk-lifetime: 0
+    dnskey-management: incremental
+    cds-cdnskey-publish: none
 
 template:
   - id: bdns-child
@@ -1133,6 +1177,18 @@ zone:
 
 - `dnssec-signing: on` with the `bdns-child` policy: the server signs,
   ECDSA P-384 (algorithm 14), NSEC.
+- `dnskey-management: incremental`: the server keeps the DNSKEY records
+  of the file, the cut's keys, beside its own. The default, `full`,
+  deletes them at every signing.
+- `zsk-lifetime: 0`: no ZSK roll the owner has not published first: with
+  several operators, a roll on the server's own clock signs with a ZSK no
+  other operator's DNSKEY set holds. A ZSK roll is made by hand (above).
+- `dnskey-ttl: 3600`: the cut's keys carry the cut's TTL (`bdns cut
+  -ttl`, 3600 by default), and one record set has one TTL. Keep the two
+  equal.
+- `cds-cdnskey-publish: none`: the DS set is the owner's, written with
+  `bdns cut`; a CDS of one operator names its own KSK alone, and a parent
+  that read it would drop the others' (RFC 8901 section 8).
 - `zonefile-load: difference-no-serial` and `journal-content: all`: the
   renderer's file is the zone's content, and Knot DNS keeps its signatures
   and its serial in the journal across a reload, raising the serial at
@@ -1164,9 +1220,13 @@ unsigned under a DS.
 - **The child zone's DS is the operator's to publish** (section 10.1):
   the renderer does not read the server's keys, and a KSK roll in the
   child needs a new signed origin state with the new DS.
-- **No multi-signer child zone** (RFC 8901): with several operators, each
-  signs its child zone with its own keys, and a resolver that mixes their
-  answers can find them bogus (section 10.1, "Several operators").
+- **The cut's keys are the owner's to keep current** (section 10.1,
+  "Several operators"): the renderer writes them and does not compare them
+  with any server's keys; a ZSK roll at one operator takes a cut before
+  and after it.
+- **The cut's keys are not yet guarded.** Spec section 5.1 does not list
+  them as a protected name in this version: they are made protected
+  before a release.
 - **The renderer never signs.** A signed zone carries the publisher's
   signatures, as made (section 10).
 - **Member changes keep the serial** (section 5.2).
@@ -1247,6 +1307,8 @@ Signed zones (section 10):
 | Catalog groups | `TestCatalogGroups`: a signed zone is in group `bdns-presigned` with `catalog_groups`, kept across a restart, and none without it |
 | Child zones | `TestChildOf`: the child's apex NS, glue and binding, names rebased, no DS, no glue at the cut, the members at its apex; `TestChildLabel`: a child's catalog label is neither its parent's nor another child's; `TestKnotChildren`: group `bdns-child`, kept across a restart under its parent's origin, withdrawn under another; `TestKnotRefusesUngroupedChild`: without `catalog_groups` a child zone is refused and not written, a signed zone is written; `TestChildZonesRefused`: no child inside another configured zone below the parent, none too long, each logged, a configured zone above the parent not in the way; `TestDnsmasqRefusesChild` |
 | C5 rule 7 | `TestSignedCutBinding` (`zonerec`): `_bweb.<cut>` TXT passes in a signed origin only; any other type there, any other name below the cut, refused; `TestCutBinding` (`zonesign`): never signed in the parent |
+| C5 rule 8 | `TestSignedCutKeys` (`zonerec`): a DNSKEY leaf of key 19's form at a cut passes in a signed origin only; at the apex, off a cut, below one, of algorithm 13, revoked, short, or with a name, refused (`renderer-type`); CDS and CDNSKEY stay refused; `TestCutKeys` (`zonesign`): never signed in the parent, whose NSEC at the cut names NS and DS |
+| Several operators | `TestMultiSigner`: two operators, each signing the child as Knot DNS does with `dnskey-management: incremental`; the cut's keys are in the child's file and not the parent's; every answer of either operator validates under either's DNSKEY set from the parent's DS (`internal/dnssectest`), and without the import B's answers fail under A's set; `TestChildNoKeys`: no cut's keys, no DNSKEY in the child; `TestCutKeys` (`cmd/bdns`): `bdns cut -dnskey` |
 | Child end to end | `TestRenderSignedChild` (`cmd/bdns`): a cut with glue, DS, member rule and binding written with `bdns set -origin`, `grant` and `bind`, each signed as written; the parent validates and holds no `_bweb`; the child zone holds NS, glue, binding and `CAA 0 issue ";"`; without `catalog_groups` the child is refused (`backend`, logged) and the parent written; a restart keeps it; dropping the rule withdraws it |
 
 `TestDNSSECIntegration`, under the same `BDNS_TEST_KNOT=1`, runs Knot DNS

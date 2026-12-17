@@ -33,6 +33,10 @@ policy:
     nsec3: off
     rrsig-lifetime: 56d
     rrsig-refresh: 35d
+    dnskey-ttl: 3600
+    zsk-lifetime: 0
+    dnskey-management: incremental
+    cds-cdnskey-publish: none
 
 template:
   - id: bdns

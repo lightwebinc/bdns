@@ -85,11 +85,13 @@ func (l *Leaf) names(name Name) bool {
 // it: of the same scope, or with either scope empty. It lets through the NS
 // leaves at the cut, DS at the cut, and A and AAAA leaves whose name an NS
 // record of the cut gives as a single name part relative to the origin.
+// CheckSignedLeaves also lets through a cut's keys (C3 and C5 rule 8).
 func CheckLeaves(leaves []*Leaf) error { return checkLeaves(leaves, false, false) }
 
 // CheckSignedLeaves is CheckLeaves for a signed origin state's own leaves
 // (spec section 6.1): C5 also lets through a member rule at a cut's own
-// name, whose members are the child zone's.
+// name, whose members are the child zone's, and C3 and C5 a DNSKEY leaf of
+// key 19's form there, the keys of the child zone's operators.
 func CheckSignedLeaves(leaves []*Leaf) error { return checkLeaves(leaves, false, true) }
 
 // CheckAnswer applies C3 to C7 to what an origin answers: the leaves are
@@ -107,8 +109,17 @@ func checkLeaves(leaves []*Leaf, merged, signed bool) error {
 		}
 		return l.Scope
 	}
+	// The NS leaves off the apex, by name: C3 reads them for a cut's keys,
+	// C5 for every cut.
+	cuts := map[string][]*Leaf{}
+	for _, l := range leaves {
+		if l.Type == TypeNS && len(l.Name) > 0 {
+			k := string(l.Name.appendKey(nil))
+			cuts[k] = append(cuts[k], l)
+		}
+	}
 	for i, l := range leaves {
-		if notData(l.Type) {
+		if notData(l.Type) && (!signed || !l.isCutKeys(cuts[string(l.Name.appendKey(nil))], merged)) {
 			return fmt.Errorf("%w: leaf %d, %s type %d", ErrRendererType, i, l.Name, l.Type)
 		}
 	}
@@ -132,14 +143,7 @@ func checkLeaves(leaves []*Leaf, merged, signed bool) error {
 			return fmt.Errorf("%w: leaf %d, %s, beside another type", ErrCNAME, i, l.Name)
 		}
 	}
-	// C5: the NS leaves off the apex, by name.
-	cuts := map[string][]*Leaf{}
-	for _, l := range leaves {
-		if l.Type == TypeNS && len(l.Name) > 0 {
-			k := string(l.Name.appendKey(nil))
-			cuts[k] = append(cuts[k], l)
-		}
-	}
+	// C5.
 	if len(cuts) > 0 {
 		for i, l := range leaves {
 			for j := range l.Name {
@@ -184,7 +188,7 @@ func (l *Leaf) underCut(ns []*Leaf, j int, merged, signed bool) bool {
 		return false
 	case atCut && (l.Type == TypeNS || l.Type == TypeDS):
 		return false
-	case atCut && signed && l.Type == TypeMemberRule:
+	case atCut && signed && (l.Type == TypeMemberRule || l.Type == TypeDNSKEY):
 		return false
 	case signed && l.IsCutBinding(j):
 		return false
@@ -200,6 +204,31 @@ func (l *Leaf) underCut(ns []*Leaf, j int, merged, signed bool) bool {
 // the renderer for the cut's members and never served in the parent.
 func (l *Leaf) IsCutBinding(j int) bool {
 	return j == 1 && l.Type == TypeTXT && len(l.Name) > 1 && l.Name[0] == LabelBinding
+}
+
+// isCutKeys reports whether l is a cut's keys: a DNSKEY leaf at the name
+// of ns, a cut's NS leaves, of the same scope or either scope empty (any,
+// when merged), whose every record is a DNSKEY of spec section 6.1's key 19
+// form. In a signed origin C3 and C5 (rule 8) let it through: the keys of
+// every operator of the child zone, which each operator's server keeps in
+// its own DNSKEY set (RFC 8901 model 2). The parent never serves it.
+func (l *Leaf) isCutKeys(ns []*Leaf, merged bool) bool {
+	if l.Type != TypeDNSKEY || len(l.Name) == 0 {
+		return false
+	}
+	cut := false
+	for _, c := range ns {
+		cut = cut || merged || scopesMeet(c.Scope, l.Scope)
+	}
+	if !cut {
+		return false
+	}
+	for _, d := range l.Data {
+		if CheckDNSKEY(d.Wire(nil)) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // check is the checks of spec section 8 over a state's leaves object:

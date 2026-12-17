@@ -426,3 +426,67 @@ func sortBytes(a [][]byte) {
 		}
 	}
 }
+
+// A cut's keys (spec section 8, C3 and C5 rule 8): a DNSKEY leaf at a cut's
+// own name, every record of key 19's form, passes in a signed origin only;
+// anywhere else, or of another form, it is the renderer's type.
+func TestSignedCutKeys(t *testing.T) {
+	key := func(flags uint16, alg byte, n int) Data {
+		return Data{Raw(append([]byte{byte(flags >> 8), byte(flags), DNSProtocol, alg}, bytes.Repeat([]byte{0x33}, n)...))}
+	}
+	keys := func(name Name, d ...Data) *Leaf { return &Leaf{Name: name, Type: TypeDNSKEY, TTL: 3600, Data: d} }
+	with := func(extra *Leaf) []*Leaf {
+		l := append(append([]*Leaf{}, cutLeaves(t)...), extra)
+		SortLeaves(l)
+		return l
+	}
+	good := with(keys(Name{"www"}, key(FlagsZSK, AlgP384, 96), key(FlagsKSK, AlgP384, 96)))
+	if err := CheckSignedLeaves(good); err != nil {
+		t.Fatalf("signed: %v", err)
+	}
+	if err := CheckSignedAnswer(good); err != nil {
+		t.Fatalf("signed answer: %v", err)
+	}
+	if err := CheckLeaves(good); Reason(err) != "renderer-type" {
+		t.Fatalf("unsigned: %v", err)
+	}
+	if err := CheckAnswer(good); Reason(err) != "renderer-type" {
+		t.Fatalf("unsigned answer: %v", err)
+	}
+	o, _ := signedOrigin(t)
+	object, err := o.Commit(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Check(object); err != nil {
+		t.Fatalf("signed origin: %v", err)
+	}
+	plain := *o
+	plain.SetDNSSEC(nil)
+	if _, err := plain.Check(object); Reason(err) != "renderer-type" {
+		t.Fatalf("unsigned origin: %v", err)
+	}
+
+	for name, extra := range map[string]*Leaf{
+		"at the apex":         keys(nil, key(FlagsZSK, AlgP384, 96)),
+		"off a cut":           keys(Name{"api"}, key(FlagsZSK, AlgP384, 96)),
+		"below the cut":       keys(Name{"x", "www"}, key(FlagsZSK, AlgP384, 96)),
+		"algorithm 13":        keys(Name{"www"}, key(FlagsZSK, 13, 64)),
+		"one of algorithm 13": keys(Name{"www"}, key(FlagsZSK, AlgP384, 96), key(FlagsZSK, 13, 96)),
+		"revoked":             keys(Name{"www"}, key(FlagsKSK|0x80, AlgP384, 96)),
+		"a short key":         keys(Name{"www"}, key(FlagsZSK, AlgP384, 95)),
+		"a name in its data":  keys(Name{"www"}, Data{Rel("www")}),
+	} {
+		if err := CheckSignedLeaves(with(extra)); Reason(err) != "renderer-type" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// CDS and CDNSKEY stay refused at a cut.
+	for _, typ := range []uint16{TypeCDS, TypeCDNSKEY} {
+		l := keys(Name{"www"}, key(FlagsKSK, AlgP384, 96))
+		l.Type = typ
+		if err := CheckSignedLeaves(with(l)); Reason(err) != "renderer-type" {
+			t.Errorf("type %d: %v", typ, err)
+		}
+	}
+}

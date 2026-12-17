@@ -587,13 +587,14 @@ name and type must share one TTL.
 ### cut
 
 ```text
-bdns cut [-origin ID] [-wait D] [-guard KEY] [-ttl N] [-ds RECORD]... [-digest 2|4] NAME NS...
+bdns cut [-origin ID] [-wait D] [-guard KEY] [-ttl N] [-ds RECORD]... [-digest 2|4] [-dnskey RECORD]... NAME NS...
 bdns cut -drop [-origin ID] [-wait D] [-guard KEY] NAME
 ```
 
-Delegates NAME to a child zone: its NS records and its DS records in one
-new state of an origin's own leaves (`-origin`, by default the home's one
-origin), replacing the NS and DS records NAME had. Why the origin's own
+Delegates NAME to a child zone: its NS records, its DS records and, for a
+child signed by several operators, the cut's keys, in one new state of an
+origin's own leaves (`-origin`, by default the home's one origin),
+replacing the NS, DS and DNSKEY records NAME had. Why the origin's own
 leaves: a record set does not know which origins answer with it, so a
 member rule at a cut is let through only there (spec section 6.1, "At a
 cut"), and the DS that ties the child's keys to the parent's belongs with
@@ -604,8 +605,9 @@ signed state names the cut without its DS.
 | --- | --- |
 | `-ds` | a DS of the child, repeated for more: DS data (`TAG ALG TYPE DIGEST`, the digest in one or more groups of hexadecimal digits) or a whole DS, CDS, DNSKEY or CDNSKEY record of the child's apex. With no `-ds` the delegation is insecure, and says so once the state is written |
 | `-digest` | the digest type of a DS made from a DNSKEY: 2 (SHA-256, the default) or 4 (SHA-384) |
-| `-ttl` | the NS and DS records' TTL, default 3600 |
-| `-drop` | removes NAME's NS and DS, and the glue under it |
+| `-dnskey` | a key every operator's copy of the child zone carries, repeated for more: each operator's ZSK (and any it has published ahead of a roll), as DNSKEY data (`FLAGS 3 14 KEY`) or a whole DNSKEY or CDNSKEY record of the child's apex. It needs `-ds`, and in a signed origin only (check C3, exit 5 otherwise). With no `-dnskey` the cut has no keys, the single operator's case |
+| `-ttl` | the NS, DS and DNSKEY records' TTL, default 3600 |
+| `-drop` | removes NAME's NS, DS and DNSKEY, and the glue under it |
 
 A DS is held to what a resolver can use; anything else exits 2:
 
@@ -614,15 +616,35 @@ A DS is held to what a resolver can use; anything else exits 2:
 | algorithm | 8, 10, 13, 14, 15 or 16, the algorithms RFC 8624 has a signer use or a validator support. Algorithm 0, the RFC 8078 delete form, in any of the four record forms, is refused: a cut with no `-ds` is the insecure delegation. The P-384 rule is for the keys `bdns` makes; a child zone's keys are its operator's |
 | digest type | 2 (SHA-256, 32 bytes) or 4 (SHA-384, 48 bytes), the digest that long. SHA-1 (1) is refused, RFC 8624 |
 | a DNSKEY or CDNSKEY | protocol 3, flags with ZONE and SEP (257), not REVOKE (RFC 5011) |
+| with `-dnskey` | algorithm 14 only: every operator signs with one algorithm (RFC 4035 section 2.2, RFC 8901 section 4) |
+
+A `-dnskey` is held to the form of the cut's keys (spec section 8, C5
+rule 8); anything else exits 2:
+
+| Field | Taken |
+| --- | --- |
+| flags | 256 (a ZSK) or 257 (a CSK, for an operator that signs with one) |
+| protocol | 3 |
+| algorithm | 14, ECDSA P-384 |
+| key | 96 bytes |
+
+Why the chain carries them: each operator's server signs its copy of the
+child with its own keys, and a resolver that holds one operator's DNSKEY
+set validates another's answers only when that set holds the other's ZSK
+(RFC 8901 model 2). Each renderer writes the cut's keys into its child
+zone, and its server keeps them beside its own
+([render.md](render.md) section 10.1, "Several operators", with the order
+of cuts to add or remove an operator and to roll a key).
 
 The apex is no cut (exit 2): its NS records are written with `bdns set`.
-On an origin with a guard, a cut's NS and DS and its glue are protected
-names (spec section 5.1): `cut`, `cut -ds` and `cut -drop`, and `set
--origin` of glue, each need `-guard`, as `guard` below says, and exit 5
-without it, naming the records.
-In a signed origin the state is signed as it is written: the DS is signed
-by the ZSK, and the NS and any glue are not. A name the origin answers
-at or under the cut, other than its NS, DS, glue and member rule, is
+On an origin with a guard, a cut's NS, DS and keys and its glue are
+protected names (spec section 5.1): `cut`, `cut -ds`, `cut -dnskey` and
+`cut -drop`, and `set -origin` of glue, each need `-guard`, as `guard`
+below says, and exit 5 without it, naming the records. In a signed origin
+the state is signed as it is written: the DS is signed by the ZSK, and the
+NS, any glue and the cut's keys are not. A name the origin answers at or
+under the cut, other than its NS, DS, glue, member rule and the cut's
+keys, is
 refused by check C5 (exit 5), whichever chain it is on.
 
 Glue, an A or AAAA record of an NS target under the cut, is written with
