@@ -333,22 +333,32 @@ bdns: refused by check C5 (cut): zonerec: a leaf at or below a delegation: leaf 
 The child zone itself is another zone: its owner publishes it, with bdns
 or with any DNS server.
 
-In a signed zone, a name whose addresses are its members' (section 10)
-must be such a delegation, written in the origin's own leaves, with its
-binding beside it at `_bweb.<name>`:
+In a signed zone (section 14), a name whose addresses are its members'
+(section 10) must be such a delegation, written in the origin's own
+leaves with `bdns cut`, which puts the NS and DS in one state and holds
+each DS to what a resolver can use, with its binding beside it at
+`_bweb.<name>`:
 
 ```console
-$ bdns set -origin example.com shop 300 NS ns.shop
+$ bdns cut -ds "<the DS of the child's key>" shop ns.shop
 $ bdns set -origin example.com ns.shop 300 A 192.0.2.54
 $ bdns grant -origin example.com shop 02c6...
 $ bdns bind -origin example.com shop SITE
-$ bdns set -origin example.com shop 300 DS "<the DS of the child's key>"
 ```
 
 The renderer writes the child zone `shop.example.com` with the members'
 records, and its DNS server signs it with keys of its own; the DS is the
 one that server gives for its key ([render.md](render.md) section 10.1).
 The binding is the child zone's: it is not served or signed in yours.
+`bdns cut -drop shop` removes the delegation and its glue, after `bdns
+grant -origin example.com -drop shop`.
+
+When several operators carry the zone, each one's server signs its own
+copy of the child zone with its own keys. Name every operator's DS in the
+one `bdns cut`, a `-ds` for each, since `cut` replaces the DS set. That
+lets each operator's keys validate from your zone, but a resolver that
+mixes two operators' answers can still find them bogus
+([render.md](render.md) section 10.1, "Several operators").
 
 The NS at the apex names the servers that answer your zone. The apex is
 delegated to them by the parent zone, at your registrar, as for any DNS
@@ -546,7 +556,7 @@ through the settlement leg (`settle`).
 | --- | --- | --- |
 | a chain output | 1,000 satoshis (`pool.chain_sats`) | one for each new record set and each new origin; it pays for the chain's first token |
 | a fee coin | 1,000 satoshis (`pool.fee_sats`) | one pays the miner fee of each later state; its change returns to the wallet when the state mines and pays for further states |
-| a leaves output | 1 satoshi | one for each 128 KiB of a published state's leaves object |
+| a leaves output | 1 satoshi | one for each 128 KiB of a published state's leaves object, and of a signed origin state's signatures object |
 | an attach or host output | 1 satoshi | a web host's: one for each member, challenge, finding or host record written or renewed |
 | the miner fee | 100 satoshis per 1,000 bytes, at least 100 satoshis a transaction (`fee`) | each split and each state token |
 
@@ -567,19 +577,51 @@ this software.
 
 ## 14. DNSSEC
 
-DNSSEC signing is not built.
+The publisher signs the zone; the renderer and the DNS server sign
+nothing of it. A signed origin state carries the DNSKEY set and commits
+to the signatures, so a server that holds no key can refuse an answer but
+not forge one. Every key is ECDSA P-384, algorithm 14
+([command.md](command.md) section 1, "DNSSEC signing keys"; spec section
+6.1).
 
-| Thing | State |
+| Key | Made from | Needed |
+| --- | --- | --- |
+| ZSK | the home's wallet | at every signing |
+| KSK | the KSK source, kept apart: a key file or another wallet (`ksk_wallet` or `-ksk-wallet`) | to sign the DNSKEY set, and to roll the KSK |
+
+Upgrade every overlay host that carries the zone, and every renderer,
+before the first signed state: an older host or renderer stops the chain
+at it.
+
+```console
+$ bdns key ksk -ksk-wallet /media/usb/example.ksk   # prints the KSK's DNSKEY and DS
+$ bdns sign -ksk-wallet /media/usb/example.ksk      # the first signed state
+$ bdns keep -sign                                   # signs again as the zone and the clock need
+```
+
+| Step | |
 | --- | --- |
-| signing a zone | the renderer does not sign what it writes |
-| DNSSEC records in a zone | refused: DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS and CDNSKEY cannot be leaves (check C3, `renderer-type`), and `bdns import` leaves them out |
-| the origin's `signing` field | reserved and empty |
-| DS for a delegated child | can be published, as in section 9 |
+| the DS at the parent | give the DS `key ksk` or `bdns key show` prints to your registrar, after the first signed state has reached the servers |
+| a change of the record set | not served until a signed state covers it: the renderer answers the covered state whole. `bdns sign`, or `bdns keep -sign`, signs it |
+| a change of the origin's own leaves | `set`, `delete`, `import`, `cut`, `grant`, `advert`, `bind` and `guard` sign the state they write |
+| lifetimes | signatures are valid 56 days and made again at 35 days left, by default (`signing` in `config.json`) |
+| the KSK source offline | `bdns key bundle` signs the DNSKEY set ahead for a span (90 days by default), so the source is fetched once a span |
+| key rolls | `bdns roll zsk` and `bdns roll ksk`, three steps each with waits; `bdns roll status` |
+| the nameserver | Knot DNS, with the `bdns-presigned` template ([render.md](render.md) section 10). The dnsmasq back end refuses a signed zone |
+| a name whose addresses are its members' | must be a delegated name with a child zone (section 9) |
 
-Zone data is authenticated in bdns by other means: each state is signed
-by the owner's key and mined, and `bdns prove` gives a proof that a name
-is or is not in the latest state. Those are checked by `bdns` and by a
-renderer, not by a DNS resolver.
+Alert on `bdns_render_zone_signatures_expire_timestamp_seconds`: the
+renderer serves signatures as they were made, and an expired one is the
+publisher's to renew.
+
+DNSSEC records are never leaves: DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM,
+CDS and CDNSKEY are refused (check C3, `renderer-type`), and `bdns import`
+leaves them out. A DS at a delegated name is a leaf, the parent's record.
+NSEC3 is not made.
+
+Apart from DNSSEC, each state is signed by the owner's key and mined, and
+`bdns prove` gives a proof that a name is or is not in the latest state.
+Those are checked by `bdns` and by a renderer, not by a DNS resolver.
 
 ## 15. Check what a host holds
 
@@ -685,6 +727,9 @@ the reason. The publisher's side of the common ones:
 | `not-accepted` | the record set no longer lists the origin |
 | `check` | the latest state fails a check or lacks the guard's signature: publish a state that passes |
 | `lapsed` | no state has mined within its `lapse`: `bdns confirm` |
+| `dnssec` | a signed state's signatures do not sign what the renderer writes: `bdns sign` again |
+| `no-sigs` | no host the renderer reads answers a signed state's signatures object whole. The renderer asks again at every pass, since a host may take the object's pieces after the state (spec section 12.5); a later signed state (`bdns sign`) brings an object of its own |
+| `backend` | for a signed zone: a dnsmasq back end, or a child zone on a knot back end without `catalog_groups` ([render.md](render.md) section 10) |
 
 The full table is in [render.md](render.md) section 2.
 
@@ -694,6 +739,7 @@ The full table is in [render.md](render.md) section 2.
 | --- | --- |
 | the whole home, after `init` and after each `fund` and `create` | the wallet makes the publisher key every chain is signed under; `state.json` holds the pool, the chains' latest tokens and the domain names, which are in no record |
 | the guard key, apart from the home | without it a protected name cannot change again |
+| the KSK source, apart from the home | without it the DNSKEY set cannot be signed again once its signature runs out, and the DS at the parent must change |
 | the output of `bdns create` | the identifiers and the `renderer` line |
 
 A lost wallet cannot write its chains again, and nothing in this version

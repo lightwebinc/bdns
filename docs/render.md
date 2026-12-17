@@ -1045,8 +1045,8 @@ label), in group `bdns-child` with `catalog_groups`. Its file's marker
 line ends in `child`.
 
 **The DS.** The child's server makes its keys; its KSK's DS goes into the
-signed origin's own leaves at the cut (`bdns set -origin ... <cut> DS`),
-and `bdns sign` signs it in the parent. Until it does, a resolver finds
+signed origin's own leaves at the cut (`bdns cut -ds ... <cut> NS...`,
+[command.md](command.md)), and the state is signed as it is written. Until it does, a resolver finds
 the child insecure under a parent with no DS, or bogus under a DS for
 other keys: publish the DS of the key the server signs with before the
 child's first members matter. On Knot DNS:
@@ -1056,6 +1056,23 @@ keymgr <cut>.<domain>. ds
 ```
 
 Take the algorithm 14 line with digest type 4 (SHA-384).
+
+**Several operators.** Each renderer writes its own child zone and its
+own server signs it with its own keys, so a child zone carried by several
+operators has one key set per operator. A server that holds the parent
+and the child answers for names under the cut from its own child zone.
+What is published today is the parent's DS set: one DS leaf at the cut,
+1 to 64 records (C5 rule 2 lets it through at the cut's own name, and
+`bdns cut` takes `-ds` once for each). Naming every operator's KSK there
+lets each operator's DNSKEY set validate from the parent. It does not
+make every answer validate: each operator's DNSKEY set holds that
+operator's keys alone, so a resolver that holds one operator's DNSKEY set
+and is answered by another's server finds the RRSIGs under keys it does
+not have, and the answer bogus, until the set it holds expires. Keeping
+every operator's ZSK in every DNSKEY set is RFC 8901's multi-signer model,
+not in version 3. `bdns cut` replaces the DS set, so every operator's DS
+is named in one run; a change of one operator's keys takes a new cut with
+all of them.
 
 **What is not a child zone.** A name with a member rule that is not a cut
 (no NS leaves at it) answers no member in a signed zone, and the log says
@@ -1147,6 +1164,9 @@ unsigned under a DS.
 - **The child zone's DS is the operator's to publish** (section 10.1):
   the renderer does not read the server's keys, and a KSK roll in the
   child needs a new signed origin state with the new DS.
+- **No multi-signer child zone** (RFC 8901): with several operators, each
+  signs its child zone with its own keys, and a resolver that mixes their
+  answers can find them bogus (section 10.1, "Several operators").
 - **The renderer never signs.** A signed zone carries the publisher's
   signatures, as made (section 10).
 - **Member changes keep the serial** (section 5.2).

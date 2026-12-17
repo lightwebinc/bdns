@@ -25,8 +25,8 @@ server, and answers on port 53.
 | record codec | the records, their leaves, the root and its proofs, admission | `zonerec/`, [docs/spec.md](docs/spec.md) |
 | overlay module | admits a zone's records on a host and answers lookups (`tm_bdns_<z>`, `ls_bdns`) | `module/` |
 | `bdns` | a publisher's command: create a zone, change its records, read them back verified | `cmd/bdns/`, [docs/command.md](docs/command.md) |
-| DNSSEC keys | a home's ECDSA P-384 keys: the ZSK from its wallet, the KSK from a source kept apart; `bdns key ksk`, `bdns key show` print DNSKEY and DS. Nothing signs a zone yet | `internal/dnskey/`, [docs/command.md](docs/command.md) section 1 |
-| `bdns render` | the renderer: follows zones on an overlay host, verifies each state, and writes Knot DNS zone files with a catalog zone, and dnsmasq hosts files | `internal/render/`, [docs/render.md](docs/render.md) |
+| DNSSEC | the publisher signs: `bdns sign` publishes a signed origin state, `bdns keep -sign` keeps it signed, `bdns roll` rolls the keys, `bdns cut` delegates a child zone. ECDSA P-384 keys, the ZSK from the home's wallet, the KSK from a source kept apart | `internal/dnskey/`, `internal/zonesign/`, [docs/command.md](docs/command.md) sections 1 and 4 |
+| `bdns render` | the renderer: follows zones on an overlay host, verifies each state and each signature, and writes Knot DNS zone files with a catalog zone, child zones its server signs, and dnsmasq hosts files | `internal/render/`, [docs/render.md](docs/render.md) |
 
 A follower of another kind reads the stream `bdns follow` prints:
 [docs/follow.md](docs/follow.md).
