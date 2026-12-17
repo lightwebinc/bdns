@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/miekg/dns"
@@ -49,6 +50,9 @@ type Roll struct {
 	Step int    `json:"step"`
 	At   int64  `json:"at"`
 	Wait uint64 `json:"wait"`
+	// TTL is the greatest TTL of a signed set seen served since step 1:
+	// data the old ZSK signed may be cached that long.
+	TTL uint32 `json:"ttl,omitempty"`
 }
 
 // due is when the roll's next step may run.
@@ -152,6 +156,23 @@ func (s *served) note(x *zonerec.Sigs) {
 	s.maxTTL, s.dnskeyTTL = max(s.maxTTL, zonesign.MaxTTL(x)), max(s.dnskeyTTL, k)
 }
 
+// prevSigs is the signatures object of the chain's state before its latest,
+// when the home keeps it; nil otherwise.
+func (h *home) prevSigs(c *Chain) *zonerec.Sigs {
+	if c.Prev == nil || c.Prev.Sigs == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(h.objectPath(c.Prev.Sigs))
+	if err != nil {
+		return nil
+	}
+	s, err := zonerec.DecodeSigs(raw)
+	if err != nil {
+		return nil
+	}
+	return s
+}
+
 // rollSign signs every signed origin with the key set ks, the KSK signing
 // the DNSKEY set when kskSigns. Every origin's latest state is mined first,
 // or nothing is signed. It returns the TTLs served before and after.
@@ -170,6 +191,8 @@ func (h *home) rollSign(ctx context.Context, ks *KeySet, kskSigns bool, source s
 			return sv, fmt.Errorf("origin %s: reading what it serves: %w", short(id), err)
 		}
 		sv.note(s)
+		// The state before it may still be cached, with its TTLs.
+		sv.note(h.prevSigs(h.st.Chains[id]))
 	}
 	var errs []error
 	var hosts error
@@ -236,6 +259,7 @@ func (h *home) rollZSK(ctx context.Context, ks *KeySet, propagation time.Duratio
 		if err != nil && !hostsOnly(err) {
 			return err
 		}
+		r.TTL = max(r.TTL, sv.maxTTL)
 		return errors.Join(h.stepDone(r, 1, propagation+time.Duration(sv.dnskeyTTL)*time.Second, "the new ZSK signs"), err)
 	case r.Step == 1:
 		// 2, active: the new ZSK signs, the old stays published.
@@ -248,8 +272,10 @@ func (h *home) rollZSK(ctx context.Context, ks *KeySet, propagation time.Duratio
 			return err
 		}
 		// Data signed by the old ZSK may be cached until the greatest TTL
-		// of what was served before the step, or of what it serves now.
-		return errors.Join(h.stepDone(next.Roll, 2, propagation+time.Duration(sv.maxTTL)*time.Second, "the old ZSK leaves"), err)
+		// served since step 1: before step 1 and the state before it, and
+		// before and after this step.
+		next.Roll.TTL = max(next.Roll.TTL, sv.maxTTL)
+		return errors.Join(h.stepDone(next.Roll, 2, propagation+time.Duration(next.Roll.TTL)*time.Second, "the old ZSK leaves"), err)
 	default:
 		// 3, retire: the old ZSK leaves the DNSKEY set. The roll stays at
 		// step 2 until every origin is signed without the old ZSK: a run

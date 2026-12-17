@@ -49,10 +49,14 @@ func TestRollEndToEnd(t *testing.T) {
 	r.fund()
 	r.ok("create", "-domain", "example.com")
 	r.ok("set", "@", "3600", "NS", "ns1.example.net.")
-	r.ok("set", "www", "300", "A", "192.0.2.1")
+	r.ok("set", "www", "7200", "A", "192.0.2.1")
 	file, cold := coldKey(t, r)
 	r.ok("key", "ksk", "-ksk-wallet", file)
 	r.ok("sign", "-ksk-wallet", file)
+	// A TTL lowered just before the roll: data the old ZSK signed with the
+	// higher TTL may still be cached when step 2 is done.
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	r.exits(0, "keep", "-sign", "-once")
 
 	ksk1 := derived(t, cold, dnskey.KSK, 1)
 	zsk1, zsk2 := derived(t, hot, dnskey.ZSK, 1), derived(t, hot, dnskey.ZSK, 2)
@@ -92,8 +96,11 @@ func TestRollEndToEnd(t *testing.T) {
 	r.now = r.now.Add(2*time.Hour + time.Second) // propagation + the DNSKEY TTL
 	r.exits(0, "roll", "zsk", "-propagation", "1h")
 	step("zsk 2, active", ds1, tagSet(ksk1, zsk1, zsk2), zsk2)
-	r.exits(exitFailed, "roll", "zsk")
-	r.now = r.now.Add(2*time.Hour + time.Second) // propagation + the greatest TTL, 3600
+	r.now = r.now.Add(2*time.Hour + time.Second) // propagation + the greatest TTL now served, 3600: too soon
+	if msg := r.exits(exitFailed, "roll", "zsk"); !strings.Contains(msg, "waits until") {
+		t.Fatal(msg)
+	}
+	r.now = r.now.Add(time.Hour) // propagation + the 7200 served before the roll
 	// As a step 3 leaves the home when one origin is signed and another
 	// fails: the old ZSK is out of the key set, and the roll still at step
 	// 2, so the next run does step 3 again rather than start a new roll.

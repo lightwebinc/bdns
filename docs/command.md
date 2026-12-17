@@ -929,11 +929,17 @@ under way exits 2.
 | Roll | Step | What changes | The next step waits |
 | --- | --- | --- | --- |
 | ZSK, pre-publish | 1, publish | the next ZSK generation joins the DNSKEY set; the old ZSK still signs | `-propagation` + the DNSKEY set's TTL, the greater of the one served before the step and after |
-| | 2, active | the new ZSK signs; the old stays in the DNSKEY set | `-propagation` + the greatest TTL of a signed set, over what was served before the step and after |
+| | 2, active | the new ZSK signs; the old stays in the DNSKEY set | `-propagation` + the greatest TTL of a signed set served since step 1: each origin's state before step 1 and the one before it, and what each step served |
 | | 3, retire | the old ZSK leaves the DNSKEY set | |
 | KSK, double DS | 1, ds | nothing in the zone: the new KSK's DS records are printed, to add at the parent beside the old | `-propagation` + `-ds-ttl` |
 | | 2, swap | the new KSK replaces the old in the DNSKEY set and signs it | `-propagation` + the DNSKEY set's TTL, the greater of the one served before the step and after |
 | | 3, done | the old KSK's DS records are printed, to remove at the parent | |
+
+A roll reads the TTLs of each origin's latest state and of the state
+before it, and keeps the greatest seen from step 1 on (`dnssec.roll.ttl`).
+A TTL lowered further back, within the old TTL of step 1, is not seen,
+and data the old ZSK signed could outlive the step 2 wait: lower a TTL
+no sooner before a ZSK roll than the old TTL, unless in the latest state.
 
 `-propagation` (default 1 hour) is how long a signed state takes to reach
 every server, beyond the TTLs; `-ds-ttl` (default 24 hours) is the
