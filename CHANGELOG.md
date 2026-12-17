@@ -79,7 +79,9 @@ until 1.0, a minor release may change the configuration.
   signs it (Knot DNS template `bdns-child`, P-384 policy, catalog group
   `bdns-child` under a label of its own). Kept across a restart while its
   parent is configured under its origin, withdrawn once the origin no
-  longer has it. The dnsmasq back end refuses one (`backend`).
+  longer has it. The dnsmasq back end refuses one (`backend`), and so
+  does a knot back end without `catalog_groups`: Knot DNS would serve it
+  unsigned under the parent's DS.
 
 ### Changed
 

@@ -396,8 +396,22 @@ func (k *Knot) Reconcile(zones []ZoneConfig) error {
 	return nil
 }
 
+// ErrChildUngrouped is a child zone given to a knot back end without
+// catalog_groups: Knot DNS would load it under its default template,
+// unsigned, and under the DS the parent publishes every validator would
+// find it bogus. It is not written, and a file written for it before is
+// withdrawn.
+var ErrChildUngrouped = errors.New("a child zone of a signed origin is not written without catalog_groups: Knot DNS would serve it unsigned under the parent's DS, and validating resolvers would refuse it; set catalog_groups and add the bdns-child template")
+
 // Render writes the zone's master file when it differs from the one there.
+// A child zone without catalog_groups is refused (ErrChildUngrouped).
 func (k *Knot) Render(z *Zone) error {
+	if z.Child && !k.grouped {
+		if err := k.Remove(z.Domain); err != nil {
+			return errors.Join(ErrChildUngrouped, err)
+		}
+		return ErrChildUngrouped
+	}
 	file, noNS := MasterFile(z)
 	if noNS && !k.noNS[z.Domain] {
 		k.logf("knot: zone %s has no NS record at its apex: it is written, and a server may refuse or warn of it", z.Domain)

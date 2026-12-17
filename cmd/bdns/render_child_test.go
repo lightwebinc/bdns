@@ -79,6 +79,18 @@ func TestRenderSignedChild(t *testing.T) {
 		t.Fatalf("the catalog:\n%s", cat)
 	}
 
+	// Without catalog_groups the child zone is refused: Knot DNS would
+	// serve it unsigned under the parent's DS. The parent is written.
+	u := r.node(filepath.Join(t.TempDir(), "u"), []zoneArg{com}, func(cfg map[string]any) {
+		cfg["backends"] = cfg["backends"].([]map[string]any)[:1]
+	})
+	if not := u.pass(); not["example.com"] != "backend" {
+		t.Fatalf("got %v", not)
+	}
+	if logs := strings.Join(u.logs.lines(), "\n"); !strings.Contains(logs, "child zone shop.example.com: a child zone of a signed origin is not written without catalog_groups") || u.zone("shop.example.com") != "" || u.zone("example.com") == "" {
+		t.Fatal(logs)
+	}
+
 	// A restart keeps the child's file and its group.
 	again := r.node(filepath.Dir(n.knot), []zoneArg{com}, func(cfg map[string]any) {
 		b := cfg["backends"].([]map[string]any)[:1]

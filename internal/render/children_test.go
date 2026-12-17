@@ -168,3 +168,29 @@ func TestDnsmasqRefusesChild(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Without catalog_groups a knot back end refuses a child zone: Knot DNS
+// would serve it unsigned under the parent's DS. A signed zone is still
+// written: its file carries the publisher's signatures, and Knot DNS
+// serves them as they are under its default template.
+func TestKnotRefusesUngroupedChild(t *testing.T) {
+	dir := t.TempDir()
+	none := []string{}
+	k := NewKnot(BackendConfig{Kind: "knot", Dir: dir, Catalog: true, CatalogZone: DefaultCatalogZone, Reload: &none}, t.Logf)
+	a := id(0x11)
+	if err := k.Reconcile([]ZoneConfig{zoneConfig("example.com", a)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Render(&Zone{Domain: "shop.example.com", Origin: a, Serial: 1, Child: true}); !errors.Is(err, ErrChildUngrouped) {
+		t.Fatalf("got %v", err)
+	}
+	if _, ok := marked(filepath.Join(dir, "shop.example.com.zone"), ";"); ok {
+		t.Fatal("the child zone was written")
+	}
+	if err := k.Render(&Zone{Domain: "example.com", Origin: a, Serial: 1, DNSSEC: &Signed{}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(k.ChildrenOf(a)) != 0 {
+		t.Fatal("a refused child is a member")
+	}
+}

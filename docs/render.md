@@ -1074,7 +1074,14 @@ the first pass that renders the parent withdraws the kept children it no
 longer has.
 
 **The dnsmasq back end refuses a child zone** (`backend`, `a child zone of
-a signed origin is not written to a hosts file`): it signs nothing.
+a signed origin is not written to a hosts file`): it signs nothing. **So
+does a knot back end without `catalog_groups`** (`backend`, `a child zone
+of a signed origin is not written without catalog_groups`): Knot DNS would
+load it under its default template, unsigned, and under the DS the parent
+publishes every validating resolver would find it bogus. The parent is
+written all the same. A signed zone itself needs no group: its file
+carries the publisher's signatures, and Knot DNS serves them as written
+under the plain `bdns` template (`bdns-presigned` adds the check on load).
 
 **Knot DNS** signs a child zone under the `bdns-child` template, with a
 P-384 policy and the lifetimes the publisher's signatures have (D9: valid
@@ -1128,6 +1135,9 @@ unsigned under a DS.
 - **No control proof.** Zones come from the configuration alone.
 - **No Extended DNS Error of the blocked or censored kind** for a refused
   zone: Knot DNS cannot be made to attach one (section 7).
+- **A child zone needs `catalog_groups`** on a knot back end, and is
+  refused without it (`backend`, section 10.1): no back end writes a
+  child zone its server would serve unsigned.
 - **The child zone's DS is the operator's to publish** (section 10.1):
   the renderer does not read the server's keys, and a KSK roll in the
   child needs a new signed origin state with the new DS.
@@ -1209,9 +1219,9 @@ Signed zones (section 10):
 | Pairing | `TestCovered`: the covered state is rendered, not the latest; one passed over at its `lapse` or not in the chain is `dnssec`; a covered tip that fails a check is `check` |
 | End to end | `TestRenderSigned` (`cmd/bdns`): `bdns sign` on the rig, the renderer writes a zone that validates from the DS, with the object's SOA over the operator's; a record set change no signed state covers leaves the file as it was; `bdns keep -sign` brings the change; a host that answers no `sigs` renders nothing (`no-sigs`) |
 | Catalog groups | `TestCatalogGroups`: a signed zone is in group `bdns-presigned` with `catalog_groups`, kept across a restart, and none without it |
-| Child zones | `TestChildOf`: the child's apex NS, glue and binding, names rebased, no DS, no glue at the cut, the members at its apex; `TestChildLabel`: a child's catalog label is neither its parent's nor another child's; `TestKnotChildren`: group `bdns-child`, kept across a restart under its parent's origin, withdrawn under another; `TestDnsmasqRefusesChild` |
+| Child zones | `TestChildOf`: the child's apex NS, glue and binding, names rebased, no DS, no glue at the cut, the members at its apex; `TestChildLabel`: a child's catalog label is neither its parent's nor another child's; `TestKnotChildren`: group `bdns-child`, kept across a restart under its parent's origin, withdrawn under another; `TestKnotRefusesUngroupedChild`: without `catalog_groups` a child zone is refused and not written, a signed zone is written; `TestDnsmasqRefusesChild` |
 | C5 rule 7 | `TestSignedCutBinding` (`zonerec`): `_bweb.<cut>` TXT passes in a signed origin only; any other type there, any other name below the cut, refused; `TestCutBinding` (`zonesign`): never signed in the parent |
-| Child end to end | `TestRenderSignedChild` (`cmd/bdns`): a cut with glue, DS, member rule and binding written with `bdns set -origin`, `grant` and `bind`, each signed as written; the parent validates and holds no `_bweb`; the child zone holds NS, glue, binding and `CAA 0 issue ";"`; a restart keeps it; dropping the rule withdraws it |
+| Child end to end | `TestRenderSignedChild` (`cmd/bdns`): a cut with glue, DS, member rule and binding written with `bdns set -origin`, `grant` and `bind`, each signed as written; the parent validates and holds no `_bweb`; the child zone holds NS, glue, binding and `CAA 0 issue ";"`; without `catalog_groups` the child is refused (`backend`, logged) and the parent written; a restart keeps it; dropping the rule withdraws it |
 
 `TestDNSSECIntegration`, under the same `BDNS_TEST_KNOT=1`, runs Knot DNS
 3.6.2 with section 10's templates and a validating Unbound (Alpine's
