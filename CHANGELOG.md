@@ -3,7 +3,14 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.14.0 - 2026-12-17
+
+### Fixed
+
+- A home on BSV Desktop (`-wallet json+http://127.0.0.1:3321`) opens:
+  bcommon v0.51.1 asks the Desktop for the identity key in the form it
+  takes. With v0.51.0 the Desktop refused the first call (400, "The
+  protocolID[1] parameter must be at least 5 length"), so `init` failed.
 
 ### Added
 
