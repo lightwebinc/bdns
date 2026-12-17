@@ -35,6 +35,7 @@ func TestKeyBundle(t *testing.T) {
 		t.Fatal(msg)
 	}
 	r.exits(exitUsage, "key", "bundle", "-ksk-wallet", file, "-span", "0s")
+	r.exits(exitUsage, "key", "bundle", "-ksk-wallet", file, "-span", "32256h1s") // 64 x 21 days and a second
 	start := r.now
 	out := r.ok("key", "bundle", "-ksk-wallet", file)
 	if !strings.Contains(out, "example.com: 5 signature(s)") || !strings.Contains(out, start.Add(105*24*time.Hour).UTC().Format(time.RFC3339)) {
@@ -43,6 +44,14 @@ func TestKeyBundle(t *testing.T) {
 	b := r.state().Bundles
 	if len(b) != 1 || len(b[0].RRSIGs) != 5 || b[0].Domain != "example.com" {
 		t.Fatalf("%+v", b)
+	}
+	// A span past what a duration's sum could hold is refused, and the
+	// bundle kept is the one before, whole.
+	if msg := r.exits(exitUsage, "key", "bundle", "-ksk-wallet", file, "-span", "2562047h47m16s"); !strings.Contains(msg, "the most a bundle holds") {
+		t.Fatal(msg)
+	}
+	if again := r.state().Bundles; len(again) != 1 || len(again[0].RRSIGs) != 5 {
+		t.Fatalf("%+v", again)
 	}
 
 	ds := []*dns.DS{derived(t, cold, dnskey.KSK, 1).ToDS(dns.SHA256)}

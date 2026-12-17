@@ -148,12 +148,16 @@ func (c *cli) cmdKeyBundle(ctx context.Context, args []string) error {
 	}
 	inception, lifetime, refresh := h.cfg.Signing.times()
 	step := lifetime - refresh
-	n := int((*span + step - 1) / step)
 	switch {
 	case *span <= 0:
 		return usagef("-span is more than 0")
-	case n > maxBundle:
-		return usagef("-span %v is %d signatures of %v each: %d at most", *span, n, step, maxBundle)
+	case *span > maxBundle*step:
+		return usagef("-span %v is over %d signatures of %v each, the most a bundle holds", *span, maxBundle, step)
+	}
+	// Rounded up, with no sum that could pass the duration's range.
+	n := int(*span / step)
+	if *span%step != 0 {
+		n++
 	}
 	var ids []string
 	if *origin != "" {
@@ -209,6 +213,10 @@ func (c *cli) cmdKeyBundle(ctx context.Context, args []string) error {
 				return err
 			}
 			b.RRSIGs = append(b.RRSIGs, base64.StdEncoding.EncodeToString(sig))
+		}
+		if len(b.RRSIGs) == 0 {
+			// Never in place of a bundle that has signatures.
+			return fmt.Errorf("%s: the bundle came out empty: nothing was kept", domain)
 		}
 		kept := h.st.Bundles[:0]
 		for _, x := range h.st.Bundles {
