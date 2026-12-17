@@ -10,6 +10,7 @@
 // | Origin state          | "bdo" 0x01 | a chain token under the origin's owner |
 // | Attached record       | "bda" 0x01 | a carrier, signed by its writer       |
 // | Host record           | "bdh" 0x01 | a carrier, signed by the host         |
+// | Signatures object     | "bds" 0x01 | leaves pieces, beside a signed origin |
 //
 // A leaf is not a record: it is a canonical CBOR array, one per name and
 // type, and a state commits to its leaves by an RFC 6962 root.
@@ -78,8 +79,8 @@ var (
 	ErrData      = errors.New("zonerec: record data is missing, over the bound, or not distinct and ascending")
 	ErrLeaf      = errors.New("zonerec: a leaf is not its five items")
 	ErrScope     = errors.New("zonerec: a scope is not empty or 32 bytes that are not all zero, or an origin's own leaf has one")
-	ErrOrder     = errors.New("zonerec: leaves are not in key order")
-	ErrDuplicate = errors.New("zonerec: two leaves share a key")
+	ErrOrder     = errors.New("zonerec: leaves, or a signatures object's sets or denial, are not in key order")
+	ErrDuplicate = errors.New("zonerec: two leaves share a key, or two signed sets or denial entries one name and type")
 	ErrKey       = errors.New("zonerec: not a canonical compressed public key, or the anyone key")
 	ErrGenesis   = errors.New("zonerec: the owner at seq 0 is not the genesis key")
 	ErrID        = errors.New("zonerec: the identifier is not the one its genesis key and outpoint give")
@@ -125,6 +126,8 @@ var reasons = []struct {
 	{ErrLocation, "location"}, {ErrProof, "proof"}, {ErrPresent, "present"},
 	{ErrMismatch, "mismatch"}, {ErrRendererType, "renderer-type"}, {ErrCNAME, "cname"}, {ErrCut, "cut"},
 	{ErrNoName, "no-name"}, {ErrMemberRule, "member-rule"}, {ErrGuard, "guard"}, {ErrSigned, "signed"},
+	// The signatures object (spec section 6.1).
+	{ErrSOA, "soa"}, {ErrSet, "set"}, {ErrNSEC, "nsec"}, {ErrRRSIG, "rrsig"}, {ErrKeyTag, "key-tag"},
 	// Admission (spec section 12).
 	{ErrShape, "shape"}, {ErrBEEF, "beef"}, {ErrZone, "zone"}, {ErrLock, "lock"}, {ErrTokenInput, "token-input"},
 	{ErrAnchor, "anchor"}, {ErrContinuity, "continuity"}, {ErrSerial, "serial"}, {ErrRecovery, "recovery"},

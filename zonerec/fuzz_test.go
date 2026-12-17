@@ -208,6 +208,11 @@ func FuzzDecodePiece(f *testing.F) {
 		f.Fatal(err)
 	}
 	seed(f, Cut(st, o.Owner, own)[0])
+	so, _, _, sigs := sigsOrigin(f)
+	if st, err = NewState(nil, so); err != nil {
+		f.Fatal(err)
+	}
+	seed(f, CutSigs(st, so.Owner, sigs)[0])
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if p, err := DecodePiece(b); err == nil {
 			if again, err := p.Encode(); err != nil || !bytes.Equal(again, b) {

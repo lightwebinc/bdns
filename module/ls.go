@@ -64,6 +64,17 @@ type stateRow struct {
 
 func (r *stateRow) object() objKey { return objKey{r.st.Data(), r.st.Size()} }
 
+// objects are the objects a state commits to: its leaves object, and a
+// signed origin state's signatures object (spec section 6.1), whose pieces
+// a host holds as it holds leaves pieces (section 12.5).
+func (r *stateRow) objects() []objKey {
+	out := []objKey{r.object()}
+	if o := r.st.Origin; o != nil && o.Signed() {
+		out = append(out, objKey{o.DNSSEC.Sigs, o.DNSSEC.SigSize})
+	}
+	return out
+}
+
 // pieceRow is one leaves piece. Its bytes are kept only while the host's
 // storage cannot be read and no kept state names its object.
 type pieceRow struct {
@@ -750,16 +761,17 @@ func (c *chain) keep(states []*stateRow) {
 	}
 }
 
-// name counts a kept state's object as named. Its pieces' bytes, kept for
-// its admission, are dropped. The caller holds s.mu.
+// name counts a kept state's objects as named. Their pieces' bytes, kept
+// for its admission, are dropped. The caller holds s.mu.
 func (c *chain) name(r *stateRow) {
-	k := r.object()
-	c.named[k]++
-	for _, p := range c.pieces[k] {
-		if c.s != nil {
-			c.s.buffered -= len(p.bytes)
+	for _, k := range r.objects() {
+		c.named[k]++
+		for _, p := range c.pieces[k] {
+			if c.s != nil {
+				c.s.buffered -= len(p.bytes)
+			}
+			p.bytes = nil
 		}
-		p.bytes = nil
 	}
 }
 
