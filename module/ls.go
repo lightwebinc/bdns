@@ -69,10 +69,19 @@ func (r *stateRow) object() objKey { return objKey{r.st.Data(), r.st.Size()} }
 // a host holds as it holds leaves pieces (section 12.5).
 func (r *stateRow) objects() []objKey {
 	out := []objKey{r.object()}
-	if o := r.st.Origin; o != nil && o.Signed() {
-		out = append(out, objKey{o.DNSSEC.Sigs, o.DNSSEC.SigSize})
+	if k, ok := r.sigs(); ok {
+		out = append(out, k)
 	}
 	return out
+}
+
+// sigs is a signed origin state's signatures object; false for any other
+// state.
+func (r *stateRow) sigs() (objKey, bool) {
+	if o := r.st.Origin; o != nil && o.Signed() {
+		return objKey{o.DNSSEC.Sigs, o.DNSSEC.SigSize}, true
+	}
+	return objKey{}, false
 }
 
 // pieceRow is one leaves piece. Its bytes are kept only while the host's
@@ -911,7 +920,7 @@ func stateOf(w *chaintoken.Wire, tx *transaction.Transaction, op transaction.Out
 	if e := w.Entry(op.Txid); e != nil && e.Bump >= 0 && tx.MerklePath != nil {
 		r.mined, r.height = true, tx.MerklePath.BlockHeight
 	}
-	if k, unknown := st.UnknownCritical(nil); unknown {
+	if k, unknown := st.HostStops(); unknown {
 		r.critical = &k
 	}
 	return r, nil
@@ -1228,7 +1237,11 @@ const (
 	KindState  = "state"  // freeform: the latest state, whether it is mined and renderable
 	KindLog    = "log"    // the chain's states from a seq onward, as outputs
 	KindLeaves = "leaves" // a state's leaves object: its pieces in order, as outputs
-	KindProof  = "proof"  // freeform: a proof for a name and type, or a whole name, against the latest state
+	// KindSigs is a signed origin state's signatures object (spec section
+	// 6.1): its pieces in order, as outputs. A question of its own, so that
+	// leaves answers exactly the leaves object's pieces, as readers expect.
+	KindSigs  = "sigs"
+	KindProof = "proof" // freeform: a proof for a name and type, or a whole name, against the latest state
 	// The live records of spec section 12.7, as outputs.
 	KindMembers    = "members"
 	KindHosts      = "hosts"
@@ -1237,7 +1250,7 @@ const (
 )
 
 // Kinds lists every kind, for documentation and metrics.
-var Kinds = []string{KindState, KindLog, KindLeaves, KindProof, KindMembers, KindHosts, KindFindings, KindChallenges}
+var Kinds = []string{KindState, KindLog, KindLeaves, KindSigs, KindProof, KindMembers, KindHosts, KindFindings, KindChallenges}
 
 // recordKinds are the records each records question answers.
 var recordKinds = map[string]zonerec.Kind{
@@ -1309,7 +1322,7 @@ func ParseQuery(raw []byte) (*Query, error) {
 		}
 	}
 	switch q.Kind {
-	case KindState, KindLog, KindLeaves:
+	case KindState, KindLog, KindLeaves, KindSigs:
 	case KindMembers, KindHosts, KindFindings, KindChallenges:
 		if q.Name != nil {
 			if err := zonerec.Name(*q.Name).Check(); err != nil {
@@ -1573,7 +1586,7 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 			ops = append(ops, c.states[seq].op)
 		}
 		return formulas(ops), nil
-	case KindLeaves:
+	case KindLeaves, KindSigs:
 		defer s.mu.Unlock()
 		of := latest
 		if query.Seq != nil {
@@ -1582,9 +1595,15 @@ func (s *Service) Lookup(ctx context.Context, q *lookup.LookupQuestion) (*lookup
 			}
 			of = c.states[*query.Seq]
 		}
+		key, ok := of.object(), true
+		if query.Kind == KindSigs {
+			key, ok = of.sigs()
+		}
 		var ops []transaction.Outpoint
-		for _, r := range c.pieceRows(of.object()) {
-			ops = append(ops, r.op)
+		if ok {
+			for _, r := range c.pieceRows(key) {
+				ops = append(ops, r.op)
+			}
 		}
 		return formulas(ops), nil
 	}
@@ -1667,7 +1686,8 @@ func (*Service) GetDocumentation() string {
 		"`{kind, zone, from, limit, seq, name, type, scope, host}`: `state` (freeform: the latest state the",
 		"host answers from, whether its token is mined and whether it can be rendered), `log` (the chain's",
 		"states from `from`, as outputs), `leaves` (the pieces of a state's leaves object in order, as",
-		"outputs), `proof` (freeform: a proof of presence or absence for a name and type, or for a",
+		"outputs), `sigs` (the pieces of a signed origin state's signatures object in order, as outputs),",
+		"`proof` (freeform: a proof of presence or absence for a name and type, or for a",
 		"whole name, against the latest state), and `members`, `findings`, `challenges` and `hosts` (the",
 		"live records on carriers, as outputs, at `name` and about `host` when the question names them;",
 		"`hosts` with a `name` is the host records of the hosts the live members at that name name).",

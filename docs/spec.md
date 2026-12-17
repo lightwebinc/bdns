@@ -957,9 +957,12 @@ not check `recovery` beyond its staying the same, or `signing`. Of a
 signed origin state (section 6.1) it checks the form of keys 19 to 22 and
 the signed rule, which are the decoder's. It admits and holds the pieces of
 the state's signatures object as leaves pieces, and a kept signed state
-names them (rule 12 of section 12.2). A host that does not know kind 1
-holds only the leaves object to the state (section 12.4) and does not read
-the signatures object. A version 2 host names no signatures object, so a
+names them (rule 12 of section 12.2). Admitting the state does not need
+the signatures object: rule 14 asks for the leaves object alone, and the
+object's pieces may arrive before the state or after it. The `sigs`
+question (section 13) answers the object once the host holds it whole. A
+host that does not know kind 1 holds only the leaves object to the state
+(section 12.4) and does not read the signatures object. A version 2 host names no signatures object, so a
 signed chain stops on it (section 6.1, "A signed chain needs version 3
 hosts").
 
@@ -969,8 +972,11 @@ carries in no order. A host joins a chain by taking, from `seq` 0, each
 state's pieces and then its token in its mined shape. A host that holds a
 chain up to some `seq` is brought level the same way, from the state after
 it: the module's lookup service is an ordered replayer that asks a sibling
-host `log`, `leaves` and the records questions of section 13 for what its
-own host lacks.
+host `log`, `leaves`, `sigs` and the records questions of section 13 for
+what its own host lacks. A signed origin state's signatures pieces are
+taken before its token when the sibling answers them whole; as admission
+does not need them, a sibling that does not answer them whole does not
+stop the chain.
 
 ### 12.6 Configuration
 
@@ -1063,13 +1069,14 @@ always there.
 | `state` | freeform: the latest state the host believes (section 12.3), as the object below |
 | `log` | the chain's states from `seq` `from` (0 when absent) up to the latest state the host believes, in `seq` order, at most `limit` (1 to 1,000; 1,000 when absent or 0): the token outputs. A reader pages by asking again from the last `seq` it got, plus one |
 | `leaves` | the leaves object of the state at `seq` (the latest when absent): its pieces' outputs in index order. Nothing for a `seq` above the latest state the host believes |
+| `sigs` | the signatures object (section 6.1) of the state at `seq` (the latest when absent), as `leaves` answers the leaves object. Nothing for a state that is not a signed origin state, or while the host does not hold the object whole |
 | `proof` | freeform: a proof against the latest state the host believes, for `name` (an array of labels; no labels is the apex) and `type`, with `scope` when the leaf has one; or, with `type` absent or 0, for every leaf at `name` |
 | `members` | the live members (section 12.7): at `name` when it is there, naming `host` when it is there |
 | `findings` | the live findings, narrowed as `members` |
 | `challenges` | the live challenges, at `name` when it is there |
 | `hosts` | the live host records: of `host` when it is there; with `name`, only those of hosts a live member at `name` names |
 
-`log`, `leaves` and the four records questions are answered as outputs the
+`log`, `leaves`, `sigs` and the four records questions are answered as outputs the
 engine hydrates with their BEEF: a records answer is the carriers'
 outputs, each carrying its record, which a reader holds to its writer's
 field signature itself. **Live** is the host's clock at or before the

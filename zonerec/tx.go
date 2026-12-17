@@ -282,6 +282,20 @@ func (s *State) UnknownCritical(known func(kind uint64) bool) (uint64, bool) {
 	return s.Set.UnknownCritical(known)
 }
 
+// HostKnows reports whether a host of this version knows a critical
+// extension's kind in a state of chain c: kind 1, signed, in an origin state
+// (spec section 6.1). A host applies rules 15 to 17 of section 12.2 to a
+// state whose critical kinds it knows, as to any other. In a record set
+// state no version defines kind 1, so it stays unknown there.
+func HostKnows(c Chain, kind uint64) bool { return c == ChainOrigin && kind == ExtSigned }
+
+// HostStops reports the first critical extension of the state whose kind a
+// host of this version does not know (HostKnows): the state stops its chain
+// on the host (spec section 12.4).
+func (s *State) HostStops() (uint64, bool) {
+	return s.UnknownCritical(func(kind uint64) bool { return HostKnows(s.Chain, kind) })
+}
+
 // Check applies checks C1 to C7 to the state and its leaves object. A
 // refusal by C2 to C7 is a CheckFailure, returned with the leaves.
 func (s *State) Check(object []byte) ([]*Leaf, error) {

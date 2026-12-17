@@ -452,7 +452,10 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 	if object == nil {
 		return ErrNoLeaves
 	}
-	if kind, unknown := s.UnknownCritical(nil); unknown {
+	// A host knows kind 1, signed, in an origin state (HostKnows): a signed
+	// state is checked as any other, and its signatures object is not read
+	// here (spec section 12.5): its pieces are held, not required.
+	if kind, unknown := s.HostStops(); unknown {
 		// The extension may change what the leaves mean, so only the bytes
 		// are held to the state: the chain stays whole and is not rendered.
 		if uint64(len(object)) != s.Size() || sha256.Sum256(object) != s.Data() {
