@@ -193,6 +193,9 @@ type draft struct {
 	// SHA-256 in hexadecimal (sign.go): every piece of it is published.
 	sigs     []byte
 	sigsData string
+	// keys is the key set a signed state was signed with: the home's once
+	// the state is recorded.
+	keys *KeySet
 	// What the chain's record held before, for a token that is refused.
 	oldTip, oldPrev *Token
 	coin            *bwallet.Output

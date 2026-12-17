@@ -181,7 +181,9 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	}
 
 	// Recorded before anything is sent.
+	oldKeys := h.st.DNSSEC
 	undo := func() {
+		h.st.DNSSEC = oldKeys
 		for _, d := range drafts {
 			if d.oldTip == nil {
 				delete(h.st.Chains, d.id)
@@ -214,6 +216,10 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 		d.oldTip, d.oldPrev = c.Tip, c.Prev
 		c.Prev, c.Tip = c.Tip, &Token{Tx: Tx{Txid: d.tx.TxID().String(), RawHex: hex.EncodeToString(d.tx.Bytes())}, Seq: d.seq(), Data: d.data, Sigs: d.sigsData,
 			BEEF: base64.StdEncoding.EncodeToString(d.beef), Pieces: d.carrierIDs, Coin: d.coin, Took: d.took}
+		// A signed state's key set is the home's from the save that records it.
+		if d.keys != nil {
+			h.st.DNSSEC = d.keys
+		}
 		// Recorded with its coin in the save that drops the intent.
 		if d.coin != nil {
 			h.unintend(*d.coin)
@@ -242,6 +248,10 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	for _, d := range drafts {
 		if err := h.settle(ctx, d.tx); err != nil {
 			if refused(err) {
+				if d.keys != nil {
+					// The state signed with the key set is gone: so is the key set.
+					h.st.DNSSEC = oldKeys
+				}
 				if derr := h.drop(ctx, d.id, d.chain, err); derr != nil {
 					errs = append(errs, derr)
 				}

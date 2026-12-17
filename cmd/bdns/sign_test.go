@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/hex"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +68,17 @@ func signed(t *testing.T, r *rig) *signedView {
 	if v.sigs, err = v.origin.CheckSigs(raw); err != nil {
 		t.Fatal(err)
 	}
-	if txid, _ := chainHash(base.Tip.Txid); v.origin.DNSSEC.CoversTxid != [32]byte(txid) || v.origin.DNSSEC.CoversVout != 0 {
+	// Key 22 is the txid in hash order, the reverse of the hex a txid is
+	// shown in, read here apart from the code that wrote it.
+	shown, err := hex.DecodeString(base.Tip.Txid)
+	if err != nil || len(shown) != 32 {
+		t.Fatalf("txid %q", base.Tip.Txid)
+	}
+	var want [32]byte
+	for i := range shown {
+		want[31-i] = shown[i]
+	}
+	if v.origin.DNSSEC.CoversTxid != want || v.origin.DNSSEC.CoversVout != 0 {
 		t.Fatal("the signed state does not cover the record set's latest state")
 	}
 	if v.sigs.Serial != v.origin.Serial+uint32(v.set.Seq) {
@@ -177,11 +189,48 @@ func TestSignEndToEnd(t *testing.T) {
 	if out := r.afterSigned("keep", "-sign", "-once"); !strings.Contains(out, "signatures run out") || !strings.Contains(out, "DNSKEY set's signature runs out") {
 		t.Fatal(out)
 	}
-	check("22 days on")
+	v = check("22 days on")
 
-	// 60 days on, the DNSKEY set's signature has run out: only the KSK
-	// signs.
-	r.now = r.now.Add(38 * 24 * time.Hour)
+	// Now only the DNSKEY set's signature is due. With no KSK source at
+	// hand, or one that does not answer, keep -sign publishes nothing: a
+	// state carrying the same signature would change nothing but the fee.
+	seq := v.origin.Seq
+	if out := r.exits(0, "keep", "-sign", "-once"); !strings.Contains(out, "no KSK source is at hand") {
+		t.Fatal(out)
+	}
+	cfg, err := loadConfig(r.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.KSKWallet = filepath.Join(t.TempDir(), "gone.key")
+	if err := saveConfig(r.home, cfg); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if out := r.exits(0, "keep", "-sign", "-once"); !strings.Contains(out, "the KSK source did not answer") {
+			t.Fatal(out)
+		}
+	}
+	if v = signed(t, r); v.origin.Seq != seq {
+		t.Fatalf("seq %d after passes with nothing to sign, was %d", v.origin.Seq, seq)
+	}
+	// The source answers again: the KSK signs.
+	cfg.KSKWallet = file
+	if err := saveConfig(r.home, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.afterSigned("keep", "-sign", "-once"); !strings.Contains(out, "DNSKEY set by KSK") || strings.Contains(out, "carried") {
+		t.Fatal(out)
+	}
+	check("the DNSKEY set renewed")
+	cfg.KSKWallet = ""
+	if err := saveConfig(r.home, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 60 days after that renewal, the DNSKEY set's signature has run out:
+	// only the KSK signs.
+	r.now = r.now.Add(60 * 24 * time.Hour)
 	r.exits(exitUsage, "sign")
 	r.afterSigned("sign", "-ksk-wallet", file)
 	check("60 days on")
@@ -217,4 +266,32 @@ func dnssecExpiry(s *zonerec.Sigs) uint32 {
 		}
 	}
 	return e
+}
+
+// The outpoint key 22 names, by a hand-written vector: the txid as shown
+// (RPC and explorer order) is the hash's bytes reversed.
+func TestCoversOrder(t *testing.T) {
+	got, err := chainHash("1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [32]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}
+	if [32]byte(got) != want {
+		t.Fatalf("%x", got)
+	}
+}
+
+// A warning repeated by every pass of a loop is given once an hour.
+func TestWarnEvery(t *testing.T) {
+	var errw strings.Builder
+	now := time.Unix(1e9, 0)
+	c := &cli{errw: &errw, now: func() time.Time { return now }}
+	for i := range 4 {
+		c.warnEvery("a", time.Hour, "a %d", i)
+		c.warnEvery("b", time.Hour, "b %d", i)
+		now = now.Add(30 * time.Minute)
+	}
+	if got := errw.String(); got != "a 0\nb 0\na 2\nb 2\n" {
+		t.Fatalf("%q", got)
+	}
 }

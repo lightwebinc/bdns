@@ -158,7 +158,16 @@ type signOpts struct {
 	soa render.SOAConfig
 	// quiet keeps the summary line from being printed.
 	quiet bool
+	// renew is a signing whose only reason is the DNSKEY set's signature
+	// falling due: one that cannot have the KSK sign returns errCarriedDue
+	// and publishes nothing, since carrying the old signature again would
+	// change nothing a resolver sees.
+	renew bool
 }
+
+// errCarriedDue is a renewal of the DNSKEY set's signature that the KSK
+// could not make: nothing was signed.
+var errCarriedDue = errors.New("the DNSKEY set's signature is due and the KSK did not sign")
 
 // sigsObject is the signatures object of the chain's latest state, when it
 // is a signed state whose object the home keeps.
@@ -366,8 +375,7 @@ func (h *home) signDraft(ctx context.Context, d *draft, opts signOpts) error {
 		return fmt.Errorf("the signatures object does not hold to the state: %w", err)
 	}
 	sum := sha256.Sum256(raw)
-	d.sigs, d.sigsData = raw, hex.EncodeToString(sum[:])
-	h.st.DNSSEC = ks
+	d.sigs, d.sigsData, d.keys = raw, hex.EncodeToString(sum[:]), ks
 	if !opts.quiet {
 		dk, rest := zonesign.Expires(sigs)
 		h.c.printf("%s: signed serial %d, covering record set %s seq %d: %d set(s), %d NSEC, ZSK %d (key tag %d), DNSKEY set by KSK %d (key tag %d)%s; valid until %s, the DNSKEY set until %s",
@@ -409,8 +417,12 @@ func (h *home) dnskeySigner(ctx context.Context, z *zonesign.Zone, prev *zonerec
 			return nil
 		case opts.useKSK || !holds:
 			return err
+		case opts.renew:
+			return fmt.Errorf("%w: the KSK source did not answer (%v); the signature is valid until %s", errCarriedDue, err, stamp(until))
 		}
 		h.c.notef("warning: the KSK source did not answer (%v): the DNSKEY set keeps its signature, valid until %s", err, stamp(until))
+	} else if due && opts.renew {
+		return fmt.Errorf("%w: no KSK source is at hand (ksk_wallet); the signature is valid until %s: bdns sign -ksk-wallet SRC renews it", errCarriedDue, stamp(until))
 	} else if due {
 		h.c.notef("warning: the DNSKEY set's signature runs out at %s: bdns sign -ksk-wallet SRC renews it with the KSK", stamp(until))
 	}
@@ -570,10 +582,17 @@ func (c *cli) keepSign(ctx context.Context, dir string) error {
 		base := h.st.Chains[oc.Base]
 		prev, err := h.sigsObject(oc)
 		if err != nil || prev == nil || base == nil {
-			errs = append(errs, fmt.Errorf("origin %s: signed, and the home cannot read what it signed: %v", short(id), err))
+			why := "its record set is not held"
+			switch {
+			case err != nil:
+				why = err.Error()
+			case prev == nil:
+				why = "its signatures object is not kept"
+			}
+			errs = append(errs, fmt.Errorf("origin %s: signed, and the home cannot read what it signed: %s", short(id), why))
 			continue
 		}
-		why := ""
+		why, renew := "", false
 		dk, rest := zonesign.Expires(prev)
 		covered := st.Origin.DNSSEC.CoversTxid
 		switch txid, _ := chainHash(base.Tip.Txid); {
@@ -581,20 +600,29 @@ func (c *cli) keepSign(ctx context.Context, dir string) error {
 			why = fmt.Sprintf("record set %s has seq %d", short(oc.Base), base.Tip.Seq)
 		case time.Unix(int64(rest), 0).Sub(h.c.now()) < refresh:
 			why = "its signatures run out at " + stamp(rest)
-		case time.Unix(int64(dk), 0).Sub(h.c.now()) < refresh && (h.cfg.KSKWallet != "" || h.st.DNSSEC != nil && kskRecord(h.st.KSKs, h.st.DNSSEC.KSK) != nil && kskRecord(h.st.KSKs, h.st.DNSSEC.KSK).Hot):
-			why = "the DNSKEY set's signature runs out at " + stamp(dk)
+		case time.Unix(int64(dk), 0).Sub(h.c.now()) < refresh:
+			why, renew = "the DNSKEY set's signature runs out at "+stamp(dk), true
 		}
 		if why == "" {
 			continue
 		}
-		c.printf("origin %s: signing again: %s", short(id), why)
-		if err := h.signAndPublish(ctx, id, 0, signOpts{}); err != nil {
+		if !renew {
+			c.printf("origin %s: signing again: %s", short(id), why)
+		}
+		if err := h.signAndPublish(ctx, id, 0, signOpts{renew: renew}); err != nil {
+			if errors.Is(err, errCarriedDue) {
+				// Nothing to publish: said once an hour, not every pass.
+				c.warnEvery("dnskey "+id, time.Hour, "warning: origin %s: %v", short(id), err)
+				continue
+			}
 			var e *exitError
 			if errors.As(err, &e) && e.code == exitUnmined {
 				c.notef("origin %s: %v", short(id), err)
 				continue
 			}
 			errs = append(errs, fmt.Errorf("origin %s: %w", short(id), err))
+		} else if renew {
+			c.printf("origin %s: signed again: %s", short(id), why)
 		}
 	}
 	return errors.Join(errs...)

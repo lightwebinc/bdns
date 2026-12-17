@@ -90,6 +90,22 @@ type cli struct {
 	// lease is taken (homelock).
 	takeLease bool
 	hostID    string
+	// warned is when each repeated warning was last given (warnEvery).
+	warned map[string]time.Time
+}
+
+// warnEvery gives a warning of a key at most once each every, for a loop
+// whose every pass would repeat it.
+func (c *cli) warnEvery(key string, every time.Duration, format string, args ...any) {
+	now := c.now()
+	if last, ok := c.warned[key]; ok && now.Sub(last) < every {
+		return
+	}
+	if c.warned == nil {
+		c.warned = map[string]time.Time{}
+	}
+	c.warned[key] = now
+	c.notef(format, args...)
 }
 
 func (c *cli) printf(format string, args ...any) { _, _ = fmt.Fprintf(c.out, format+"\n", args...) }

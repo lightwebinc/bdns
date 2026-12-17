@@ -1060,8 +1060,12 @@ With `-sign`, each pass first signs again each signed origin of the home
 (`bdns sign`) whose record set has a later state than the one it covers,
 or whose ZSK signatures have less than `refresh_seconds` left. The DNSKEY
 set's signature is made again only when the KSK source is at hand
-(`ksk_wallet`, or a KSK from the home's own wallet); otherwise each pass
-warns once it is due. An origin whose latest state waits for its block is
+(`ksk_wallet`, or a KSK from the home's own wallet) and answers. When
+that signature alone is due and the KSK does not sign it, nothing is
+published, since carrying the same signature into a new state would change
+nothing a resolver sees and would spend a fee each pass; `keep` warns, at
+most once an hour for each origin, until the KSK signs or the signature
+runs out. An origin whose latest state waits for its block is
 signed at a later pass. The signing holds the home's lock while its state
 is sent.
 
