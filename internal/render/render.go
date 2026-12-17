@@ -85,6 +85,9 @@ type Renderer struct {
 	// freshAt is when each server was last asked about with fresh=1.
 	freshAt map[string]time.Time
 	logged  map[string]string
+	// childOwner is the configured zone each child zone written is of, by
+	// the child's domain: one zone's child is never another's.
+	childOwner map[string]string
 }
 
 // zone is one configured zone and what the last pass made of it.
@@ -113,6 +116,10 @@ type zone struct {
 	signedFor string
 	signed    *Signed
 	signedErr error
+	// children are the child zones written for the zone, by domain;
+	// childrenSeeded is whether the back ends' files of them were read in.
+	children       map[string]bool
+	childrenSeeded bool
 }
 
 // New is a renderer over c, with a back end for each c names and the
@@ -126,7 +133,8 @@ func New(c *Config) (*Renderer, error) {
 		hc.Network = c.Network
 	}
 	r := &Renderer{cfg: c, headers: hc, readers: map[string]*chainread.Reader{}, asked: map[string]time.Time{}, flushed: map[string]string{}, Now: time.Now,
-		health: map[string]health{}, freshAt: map[string]time.Time{}, logged: map[string]string{}}
+		health: map[string]health{}, freshAt: map[string]time.Time{}, logged: map[string]string{},
+		childOwner: map[string]string{}}
 	if c.Members.Checker != "" {
 		r.checker = newChecker(&c.Members, func() time.Time { return r.Now() })
 	}
@@ -491,6 +499,9 @@ type verdict struct {
 	answer  []*zonerec.Leaf
 	rules   []rule
 	members *memberPass
+	// children are a signed zone's child zones, one for each name with a
+	// member rule (children.go); its members are written there.
+	children []*Zone
 }
 
 func (r *Renderer) refused(z *zone, keys ...[]byte) (string, bool) {
@@ -657,20 +668,86 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 		}
 		out.zone.DNSSEC = signed
 		// A name with a member rule in a signed origin is a cut's: its
-		// records are the child zone's, not this zone's, and this version
-		// writes no child zone (docs/render.md section 10).
-		names := make([]string, 0, len(out.rules))
-		for _, ru := range out.rules {
-			names = append(names, ru.name.String())
-		}
-		line := ""
-		if len(names) > 0 {
-			line = fmt.Sprintf("zone %s: signed: the member names %s are cuts, whose child zones this version does not write; the delegation (NS, DS, glue) is written", z.cfg.Domain, strings.Join(names, ", "))
-		}
-		r.logOnce("child "+z.cfg.Domain, line)
-		out.rules = nil
+		// records are the child zone's (docs/render.md section 10).
+		r.childZones(z, out)
 	}
 	return out
+}
+
+// childZones makes a signed zone's child zones, one for each name with a
+// member rule, and keeps the rules of those alone: a child whose domain is
+// a configured zone's is that zone's, and is not written.
+func (r *Renderer) childZones(z *zone, out *verdict) {
+	var rules []rule
+	var why []string
+	for _, ru := range out.rules {
+		if !isCut(out.answer, ru.name) {
+			// A signed zone holds no member record: a member name that is
+			// not a cut answers none (bdns sign refuses such a rule).
+			why = append(why, fmt.Sprintf("%s is not a cut: a signed zone holds no member record, so it answers none", ru.name))
+			continue
+		}
+		domain := childDomain(ru.name, z.cfg.Domain)
+		if reason := childFits(domain); reason != "" {
+			why = append(why, fmt.Sprintf("no child zone %s: %s", domain, reason))
+			continue
+		}
+		if other := r.within(domain, z.cfg.Domain); other != "" {
+			why = append(why, fmt.Sprintf("no child zone %s: it is at or below the configured zone %s", domain, other))
+			continue
+		}
+		c, skipped := childOf(out.answer, ru.name, z.cfg.Domain)
+		c.Origin, c.Serial, c.SOA = z.cfg.id, out.zone.Serial, z.cfg.SOA
+		out.children = append(out.children, c)
+		out.skipped = append(out.skipped, skipped...)
+		rules = append(rules, ru)
+	}
+	line := ""
+	if len(why) > 0 {
+		line = fmt.Sprintf("zone %s: signed: %s", z.cfg.Domain, strings.Join(why, "; "))
+	}
+	r.logOnce("child "+z.cfg.Domain, line)
+	out.rules = rules
+}
+
+// childFits is "" when a child zone at domain can be written: its name
+// within 253 bytes, and its file name, <domain>.zone, within 255.
+func childFits(domain string) string {
+	switch {
+	case len(domain) > 253:
+		return "its name passes 253 bytes"
+	case len(domain)+len(zoneSuffix) > 255:
+		return "its file name would pass 255 bytes"
+	}
+	return ""
+}
+
+// within is the configured zone, other than parent and its ancestors, at
+// or above the child domain, or "": such a zone (of any origin) owns that
+// namespace, and a child zone there would be served inside it. parent's
+// ancestors are not in the way: parent itself sits below them.
+func (r *Renderer) within(domain, parent string) string {
+	for _, z := range r.zones {
+		d := z.cfg.Domain
+		if d == parent || !strings.HasSuffix(d, "."+parent) {
+			continue
+		}
+		if domain == d || strings.HasSuffix(domain, "."+d) {
+			return d
+		}
+	}
+	return ""
+}
+
+// childAt is the verdict's child zone at the cut name, or nil.
+func (v *verdict) childAt(name zonerec.Name, domain string) *Zone {
+	d := childDomain(name, domain)
+	for _, c := range v.children {
+		if c.Domain == d {
+			return c
+		}
+	}
+	return nil
 }
 
 // checkPaired holds the record set state a signed origin renders, when it
@@ -896,6 +973,9 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 				r.logf("zone %s: %s back end: withdrawing it: %v", domain, b.Name(), err)
 			}
 		}
+		if err := r.applyChildren(z, nil); err != nil {
+			r.logf("zone %s: withdrawing its child zones: %v", domain, err)
+		}
 	case "":
 		ot, st := v.origin.tip, v.paired
 		state = ot.Tx.TxID().String() + " " + st.Tx.TxID().String()
@@ -911,6 +991,9 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 				r.Metrics.backendError(b.Name())
 				v.reason, v.err = ReasonBackend, fmt.Errorf("%s back end: %w", b.Name(), err)
 			}
+		}
+		if err := r.applyChildren(z, v.children); err != nil {
+			v.reason, v.err = ReasonBackend, errors.Join(v.err, err)
 		}
 	}
 	r.Metrics.poll(domain, v.reason != ReasonUnreachable)
@@ -948,6 +1031,11 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 		for _, k := range v.skipped {
 			r.logf("zone %s: left out %s %s: %s", domain, k.Leaf.Name, present.TypeName(k.Leaf.Type), k.Why)
 		}
+		for _, c := range v.children {
+			if z.children[c.Domain] {
+				r.logf("zone %s: child zone %s rendered, %d record set(s), signed by its server", domain, c.Domain, len(c.Leaves))
+			}
+		}
 		z.state = state
 	}
 	if v.reason != z.reason || !z.known {
@@ -961,6 +1049,60 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 		}
 	}
 	z.reason, z.known = v.reason, true
+}
+
+// applyChildren writes a zone's child zones and withdraws those it had
+// that children no longer holds. A child that is another configured zone's
+// child already is not written, and that is said.
+func (r *Renderer) applyChildren(z *zone, children []*Zone) error {
+	domain := z.cfg.Domain
+	if !z.childrenSeeded {
+		// After a restart: the child zones the back ends kept (Reconcile).
+		z.children = map[string]bool{}
+		for _, b := range r.backends {
+			if cl, ok := b.(childLister); ok {
+				for _, d := range cl.ChildrenOf(z.cfg.id) {
+					if strings.HasSuffix(d, "."+domain) && r.childOwner[d] == "" {
+						z.children[d] = true
+						r.childOwner[d] = domain
+					}
+				}
+			}
+		}
+		z.childrenSeeded = true
+	}
+	var errs []error
+	next := map[string]bool{}
+	for _, c := range children {
+		owner := r.childOwner[c.Domain]
+		if owner != "" && owner != domain {
+			r.logOnce("child of "+c.Domain, fmt.Sprintf("zone %s: its child zone %s is zone %s's child already: it is not written", domain, c.Domain, owner))
+			continue
+		}
+		r.logOnce("child of "+c.Domain, "")
+		r.childOwner[c.Domain], next[c.Domain] = domain, true
+		for _, b := range r.backends {
+			if err := b.Render(c); err != nil {
+				r.Metrics.backendError(b.Name())
+				errs = append(errs, fmt.Errorf("%s back end, child zone %s: %w", b.Name(), c.Domain, err))
+			}
+		}
+	}
+	for d := range z.children {
+		if next[d] {
+			continue
+		}
+		for _, b := range r.backends {
+			if err := b.Remove(d); err != nil {
+				r.Metrics.backendError(b.Name())
+				errs = append(errs, fmt.Errorf("%s back end, child zone %s: withdrawing it: %w", b.Name(), d, err))
+			}
+		}
+		delete(r.childOwner, d)
+		r.logf("zone %s: child zone %s withdrawn", domain, d)
+	}
+	z.children = next
+	return errors.Join(errs...)
 }
 
 func firstLine(err error) string {

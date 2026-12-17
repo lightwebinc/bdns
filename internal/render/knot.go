@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -60,7 +61,7 @@ func apexNS(z *Zone) string {
 // result says so.
 func MasterFile(z *Zone) (file []byte, noNS bool) {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, ";%s%s %s\n", marker, z.Domain, hex.EncodeToString(z.Origin[:]))
+	fmt.Fprintf(&b, ";%s%s\n", marker, zoneMark(z.Domain, z.Origin, z.Child))
 	b.WriteString("; Written by bdns render from the zone's chains. Edits are overwritten.\n")
 	fmt.Fprintf(&b, "$ORIGIN %s.\n", z.Domain)
 	soa, noNS := SOAOf(z)
@@ -121,16 +122,50 @@ func SOAOf(z *Zone) (soa SOAConfig, noNS bool) {
 	return soa, ns == ""
 }
 
+// zoneMark is what a master file's marker line says the file is: the
+// zone's domain and origin, and "child" for a child zone (Zone.Child).
+func zoneMark(domain string, origin [32]byte, child bool) string {
+	m := domain + " " + hex.EncodeToString(origin[:])
+	if child {
+		m += " child"
+	}
+	return m
+}
+
 // CatalogLabel is a member zone's unique label in a catalog zone: the 28
 // letters of the origin's topic, so a domain that moves to another origin
 // is a new member, and its server starts it afresh (RFC 9432 section 5.4).
 func CatalogLabel(origin [32]byte) string { return zonerec.TopicLetters(origin) }
 
+// ChildLabel is a child zone's unique label in a catalog zone: 28 letters
+// of a hash over the origin and the child's domain, so it is never the
+// parent's label nor another child's, and a child that moves to another
+// origin is a new member too.
+func ChildLabel(origin [32]byte, domain string) string {
+	h := sha256.New()
+	h.Write([]byte("bdns child zone"))
+	h.Write(origin[:])
+	h.Write([]byte(domain))
+	return zonerec.TopicLetters([32]byte(h.Sum(nil)))
+}
+
+// labelOf is z's catalog label.
+func labelOf(z *Zone) string {
+	if z.Child {
+		return ChildLabel(z.Origin, z.Domain)
+	}
+	return CatalogLabel(z.Origin)
+}
+
 // CatalogFile is a catalog zone (RFC 9432, version 2) of the member
 // zones, by domain: its SOA and NS, which a catalog needs and nobody
 // reads, the version, and one PTR for each member.
 func CatalogFile(name string, serial uint32, members map[string][32]byte) []byte {
-	return CatalogGroups(name, serial, members, nil)
+	labels := make(map[string]string, len(members))
+	for d, id := range members {
+		labels[d] = CatalogLabel(id)
+	}
+	return CatalogGroups(name, serial, labels, nil)
 }
 
 // The catalog groups (RFC 9432 section 4.4.2) a knot back end with
@@ -140,11 +175,15 @@ const (
 	// GroupPresigned is a signed origin's zone, written with the
 	// publisher's signatures: the server serves them and signs nothing.
 	GroupPresigned = "bdns-presigned"
+	// GroupChild is a child zone at a cut of a signed origin (Zone.Child):
+	// the server signs it with its own keys.
+	GroupChild = "bdns-child"
 )
 
-// CatalogGroups is CatalogFile with a group property for each member that
-// groups names one for, by domain.
-func CatalogGroups(name string, serial uint32, members map[string][32]byte, groups map[string]string) []byte {
+// CatalogGroups is a catalog zone of the member zones by domain, each
+// under its catalog label (labels), with a group property for each member
+// that groups names one for.
+func CatalogGroups(name string, serial uint32, labels map[string]string, groups map[string]string) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, ";%scatalog %s\n", marker, name)
 	b.WriteString("; Written by bdns render: the zones it wrote. Edits are overwritten.\n")
@@ -152,15 +191,15 @@ func CatalogGroups(name string, serial uint32, members map[string][32]byte, grou
 	fmt.Fprintf(&b, "@ 0 IN SOA invalid. invalid. %d 3600 600 2147483646 0\n", serial)
 	b.WriteString("@ 0 IN NS invalid.\n")
 	b.WriteString("version 0 IN TXT \"2\"\n")
-	domains := make([]string, 0, len(members))
-	for d := range members {
+	domains := make([]string, 0, len(labels))
+	for d := range labels {
 		domains = append(domains, d)
 	}
 	sort.Strings(domains)
 	for _, d := range domains {
-		fmt.Fprintf(&b, "%s.zones 0 IN PTR %s.\n", CatalogLabel(members[d]), d)
+		fmt.Fprintf(&b, "%s.zones 0 IN PTR %s.\n", labels[d], d)
 		if g := groups[d]; g != "" {
-			fmt.Fprintf(&b, "group.%s.zones 0 IN TXT \"%s\"\n", CatalogLabel(members[d]), g)
+			fmt.Fprintf(&b, "group.%s.zones 0 IN TXT \"%s\"\n", labels[d], g)
 		}
 	}
 	return b.Bytes()
@@ -195,8 +234,10 @@ type Knot struct {
 	reloaded func(ok bool)
 
 	// members are the zones with a file, by domain: the catalog's content.
-	// groups are their catalog groups, by domain, with catalog_groups.
-	members map[string][32]byte
+	// labels are their catalog labels and groups their catalog groups, by
+	// domain, the groups with catalog_groups.
+	members map[string]member
+	labels  map[string]string
 	groups  map[string]string
 	grouped bool
 	// gone are the files of withdrawn zones, deleted at Flush once the
@@ -212,6 +253,12 @@ type Knot struct {
 
 const zoneSuffix = ".zone"
 
+// member is a zone with a file: its origin, and whether it is a child zone.
+type member struct {
+	origin [32]byte
+	child  bool
+}
+
 // The bounds of the reload command: how long one run may take when the
 // configuration names no time, how long its pipes are waited for after it
 // ended or was killed, and how much of its output is kept.
@@ -225,8 +272,8 @@ const (
 
 // NewKnot is a knot back end over c.
 func NewKnot(c BackendConfig, logf func(string, ...any)) *Knot {
-	k := &Knot{dir: c.Dir, logf: logf, run: runCommand, now: time.Now, timeout: reloadTimeout, members: map[string][32]byte{}, noNS: map[string]bool{},
-		groups: map[string]string{}, grouped: c.CatalogGroups}
+	k := &Knot{dir: c.Dir, logf: logf, run: runCommand, now: time.Now, timeout: reloadTimeout, members: map[string]member{}, noNS: map[string]bool{},
+		labels: map[string]string{}, groups: map[string]string{}, grouped: c.CatalogGroups}
 	if c.Catalog {
 		k.catalog = c.CatalogZone
 	}
@@ -286,27 +333,43 @@ func (k *Knot) path(domain string) string { return filepath.Join(k.dir, domain+z
 // so a zone stays on the state it was last rendered at across a restart,
 // and withdraws the files of zones no longer configured as a running
 // renderer does: at the first Flush the catalog stops listing them, the
-// server reloads, and then they are deleted.
+// server reloads, and then they are deleted. A child zone's file is kept
+// while a configured zone of its origin has a domain its domain is under,
+// and is not a configured zone's itself; the renderer withdraws a kept
+// child its first pass does not render (ChildrenOf).
 func (k *Knot) Reconcile(zones []ZoneConfig) error {
 	want := map[string][32]byte{}
 	for _, z := range zones {
 		want[z.Domain] = z.id
 	}
+	children := map[string]member{}
 	kept, stale, err := sweep(k.dir, zoneSuffix, ";", func(name, mark string) bool {
 		if strings.HasPrefix(mark, "catalog ") {
 			return k.catalog != "" && name == k.catalog
 		}
 		// The file of a domain now configured under another origin is
 		// another zone's.
-		id, ok := want[name]
-		return ok && mark == name+" "+hex.EncodeToString(id[:])
+		if id, ok := want[name]; ok {
+			return mark == zoneMark(name, id, false)
+		}
+		for d, id := range want {
+			if strings.HasSuffix(name, "."+d) && mark == zoneMark(name, id, true) {
+				children[name] = member{origin: id, child: true}
+				return true
+			}
+		}
+		return false
 	})
 	if err != nil {
 		return err
 	}
 	for _, name := range kept {
-		if name != k.catalog {
-			k.members[name] = want[name]
+		switch m, child := children[name]; {
+		case name == k.catalog:
+		case child:
+			k.members[name], k.labels[name] = m, ChildLabel(m.origin, name)
+		default:
+			k.members[name], k.labels[name] = member{origin: want[name]}, CatalogLabel(want[name])
 		}
 	}
 	if k.grouped {
@@ -314,8 +377,8 @@ func (k *Knot) Reconcile(zones []ZoneConfig) error {
 		// zone again: a zone not rendered keeps its server's template.
 		old, _ := os.ReadFile(k.path(k.catalog))
 		byLabel := map[string]string{}
-		for name, id := range k.members {
-			byLabel[CatalogLabel(id)] = name
+		for name, label := range k.labels {
+			byLabel[label] = name
 		}
 		for _, line := range strings.Split(string(old), "\n") {
 			f := strings.Fields(line)
@@ -333,8 +396,22 @@ func (k *Knot) Reconcile(zones []ZoneConfig) error {
 	return nil
 }
 
+// ErrChildUngrouped is a child zone given to a knot back end without
+// catalog_groups: Knot DNS would load it under its default template,
+// unsigned, and under the DS the parent publishes every validator would
+// find it bogus. It is not written, and a file written for it before is
+// withdrawn.
+var ErrChildUngrouped = errors.New("a child zone of a signed origin is not written without catalog_groups: Knot DNS would serve it unsigned under the parent's DS, and validating resolvers would refuse it; set catalog_groups and add the bdns-child template")
+
 // Render writes the zone's master file when it differs from the one there.
+// A child zone without catalog_groups is refused (ErrChildUngrouped).
 func (k *Knot) Render(z *Zone) error {
+	if z.Child && !k.grouped {
+		if err := k.Remove(z.Domain); err != nil {
+			return errors.Join(ErrChildUngrouped, err)
+		}
+		return ErrChildUngrouped
+	}
 	file, noNS := MasterFile(z)
 	if noNS && !k.noNS[z.Domain] {
 		k.logf("knot: zone %s has no NS record at its apex: it is written, and a server may refuse or warn of it", z.Domain)
@@ -344,13 +421,17 @@ func (k *Knot) Render(z *Zone) error {
 	if err != nil {
 		return err
 	}
-	if id, ok := k.members[z.Domain]; !ok || id != z.Origin {
-		k.members[z.Domain] = z.Origin
+	m := member{origin: z.Origin, child: z.Child}
+	if have, ok := k.members[z.Domain]; !ok || have != m {
+		k.members[z.Domain], k.labels[z.Domain] = m, labelOf(z)
 		changed = true
 	}
 	if k.grouped {
 		group := ""
-		if z.DNSSEC != nil {
+		switch {
+		case z.Child:
+			group = GroupChild
+		case z.DNSSEC != nil:
 			group = GroupPresigned
 		}
 		if k.groups[z.Domain] != group {
@@ -379,6 +460,7 @@ func (k *Knot) Remove(domain string) error {
 		return nil
 	}
 	delete(k.members, domain)
+	delete(k.labels, domain)
 	delete(k.groups, domain)
 	delete(k.noNS, domain)
 	if file && !contains(k.gone, domain) {
@@ -389,6 +471,20 @@ func (k *Knot) Remove(domain string) error {
 		k.logf("knot: zone %s is withdrawn and there is no catalog: its file is removed, and a server that loaded it answers it until the zone is taken out of the server's configuration", domain)
 	}
 	return nil
+}
+
+// ChildrenOf are the child zones of origin the back end has a file for, by
+// domain: after a restart, those Reconcile kept. The renderer withdraws
+// the ones its pass no longer renders.
+func (k *Knot) ChildrenOf(origin [32]byte) []string {
+	var out []string
+	for d, m := range k.members {
+		if m.child && m.origin == origin {
+			out = append(out, d)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func contains(a []string, s string) bool {
@@ -411,8 +507,8 @@ func (k *Knot) Flush(ctx context.Context) error {
 		path := k.path(k.catalog)
 		old, _ := os.ReadFile(path)
 		serial := catalogSerial(old)
-		if !bytes.Equal(old, CatalogGroups(k.catalog, serial, k.members, k.groups)) {
-			if _, err := writeFile(path, CatalogGroups(k.catalog, serial+1, k.members, k.groups), ";", "catalog "+k.catalog); err != nil {
+		if !bytes.Equal(old, CatalogGroups(k.catalog, serial, k.labels, k.groups)) {
+			if _, err := writeFile(path, CatalogGroups(k.catalog, serial+1, k.labels, k.groups), ";", "catalog "+k.catalog); err != nil {
 				return err
 			}
 			k.dirty = true

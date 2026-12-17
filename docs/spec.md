@@ -422,6 +422,10 @@ is the renderer's to find, when an RRSIG does not verify under it.
 **At a cut** (check C5, section 8). In a signed origin, NS and DS leaves at
 a cut's own name are the delegation of a child zone, and a member rule at
 that name is let through: its members are the child zone's (render.md).
+So is a TXT leaf at `_bweb.<cut>`, the binding of the cut's name (section
+11), one label below the cut: a renderer reads it for the child zone and
+never serves it in the parent, and a signer does not sign it there. No
+other leaf below a cut is let through.
 "In a signed origin" is the origin state's own leaves when the state is
 signed (`zonerec.Origin.Check`), and what a signed origin answers
 (`zonerec.Origin.Answer`). A record set state does not know which origins
@@ -598,6 +602,11 @@ order, and the first refusal is the result.
 5. An NS leaf below a cut is refused.
 6. In a signed origin (section 6.1), a member rule leaf at the cut's own
    name is let through.
+7. In a signed origin, a TXT leaf at `_bweb.<cut>`, one label below the
+   cut, is let through: it is the binding of the cut's name (section 11),
+   the child zone's. A renderer never serves it in the parent zone and a
+   signer never signs it there. Any other type at `_bweb.<cut>`, and any
+   `_bweb` name deeper below the cut, is refused.
 
 Over what an origin answers (section 6), C3 to C7 are applied with every
 leaf read as of one scope.

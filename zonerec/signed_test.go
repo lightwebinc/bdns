@@ -316,6 +316,72 @@ func TestSignedCut(t *testing.T) {
 	}
 }
 
+// C5's binding exception (spec section 8, rule 7): in a signed origin a TXT
+// leaf at _bweb.<cut> is let through, the child zone's; nothing else below
+// the cut is, and an unsigned origin refuses it.
+func TestSignedCutBinding(t *testing.T) {
+	txt := func(name ...string) *Leaf {
+		return &Leaf{Name: Name(name), Type: TypeTXT, TTL: 300, Data: []Data{{Raw([]byte("\x0ev=bweb1 site=x"))}}}
+	}
+	with := func(extra *Leaf) []*Leaf {
+		l := append(append([]*Leaf{}, cutLeaves(t)...), extra)
+		SortLeaves(l)
+		return l
+	}
+	binding := with(txt(LabelBinding, "www"))
+	if err := CheckSignedLeaves(binding); err != nil {
+		t.Fatalf("signed: %v", err)
+	}
+	if err := CheckSignedAnswer(binding); err != nil {
+		t.Fatalf("signed answer: %v", err)
+	}
+	if err := CheckLeaves(binding); Reason(err) != "cut" {
+		t.Fatalf("unsigned: %v", err)
+	}
+	if err := CheckAnswer(binding); Reason(err) != "cut" {
+		t.Fatalf("unsigned answer: %v", err)
+	}
+	o, _ := signedOrigin(t)
+	object, err := o.Commit(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Check(object); err != nil {
+		t.Fatalf("signed origin: %v", err)
+	}
+	plain := *o
+	plain.SetDNSSEC(nil)
+	if _, err := plain.Check(object); Reason(err) != "cut" {
+		t.Fatalf("unsigned origin: %v", err)
+	}
+	if !binding[indexOf(binding, LabelBinding)].IsCutBinding(1) {
+		t.Fatal("IsCutBinding misses the binding")
+	}
+
+	for name, extra := range map[string]*Leaf{
+		"A at _bweb.<cut>":     {Name: Name{LabelBinding, "www"}, Type: TypeA, TTL: 60, Data: []Data{{Raw([]byte{192, 0, 2, 1})}}},
+		"TXT at x.<cut>":       txt("x", "www"),
+		"TXT at _bweb.y.<cut>": txt(LabelBinding, "y", "www"),
+		"TXT at x._bweb.<cut>": txt("x", LabelBinding, "www"),
+		"TXT at _BWEB.<cut>":   txt("_BWEB", "www"),
+		"TXT at the cut":       txt("www"),
+	} {
+		if err := CheckSignedLeaves(with(extra)); Reason(err) != "cut" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// indexOf is the index of the first leaf whose first label is label.
+func indexOf(leaves []*Leaf, label string) int {
+	for i, l := range leaves {
+		if len(l.Name) > 0 && l.Name[0] == label {
+			return i
+		}
+	}
+	return -1
+}
+
 // The signed C5 only lets more through: whatever an unsigned origin's
 // leaves pass, a signed origin's pass, and where the two differ the unsigned
 // refusal is C5's.
@@ -326,6 +392,11 @@ func FuzzSignedCheck(f *testing.F) {
 	f.Add(signedObject)
 	f.Add(ownObject)
 	f.Add(setObject)
+	bound := append(cutLeaves(f), &Leaf{Name: Name{LabelBinding, "www"}, Type: TypeTXT, TTL: 300, Data: []Data{{Raw([]byte("\x01x"))}}})
+	SortLeaves(bound)
+	if b, err := EncodeLeaves(bound, MaxOriginCount, MaxOriginSize); err == nil {
+		f.Add(b)
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		leaves, err := DecodeLeaves(b, MaxOriginCount, MaxOriginSize)
 		if err != nil {

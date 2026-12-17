@@ -73,8 +73,32 @@ func rulesOf(answer []*zonerec.Leaf) (rest []*zonerec.Leaf, rules []rule) {
 // those left out.
 func written(answer []*zonerec.Leaf, domain string) (rest []*zonerec.Leaf, rules []rule, kept []*zonerec.Leaf, skipped []Skipped) {
 	rest, rules = rulesOf(answer)
-	kept, skipped = Fit(rest, domain)
+	kept, skipped = Fit(withoutCutBindings(rest), domain)
 	return rest, rules, kept, skipped
+}
+
+// withoutCutBindings is leaves less each binding of a cut's name,
+// _bweb.<cut> TXT: C5 lets it through in a signed origin only (spec
+// section 8, rule 7), for the child zone. The parent zone never serves it
+// and the signer never signs it there; the child zone reads it from rest.
+func withoutCutBindings(leaves []*zonerec.Leaf) []*zonerec.Leaf {
+	cuts := map[string]bool{}
+	for _, l := range leaves {
+		if l.Type == zonerec.TypeNS && len(l.Name) > 0 {
+			cuts[string(l.Name.KeyPrefix())] = true
+		}
+	}
+	if len(cuts) == 0 {
+		return leaves
+	}
+	out := make([]*zonerec.Leaf, 0, len(leaves))
+	for _, l := range leaves {
+		if l.IsCutBinding(1) && cuts[string(l.Name[1:].KeyPrefix())] {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
 }
 
 // Written is what the renderer writes of what an origin answers under
@@ -388,7 +412,7 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 	}()
 
 	var drop []func(l *zonerec.Leaf) bool
-	var add []*zonerec.Leaf
+	var add, childAdded []*zonerec.Leaf
 	ttl := uint32(r.cfg.Members.TTLSeconds) //nolint:gosec // 1 to 60
 	for _, ru := range v.rules {
 		o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
@@ -398,6 +422,14 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 		mp.names = append(mp.names, o)
 		name := ru.name
 		acme := append(zonerec.Name{"_acme-challenge"}, name...)
+		leaves := r.memberLeaves(o, recs, ttl, now)
+		if c := v.childAt(name, z.cfg.Domain); c != nil {
+			// A signed zone: the name is a cut, its members the child zone's.
+			fitted, skipped := addToChild(c, name, z.cfg.Domain, leaves)
+			childAdded = append(childAdded, fitted...)
+			mp.skipped = append(mp.skipped, skipped...)
+			continue
+		}
 		drop = append(drop, func(l *zonerec.Leaf) bool {
 			if !o.grant {
 				return false
@@ -405,7 +437,7 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 			return l.Name.Equal(name) && (l.Type == zonerec.TypeCAA || l.Type == zonerec.TypeHTTPS) ||
 				l.Name.Equal(acme) && l.Type == zonerec.TypeTXT
 		})
-		add = append(add, r.memberLeaves(o, recs, ttl, now)...)
+		add = append(add, leaves...)
 	}
 	kept := make([]*zonerec.Leaf, 0, len(v.zone.Leaves)+len(add))
 	for _, l := range v.zone.Leaves {
@@ -414,12 +446,12 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 		}
 	}
 	fitted, skipped := Fit(add, z.cfg.Domain)
-	mp.skipped = skipped
+	mp.skipped = append(mp.skipped, skipped...)
 	kept = append(kept, fitted...)
 	zonerec.SortLeaves(kept)
 	v.zone.Leaves = kept
 	h := sha256.New()
-	for _, l := range fitted {
+	for _, l := range append(fitted, childAdded...) {
 		if b, err := l.Encode(); err == nil {
 			h.Write(b)
 		}

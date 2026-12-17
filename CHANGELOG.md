@@ -75,6 +75,21 @@ until 1.0, a minor release may change the configuration.
   validates on load (render.md section 10).
 - The dnsmasq back end refuses a signed zone (`backend`) and removes its
   hosts file: a hosts file would serve it unsigned under its DS.
+- Check C5 rule 7 (owner ruling 2026-12-17): in a signed origin, the
+  binding of a cut's name, `_bweb.<cut>` TXT, is let through below the
+  cut; nothing else below a cut is. `bdns sign` does not sign it in the
+  parent (`Leaf.IsCutBinding`).
+- Child zones (render.md section 10.1): a member name at a cut of a
+  signed origin gets a child zone `<cut>.<domain>` with the cut's NS,
+  the glue below it, the binding and the members' records. The server
+  signs it (Knot DNS template `bdns-child`, P-384 policy, catalog group
+  `bdns-child` under a label of its own). Kept across a restart while its
+  parent is configured under its origin, withdrawn once the origin no
+  longer has it. The dnsmasq back end refuses one (`backend`), and so
+  does a knot back end without `catalog_groups`: Knot DNS would serve it
+  unsigned under the parent's DS. No child zone is written inside
+  another configured zone's namespace, or when its name or file name
+  would not fit.
 
 ### Changed
 

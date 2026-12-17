@@ -33,6 +33,16 @@ type Zone struct {
 	// DNSSEC is a signed zone's DNSSEC records and SOA, written as signed
 	// (VerifySigned); nil for a zone that is not signed.
 	DNSSEC *Signed
+	// Child marks a child zone: the zone at a cut of a signed origin whose
+	// name has a member rule (docs/render.md section 10). Its server signs
+	// it with keys of its own; the parent's DS at the cut names them.
+	Child bool
+}
+
+// childLister is a back end that keeps zone files across a restart and
+// can say which of them are an origin's child zones (Knot.ChildrenOf).
+type childLister interface {
+	ChildrenOf(origin [32]byte) []string
 }
 
 // Backend writes zones as one DNS server's configuration. Render and

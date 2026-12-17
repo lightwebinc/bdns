@@ -176,7 +176,7 @@ zone writes nothing for it.
 | `lapsed` | every state read is unmined and past its `lapse` |
 | `check` | the latest state of the origin or of the record set fails one of checks C2 to C7, or what the origin answers breaks one of C3 to C7; the line names it, as `check C4 (cname)`. Or the state fails the guard check (spec section 5.1): it changes a protected name without the guard's signature; the line says `fails the guard check`. The renderer decides both from the leaves itself, not from a host's `renderable` or `check` |
 | `serial` | the origin's `serial` plus the record set's `seq` passes 4,294,967,295 |
-| `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file. Another is a signed zone given to a dnsmasq back end (section 10) |
+| `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file. Another is a signed zone, or a child zone, given to a dnsmasq back end (section 10) |
 | `dnssec` | a signed origin state's signatures do not sign what the renderer writes for the record set state it covers, or it covers a state that is not in the record set's chain or not believed (section 10) |
 | `no-sigs` | no host answers a signed origin state's signatures object whole (spec section 13, `sigs`) |
 
@@ -243,7 +243,7 @@ between runs keeps the topics carried.
 | `catalog_zone` | `bdns.catalog.invalid` | the catalog zone's name |
 | `reload` | `["knotc", "zone-reload"]` | the command run after a file changed; `[]` runs nothing |
 | `reload_timeout_seconds` | 60 | the bound on one run of the reload command |
-| `catalog_groups` | false | name each signed zone's catalog group, `bdns-presigned` (RFC 9432 section 4.4.2), so Knot DNS takes that template for it (section 10). Needs `catalog`. Set it once the server's configuration has the templates below |
+| `catalog_groups` | false | name each signed zone's catalog group, `bdns-presigned`, and each child zone's, `bdns-child` (RFC 9432 section 4.4.2), so Knot DNS takes that template for it (section 10). Needs `catalog`. Set it once the server's configuration has the templates below |
 
 **The zone file** is `<dir>/<domain>.zone`, an RFC 1035 master file:
 
@@ -390,7 +390,8 @@ A name with a member rule (spec section 4.1) has no addresses of its own:
 its addresses are its members'. The renderer decides them at every pass,
 and writes them with the records that follow them. The member rule leaf
 itself (type 65534) is never written: not to a zone file, not to a hosts
-file.
+file. In a signed zone such a name is a cut, and what this section writes
+goes into its child zone (section 10.1), not the signed zone.
 
 ```json
 {
@@ -835,6 +836,9 @@ directory with the configured zones:
   such a domain is removed at start;
 - a configured zone's file stays, and the catalog lists it: a zone stays
   on the state it was last rendered at until a pass renders it again;
+- a child zone's file (section 10.1) stays while a configured zone of the
+  same origin has a domain the child's is under; the first pass that
+  renders that zone withdraws the children it no longer has;
 - a temporary file a stopped renderer left is removed;
 - nothing else in the directory is touched, and neither is any file
   without the marker, at start or at a withdrawal.
@@ -1017,12 +1021,111 @@ should hold the zone at least as long as the signatures last
 (`expire-min-interval` on Knot DNS), or set a larger SOA expire with
 `bdns sign -expire`.
 
-**A member name at a cut.** In a signed origin a name with a member rule
-is the name of a cut, with NS and DS leaves (spec section 6.1, "At a
-cut"), and its members' records belong in a child zone that the
-operator's server signs. This version writes the delegation (NS, DS and
-glue) in the signed zone and no child zone: such a name's members are not
-answered, and the log says so once (section 11).
+### 10.1 Child zones
+
+In a signed origin a name with a member rule is the name of a cut, with
+NS and DS leaves (spec section 6.1, "At a cut"). Its members' records are
+made at each pass and nobody can sign them ahead, so they are not the
+signed zone's: the renderer writes them in a **child zone** at the cut,
+which the operator's server signs with keys of its own. The parent keeps
+the delegation (NS, DS and glue), signed by the publisher.
+
+| In the child zone `<cut>.<domain>` | From |
+| --- | --- |
+| apex NS | the cut's NS leaves: a name at or below the cut becomes the child's, any other relative name absolute under the parent |
+| glue | A and AAAA leaves below the cut, renamed under the child. Glue at the cut's own name stays the parent's: the child's apex addresses are its members' |
+| `_bweb` TXT | the binding `_bweb.<cut>` TXT, which C5 lets through in a signed origin (spec section 8, rule 7). The parent never serves it, and `bdns sign` does not sign it there |
+| apex A, AAAA, CAA, HTTPS and `_acme-challenge` TXT | the members phase (section 5), as for any member name |
+| SOA | the operator's `soa`, as for an unsigned zone (section 4); the serial is the parent's. Knot DNS sets its own (`serial-policy`) |
+
+No DS, RRSIG, NSEC or DNSKEY record is written in it: the server signs.
+Each child zone is a catalog member under a label of its own (28 letters
+of a hash over the origin and the child's domain, never the parent's
+label), in group `bdns-child` with `catalog_groups`. Its file's marker
+line ends in `child`.
+
+**The DS.** The child's server makes its keys; its KSK's DS goes into the
+signed origin's own leaves at the cut (`bdns set -origin ... <cut> DS`),
+and `bdns sign` signs it in the parent. Until it does, a resolver finds
+the child insecure under a parent with no DS, or bogus under a DS for
+other keys: publish the DS of the key the server signs with before the
+child's first members matter. On Knot DNS:
+
+```sh
+keymgr <cut>.<domain>. ds
+```
+
+Take the algorithm 14 line with digest type 4 (SHA-384).
+
+**What is not a child zone.** A name with a member rule that is not a cut
+(no NS leaves at it) answers no member in a signed zone, and the log says
+so once: `bdns sign` refuses such a rule, so only a state signed elsewhere
+has one. No child zone is written at or below another configured zone
+that sits below the parent, of any origin: that namespace is the other
+zone's. Nor is one whose name passes 253 bytes or whose file name,
+`<domain>.zone`, passes 255. The log says so once for each. Two configured
+zones never write one child zone: the first pass's owner keeps it.
+
+**Withdrawal and restarts.** A child zone the next rendered state no
+longer has (its rule or its cut gone, or the zone no longer signed) is
+withdrawn as a zone is (section 7), and so are a refused zone's children.
+At a restart the knot back end keeps a child's file while a configured
+zone under the same origin has a domain the child's is under (section 8);
+the first pass that renders the parent withdraws the kept children it no
+longer has.
+
+**The dnsmasq back end refuses a child zone** (`backend`, `a child zone of
+a signed origin is not written to a hosts file`): it signs nothing. **So
+does a knot back end without `catalog_groups`** (`backend`, `a child zone
+of a signed origin is not written without catalog_groups`): Knot DNS would
+load it under its default template, unsigned, and under the DS the parent
+publishes every validating resolver would find it bogus. The parent is
+written all the same. A signed zone itself needs no group: its file
+carries the publisher's signatures, and Knot DNS serves them as written
+under the plain `bdns` template (`bdns-presigned` adds the check on load).
+
+**Knot DNS** signs a child zone under the `bdns-child` template, with a
+P-384 policy and the lifetimes the publisher's signatures have (D9: valid
+56 days, made again at 35 days left):
+
+```yaml
+policy:
+  - id: bdns-child
+    algorithm: ecdsap384sha384
+    nsec3: off
+    rrsig-lifetime: 56d
+    rrsig-refresh: 35d
+
+template:
+  - id: bdns-child
+    storage: /var/lib/bdns/knot
+    file: "%s.zone"
+    zonefile-load: difference-no-serial
+    zonefile-sync: -1
+    journal-content: all
+    serial-policy: unixtime
+    dnssec-signing: on
+    dnssec-policy: bdns-child
+
+zone:
+  - domain: bdns.catalog.invalid
+    template: bdns
+    catalog-role: interpret
+    catalog-template: [ bdns, bdns-presigned, bdns-child ]
+```
+
+- `dnssec-signing: on` with the `bdns-child` policy: the server signs,
+  ECDSA P-384 (algorithm 14), NSEC.
+- `zonefile-load: difference-no-serial` and `journal-content: all`: the
+  renderer's file is the zone's content, and Knot DNS keeps its signatures
+  and its serial in the journal across a reload, raising the serial at
+  each change (`serial-policy: unixtime`), whatever serial the file has.
+- `zonefile-sync: -1`: Knot DNS never writes the file back; the renderer
+  owns it.
+
+Back up Knot DNS's key database (`/var/lib/knot/keys` by default) as the
+child's signing keys: a server that loses them signs with new ones, and
+the parent's DS must change to match.
 
 **An older renderer** does not know kind 1 and stops the zone at the first
 signed state (reason `critical`): it never serves a signed zone's records
@@ -1033,9 +1136,17 @@ unsigned under a DS.
 - **No control proof.** Zones come from the configuration alone.
 - **No Extended DNS Error of the blocked or censored kind** for a refused
   zone: Knot DNS cannot be made to attach one (section 7).
-- **No child zones.** A member name at a cut of a signed origin gets its
-  delegation written in the signed zone, and no child zone: its members
-  are not answered (section 10).
+- **A child zone needs `catalog_groups`** on a knot back end, and is
+  refused without it (`backend`, section 10.1): no back end writes a
+  child zone its server would serve unsigned.
+- **No child zone inside another configured zone, or too long to write.**
+  A child zone whose domain is at or below another configured zone's
+  (one below the parent, of any origin), or whose name passes 253 bytes
+  or whose file name, `<domain>.zone`, passes 255, is not written; the
+  log says so once (section 10.1).
+- **The child zone's DS is the operator's to publish** (section 10.1):
+  the renderer does not read the server's keys, and a KSK roll in the
+  child needs a new signed origin state with the new DS.
 - **The renderer never signs.** A signed zone carries the publisher's
   signatures, as made (section 10).
 - **Member changes keep the serial** (section 5.2).
@@ -1102,8 +1213,8 @@ BDNS_TEST_KNOT=1 go test -run Integration ./internal/render
 
 It starts the Knot DNS image, pinned by digest, on a high loopback port,
 and `dnsmasq` unprivileged on another, and removes both when it ends. With
-`BDNS_TEST_KNOT=1` set, a host without docker fails the Knot tests: they
-do not pass by skipping.
+`BDNS_TEST_KNOT=1` set, a host without docker fails the Knot tests, and
+one without `dnsmasq` the dnsmasq test: they do not pass by skipping.
 
 Signed zones (section 10):
 
@@ -1114,6 +1225,9 @@ Signed zones (section 10):
 | Pairing | `TestCovered`: the covered state is rendered, not the latest; one passed over at its `lapse` or not in the chain is `dnssec`; a covered tip that fails a check is `check` |
 | End to end | `TestRenderSigned` (`cmd/bdns`): `bdns sign` on the rig, the renderer writes a zone that validates from the DS, with the object's SOA over the operator's; a record set change no signed state covers leaves the file as it was; `bdns keep -sign` brings the change; a host that answers no `sigs` renders nothing (`no-sigs`) |
 | Catalog groups | `TestCatalogGroups`: a signed zone is in group `bdns-presigned` with `catalog_groups`, kept across a restart, and none without it |
+| Child zones | `TestChildOf`: the child's apex NS, glue and binding, names rebased, no DS, no glue at the cut, the members at its apex; `TestChildLabel`: a child's catalog label is neither its parent's nor another child's; `TestKnotChildren`: group `bdns-child`, kept across a restart under its parent's origin, withdrawn under another; `TestKnotRefusesUngroupedChild`: without `catalog_groups` a child zone is refused and not written, a signed zone is written; `TestChildZonesRefused`: no child inside another configured zone below the parent, none too long, each logged, a configured zone above the parent not in the way; `TestDnsmasqRefusesChild` |
+| C5 rule 7 | `TestSignedCutBinding` (`zonerec`): `_bweb.<cut>` TXT passes in a signed origin only; any other type there, any other name below the cut, refused; `TestCutBinding` (`zonesign`): never signed in the parent |
+| Child end to end | `TestRenderSignedChild` (`cmd/bdns`): a cut with glue, DS, member rule and binding written with `bdns set -origin`, `grant` and `bind`, each signed as written; the parent validates and holds no `_bweb`; the child zone holds NS, glue, binding and `CAA 0 issue ";"`; without `catalog_groups` the child is refused (`backend`, logged) and the parent written; a restart keeps it; dropping the rule withdraws it |
 
 `TestDNSSECIntegration`, under the same `BDNS_TEST_KNOT=1`, runs Knot DNS
 3.6.2 with section 10's templates and a validating Unbound (Alpine's
@@ -1125,3 +1239,15 @@ zones' KSKs, on a Docker network of its own:
 | a name, the wildcard, the SOA and a missing name of the signed zone | NOERROR or NXDOMAIN, with AD |
 | a name whose RRSIG was tampered with after signing, in a zone served under the plain template | SERVFAIL; with CD, the data and no AD; the zone's other names keep AD |
 | a tampered file under `bdns-presigned` | Knot DNS refuses to load it (`DNSSEC, validation failed`) and keeps answering the zone it had, with AD |
+
+`TestChildIntegration`, the same way, runs Knot DNS 3.6.2 with section
+10.1's `bdns-child` template and an Unbound whose one trust anchor is the
+parent's KSK. The renderer writes two child zones; Knot DNS signs them;
+the parent carries the DS of one child's KSK (from `keymgr ... ds`) and a
+DS of no key at the other, and is signed by the publisher:
+
+| Asked | Answer |
+| --- | --- |
+| the member's address, the binding, the CAA and the DS of the child with its key's DS | NOERROR with AD, through the parent's DS |
+| a name of the parent | NOERROR with AD |
+| the member's address in the child under a DS for another key | SERVFAIL; with CD, the data and no AD |

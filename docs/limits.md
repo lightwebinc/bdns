@@ -265,7 +265,7 @@ gives no proof against it. The next state that passes is rendered.
 | `scope` | C2 | an origin's own leaf with a scope |
 | `renderer-type` | C3 | a leaf of a type the renderer writes (SOA and the DNSSEC types), or of a type that is not zone data |
 | `cname` | C4 | a CNAME at the apex, beside another type, or of more than one record |
-| `cut` | C5 | a leaf at or below a delegation, other than its NS, its DS and its glue, and, in a signed origin, its member rule |
+| `cut` | C5 | a leaf at or below a delegation, other than its NS, its DS and its glue, and, in a signed origin, its member rule and its binding (`_bweb.<cut>` TXT) |
 | `no-name` | C6 | data of a type that names a host with no name in it |
 | `member-rule` | C7 | a member rule that is malformed, at a wildcard, or beside an A, AAAA or CNAME |
 | `guard` | the guard check | a protected name changed without the guard's signature |
@@ -323,7 +323,7 @@ Each of these is a to-do or a seam. None has a date.
 
 | Gap | State |
 | --- | --- |
-| DNSSEC | not built past the codec and the host. The codec reads and writes a signed origin state and its signatures object (spec section 6.1). A host knows kind 1: it admits and checks a signed state as any other, holds the object's pieces, answers them (`sigs`) and replays them, but does not need them to admit the state. A signed chain needs every host that carries it on version 3 first: a version 2 host keeps the object's pieces loose, fills its 256 with them and stops the chain (spec section 6.1). The renderer knows kind 1: it renders a signed origin only with the record set state it covers, verifies every RRSIG itself and writes the publisher's signatures as signed ([render.md](render.md) section 10); it writes no child zone for a member name at a cut yet. An origin's `signing` field is reserved and must be empty, and no DNSSEC type can be a leaf. `bdns import` leaves RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY out. DS records for a delegated child can be published |
+| DNSSEC | not built past the codec and the host. The codec reads and writes a signed origin state and its signatures object (spec section 6.1). A host knows kind 1: it admits and checks a signed state as any other, holds the object's pieces, answers them (`sigs`) and replays them, but does not need them to admit the state. A signed chain needs every host that carries it on version 3 first: a version 2 host keeps the object's pieces loose, fills its 256 with them and stops the chain (spec section 6.1). The renderer knows kind 1: it renders a signed origin only with the record set state it covers, verifies every RRSIG itself and writes the publisher's signatures as signed ([render.md](render.md) section 10); a member name at a cut gets a child zone, which the operator's server signs (render.md section 10.1). An origin's `signing` field is reserved and must be empty, and no DNSSEC type can be a leaf. `bdns import` leaves RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY out. DS records for a delegated child can be published |
 | a change of owner | the record rules admit a state that names a new owner, signed by the owner before. The `bdns` command has no command that writes one |
 | the recovery key | `-recovery` records the SHA-256 of a key in an origin. A host only checks that it stays the same. Nothing uses it to replace a lost owner key |
 | a lost key | a lost wallet cannot write its chains again, and a lost guard key cannot change a protected name or the guard again. Back both up |
@@ -349,7 +349,6 @@ Each of these is a to-do or a seam. None has a date.
 | comparing hosts | one host is read at a time |
 | a member change | rewrites the zone file at the same serial, so a secondary by zone transfer does not see it |
 | the serial | can go back when an unmined state is passed over at its `lapse` |
-| child zones | a member name at a cut of a signed origin gets its delegation written, not a child zone of its own |
 | a refused zone | its files are withdrawn. The renderer attaches no DNS error that says why |
 | a configuration change | takes a restart |
 | DNS servers tested | Knot DNS and dnsmasq. The zone file is an RFC 1035 master file; other servers are not tested |
