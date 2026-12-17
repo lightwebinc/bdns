@@ -249,48 +249,28 @@ publisher that protects a name sets a guard on both.
   type;
 - of type CAA (257);
 - a member rule (section 4.1);
-- of type NS at the apex;
+- of type NS (2) or DS (43), at the apex or at any name below it;
 - of type TXT at a wildcard name, since a wildcard can answer for a
-  `_bweb` name that has no leaf of its own;
-- in a signed origin state (section 6.1), of type NS or DS (43) at any
-  name below the apex (`zonerec.ProtectedIn`).
+  `_bweb` name that has no leaf of its own.
 
-Version 2 protects the first five and no more. Version 3 adds the last:
-in a signed origin a member rule stands at a cut (section 8, C5 rule 6),
-and the NS and DS leaves there are its child zone's delegation. Without
-them a thief of the owner's key alone could move a guarded name by moving
-its cut, and sign the move with the ZSK that the same wallet derives. The
-rule reads only signed states, which a version 2 host never checks
-(section 12.4): what any host decides for a chain with no signed state is
-unchanged. More protected names would be a later version's, written on
-the chain, so that the check stays a function of the chain alone.
+Why every NS and DS: they are a zone's delegation, the apex's and each
+cut's. In a signed origin a member rule stands at a cut (section 8, C5
+rule 6) and its members are the child zone's, so moving the cut's NS or
+DS moves the guarded name to other servers; a thief of the owner's key
+alone could do so and sign it with the ZSK the same wallet derives. In
+an unsigned zone a cut's NS moves every name under it the same way.
 
-A record set is never signed, so its own NS and DS leaves below the apex
-are not protected by this rule: a publisher writes a cut in the signed
-origin's own leaves (`bdns cut`), whose NS and DS win over the record
-set's of the same name and type (section 6). Glue, an A or AAAA leaf
-under a cut, is not protected either.
+Version 3 protects these and no more. Version 2 protected NS at the apex
+alone: a host before 0.15.1 admits a change of any other NS or DS
+without the guard, so every host is upgraded. Glue, an A or AAAA leaf
+of a nameserver under a cut or in the zone, is not protected. More
+protected names would be a later version's, written on the chain, so
+that the check stays a function of the chain alone.
 
-**A protected change.** A state changes a protected name when:
-
-- its protected leaves, encoded and in key order, are not byte for byte
-  those of the guarded state before it (below). When either of the two
-  is a signed origin state, both are read with the signed list above;
-  when neither is, with version 2's;
-- its `guard` is not that state's: named, changed or dropped. So the
-  guard protects itself;
-- the guarded state before is a signed origin state and it is not. So
-  the signing protects itself.
-
-**From unsigned to signed, and back.** The list of either state applies
-to both, so a state that turns the signing on and moves a cut in the
-same step needs the guard, as one that keeps it signed does, and a state
-that turns the signing on and changes nothing protected does not. Turning
-the signing off needs the guard whatever the leaves: were it free, a
-thief could write an unsigned state with the cuts unchanged, which
-passes, then move a cut in the next unsigned state, read with version 2's
-list against it. Signing again, a new DNSKEY set or new signatures over
-the same leaves, is no protected change.
+**A protected change.** A state changes a protected name when its
+protected leaves, encoded and in key order, are not byte for byte those of
+the guarded state before it (below), or when its `guard` is not that
+state's: named, changed or dropped. So the guard protects itself.
 
 **The guarded state before** a state is the latest earlier state of the
 chain that neither the guard check nor checks C2 to C7 (section 12.2, rule
@@ -326,8 +306,7 @@ token spends. It marks the state, label `guard`, when:
 2. the state carries a guard signature that is not strict low-S DER or does
    not verify as above;
 3. the state carries no guard signature, the guarded state before names a
-   guard, and the state makes a protected change (each of the two read as
-   signed when it is a signed origin state).
+   guard, and the state makes a protected change.
 
 Otherwise it passes, a verified signature on a state that changes nothing
 protected included. A marked state is admitted and not rendered (section
@@ -463,8 +442,8 @@ signed (`zonerec.Origin.Check`), and what a signed origin answers
 answer with it, so its own leaves are checked by version 2's C5, and a
 member rule at a cut in a record set is refused there (`cut`): a publisher
 writes the cut and its member rule in the signed origin's own leaves.
-There, under a guard, the cut's NS and DS leaves are protected names
-(section 5.1), as its member rule and binding are.
+Under a guard the cut's NS and DS leaves are protected names (section
+5.1), as its member rule and binding are.
 
 **The signatures object** is a record (section 1), magic `bds` 0x01, last
 key 4, read by section 1's rules with a bound of 16,777,216 bytes in place
@@ -634,8 +613,8 @@ order, and the first refusal is the result.
    does not carry its domain, so the name cannot be known to be in it.
 5. An NS leaf below a cut is refused.
 6. In a signed origin (section 6.1), a member rule leaf at the cut's own
-   name is let through. There the cut's NS and DS leaves are protected
-   names (section 5.1).
+   name is let through. Under a guard the cut's NS and DS leaves are
+   protected names (section 5.1), as its member rule is.
 7. In a signed origin, a TXT leaf at `_bweb.<cut>`, one label below the
    cut, is let through: it is the binding of the cut's name (section 11),
    the child zone's. A renderer never serves it in the parent zone and a

@@ -176,12 +176,11 @@ func TestCutDSDigest(t *testing.T) {
 	}
 }
 
-// A guarded origin's cuts (spec section 5.1): unsigned, a cut's NS and DS
-// are version 2's and need no guard; once the origin is signed, cut, cut
-// -ds and cut -drop each need the guard's signature, and are refused by
-// name without it, while sign and keep -sign, which change no leaf, need
-// none.
-func TestCutGuardedSigned(t *testing.T) {
+// A guarded origin's delegations (spec section 5.1): cut, cut -ds and cut
+// -drop, and the apex NS, each need the guard's signature, unsigned and
+// signed, and are refused by name without it; sign and keep -sign, which
+// change no leaf, need none.
+func TestCutGuarded(t *testing.T) {
 	r, _, _ := keyRig(t)
 	r.fund()
 	r.ok("create", "-domain", "example.com")
@@ -189,45 +188,44 @@ func TestCutGuardedSigned(t *testing.T) {
 	guard := filepath.Join(t.TempDir(), "guard.key")
 	r.ok("guard", "new", guard)
 	r.ok("guard", "set", "-origin", "example.com", guard)
+	refused := func(name string, args ...string) {
+		t.Helper()
+		got := r.exits(exitCheck, args...)
+		if !strings.Contains(got, name) || !strings.Contains(got, "nothing was signed") {
+			t.Fatalf("bdns %s: the refusal does not name %q:\n%s", strings.Join(args, " "), name, got)
+		}
+	}
 
-	// Unsigned: a cut and its change need no guard, as in version 2.
-	r.ok("cut", "old", "ns1.example.net.")
-	r.ok("cut", "old", "ns2.example.net.")
+	// Unsigned.
+	refused("old.example.com NS", "cut", "old", "ns1.example.net.")
+	r.ok("cut", "-guard", guard, "old", "ns1.example.net.")
+	refused("old.example.com NS", "cut", "old", "ns2.example.net.")
+	r.ok("cut", "-guard", guard, "old", "ns2.example.net.")
+	refused("example.com NS", "set", "-origin", "example.com", "@", "3600", "NS", "ns9.example.net.")
 
 	// Signing changes no leaf: no guard.
 	file, cold := coldKey(t, r)
 	r.ok("key", "ksk", "-ksk-wallet", file)
 	r.ok("sign", "-ksk-wallet", file)
 
+	// Signed.
 	child := derived(t, cold, dnskey.KSK, 7)
 	child.Hdr.Name = "sub.example.com."
-	for _, c := range []struct {
-		args []string
-		name string
-	}{
-		{[]string{"cut", "-ds", child.String(), "sub", "ns1.example.net."}, "sub.example.com NS"},
-		{[]string{"cut", "old", "ns3.example.net."}, "old.example.com NS"},
-		{[]string{"cut", "-drop", "old"}, "old.example.com NS"},
-	} {
-		got := r.exits(exitCheck, c.args...)
-		if !strings.Contains(got, c.name) || !strings.Contains(got, "nothing was signed") {
-			t.Fatalf("bdns %s: the refusal does not name %q:\n%s", strings.Join(c.args, " "), c.name, got)
-		}
-	}
+	refused("sub.example.com NS", "cut", "-ds", child.String(), "sub", "ns1.example.net.")
+	refused("old.example.com NS", "cut", "old", "ns3.example.net.")
+	refused("old.example.com NS", "cut", "-drop", "old")
 	if out := r.exits(0, "cut", "-guard", guard, "-ds", child.String(), "sub", "ns1.example.net."); !strings.Contains(out, "signed by the guard too: sub.example.com DS, sub.example.com NS") {
 		t.Fatal(out)
 	}
 	// A new DS alone is a protected change too.
 	other := derived(t, cold, dnskey.KSK, 8)
 	other.Hdr.Name = "sub.example.com."
-	if got := r.exits(exitCheck, "cut", "-ds", other.String(), "sub", "ns1.example.net."); !strings.Contains(got, "sub.example.com DS") {
-		t.Fatal(got)
-	}
+	refused("sub.example.com DS", "cut", "-ds", other.String(), "sub", "ns1.example.net.")
 	r.ok("cut", "-guard", guard, "-ds", other.String(), "sub", "ns1.example.net.")
 	r.ok("cut", "-guard", guard, "-drop", "old")
 
-	// The member rule at the cut was protected already; signing again and
-	// keep -sign after a record set change need no guard.
+	// Signing again and keep -sign after a record set change need no guard,
+	// nor an unprotected change of the signed origin.
 	r.ok("grant", "-origin", "example.com", "-guard", guard, "sub", "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
 	r.ok("set", "www", "300", "A", "192.0.2.1")
 	if out := r.exits(0, "keep", "-sign", "-once"); strings.Contains(out, "refused") {
@@ -235,6 +233,5 @@ func TestCutGuardedSigned(t *testing.T) {
 	}
 	r.ok("sign", "-ksk-wallet", file)
 	signed(t, r)
-	// An unprotected change of the signed origin needs none either.
 	r.ok("set", "-origin", "example.com", "api", "300", "A", "192.0.2.9")
 }

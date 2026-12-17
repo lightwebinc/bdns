@@ -446,52 +446,55 @@ func TestReplayHealWriter(t *testing.T) {
 	}
 }
 
-// Rule 17 over a signed origin (spec section 5.1): a cut's NS and DS need
-// the guard while the state before or the state is signed, and dropping
-// the signing needs it too; between unsigned states a cut stays
-// unprotected, as version 2 decides. A restored host decides alike.
-func TestGuardSignedCutAdmission(t *testing.T) {
+// Rule 17 over a delegation (spec section 5.1): changing an NS or DS
+// leaf, at the apex or at a cut, needs the guard, in an unsigned origin as
+// in a signed one; with the guard it passes. A restored host decides alike.
+func TestGuardDelegationAdmission(t *testing.T) {
 	r := zonetest.NewRig(t, zonerec.ChainOrigin)
 	n := newNode(t, r, nil, true)
 	g := zonetest.NewParty(t, 31)
 	keys := testDNSKEYs(t)
-	signed := func(o *zonerec.Origin) { o.SetDNSSEC(&zonerec.DNSSEC{DNSKEYs: keys, Sigs: [32]byte{1}, SigSize: 1}) }
-	sign := func(_ *zonerec.RecordSet, o *zonerec.Origin) { signed(o) }
-	ns := func(host string) *zonerec.Leaf {
-		return &zonerec.Leaf{Name: zonerec.Name{"shop"}, Type: zonerec.TypeNS, TTL: 3600, Data: []zonerec.Data{{zonerec.Abs(host, "example", "net")}}}
+	sign := func(_ *zonerec.RecordSet, o *zonerec.Origin) {
+		o.SetDNSSEC(&zonerec.DNSSEC{DNSKEYs: keys, Sigs: [32]byte{1}, SigSize: 1})
 	}
-	ds := &zonerec.Leaf{Name: zonerec.Name{"shop"}, Type: zonerec.TypeDS, TTL: 3600,
-		Data: []zonerec.Data{{zonerec.Raw(append([]byte{0x30, 0x39, 14, 4}, bytes.Repeat([]byte{7}, 48)...))}}}
-	base, moved := withLeaves(ns("ns1"), ds), withLeaves(ns("evil"), ds)
+	ns := func(name zonerec.Name, host string) *zonerec.Leaf {
+		return &zonerec.Leaf{Name: name, Type: zonerec.TypeNS, TTL: 3600, Data: []zonerec.Data{{zonerec.Abs(host, "example", "net")}}}
+	}
+	ds := func(b byte) *zonerec.Leaf {
+		return &zonerec.Leaf{Name: zonerec.Name{"shop"}, Type: zonerec.TypeDS, TTL: 3600,
+			Data: []zonerec.Data{{zonerec.Raw(append([]byte{0x30, 0x39, 14, 4}, bytes.Repeat([]byte{b}, 48)...))}}}
+	}
+	shop := zonerec.Name{"shop"}
+	base := withLeaves(ns(nil, "ns1"), ns(shop, "ns1"), ds(7))
+	apexMoved := withLeaves(ns(nil, "evil"), ns(shop, "ns1"), ds(7))
+	cutMoved := withLeaves(ns(nil, "ns1"), ns(shop, "evil"), ds(7))
+	dsMoved := withLeaves(ns(nil, "ns1"), ns(shop, "ns1"), ds(8))
 
 	st0, o0 := r.State(0, r.Owner, base, lapse, setGuard(g.ID))
-	tx0 := n.publish(st0, o0, r.Tree, 0, r.Owner, true)
-	tx1 := n.guarded(1, tx0, moved, g.ID, nil) // unsigned to unsigned: version 2
-	n.wantCheck(1, tx1, "")
-	tx2 := n.guarded(2, tx1, base, g.ID, nil, sign) // turned on, the cut moved
-	n.wantCheck(2, tx2, "guard")
-	tx3 := n.guarded(3, tx2, base, g.ID, &g, sign) // the same, by the guard
-	n.wantCheck(3, tx3, "")
-	tx4 := n.guarded(4, tx3, moved, g.ID, nil, sign) // signed, the cut moved
-	n.wantCheck(4, tx4, "guard")
-	tx5 := n.guarded(5, tx4, withLeaves(ns("ns1")), g.ID, nil, sign) // signed, the DS dropped
-	n.wantCheck(5, tx5, "guard")
-	tx6 := n.guarded(6, tx5, base, g.ID, nil) // the signing dropped
-	n.wantCheck(6, tx6, "guard")
-	tx7 := n.guarded(7, tx6, moved, g.ID, nil) // still against seq 3, signed
-	n.wantCheck(7, tx7, "guard")
-	tx8 := n.guarded(8, tx7, moved, g.ID, &g, sign) // signed, the cut moved, by the guard
-	n.wantCheck(8, tx8, "")
-	tx9 := n.guarded(9, tx8, withLeaves(ns("evil"), ds, caaLeaf(300)), g.ID, nil, sign) // a CAA added
-	n.wantCheck(9, tx9, "guard")
-	tx10 := n.guarded(10, tx9, withLeaves(ns("evil"), ds), g.ID, nil, func(_ *zonerec.RecordSet, o *zonerec.Origin) {
-		signed(o)
-		o.DNSSEC.SigSize = 2
-	}) // signed again: nothing protected changed
-	n.wantCheck(10, tx10, "")
+	tx := n.publish(st0, o0, r.Tree, 0, r.Owner, true)
+	seq := uint64(1)
+	step := func(leaves []*zonerec.Leaf, signer *zonetest.Party, want string, more ...func(*zonerec.RecordSet, *zonerec.Origin)) {
+		t.Helper()
+		tx = n.guarded(seq, tx, leaves, g.ID, signer, more...)
+		n.wantCheck(seq, tx, want)
+		seq++
+	}
+	// Unsigned.
+	step(apexMoved, nil, "guard")
+	step(cutMoved, nil, "guard")
+	step(dsMoved, nil, "guard")
+	step(base, &g, "") // a signed state with nothing changed beside it
+	step(cutMoved, &g, "")
+	// Signed.
+	step(cutMoved, nil, "", sign)
+	step(base, nil, "guard", sign)
+	step(dsMoved, nil, "guard", sign)
+	step(apexMoved, nil, "guard", sign)
+	step(withLeaves(ns(nil, "ns1"), ns(shop, "evil")), nil, "guard", sign) // the DS dropped
+	step(dsMoved, &g, "", sign)
 
 	again := newNode(t, r, n.st, true)
-	again.wantCheck(10, tx10, "")
-	tx11 := again.guarded(11, tx10, base, g.ID, nil, sign)
-	again.wantCheck(11, tx11, "guard")
+	again.wantCheck(seq-1, tx, "")
+	tx = again.guarded(seq, tx, base, g.ID, nil, sign)
+	again.wantCheck(seq, tx, "guard")
 }

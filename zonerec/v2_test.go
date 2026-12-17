@@ -314,7 +314,7 @@ func TestProtected(t *testing.T) {
 	for _, tc := range []struct {
 		l    *Leaf
 		want bool
-	}{{caa, true}, {bind, true}, {apexNS, true}, {grantLeaf(t), true}, {subNS, false}, {a(Name{"www"}, nil), false}, {a(Name{"_bweb"}, nil), true}} {
+	}{{caa, true}, {bind, true}, {apexNS, true}, {grantLeaf(t), true}, {subNS, true}, {a(Name{"www"}, nil), false}, {a(Name{"_bweb"}, nil), true}} {
 		if Protected(tc.l) != tc.want {
 			t.Errorf("%s type %d: %v", tc.l.Name, tc.l.Type, !tc.want)
 		}
@@ -326,17 +326,17 @@ func TestProtected(t *testing.T) {
 	other := []*Leaf{a(Name{"mail"}, nil), caa}
 	SortLeaves(other)
 	switch {
-	case ChangesProtected(key33(5), base, false, key33(5), base, false):
+	case ChangesProtected(key33(5), base, key33(5), base):
 		t.Error("the same leaves and guard")
-	case ChangesProtected(key33(5), base, false, key33(5), other, false):
+	case ChangesProtected(key33(5), base, key33(5), other):
 		t.Error("only an unprotected leaf changed")
-	case !ChangesProtected(key33(5), base, false, key33(5), changed, false):
+	case !ChangesProtected(key33(5), base, key33(5), changed):
 		t.Error("a CAA leaf's TTL changed")
-	case !ChangesProtected(key33(5), base, false, key33(4), base, false):
+	case !ChangesProtected(key33(5), base, key33(4), base):
 		t.Error("the guard changed")
-	case !ChangesProtected(key33(5), base, false, nil, base, false):
+	case !ChangesProtected(key33(5), base, nil, base):
 		t.Error("the guard was dropped")
-	case !ChangesProtected(nil, base, false, nil, []*Leaf{a(Name{"www"}, nil)}, false):
+	case !ChangesProtected(nil, base, nil, []*Leaf{a(Name{"www"}, nil)}):
 		t.Error("a CAA leaf was dropped")
 	}
 }

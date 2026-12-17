@@ -455,7 +455,7 @@ func (c *cli) write(ctx context.Context, t *target, g *guardChange,
 			return err
 		}
 	}
-	signer, err := h.guardFor(ctx, p, *t.guard, tip, before, d, guard, leaves)
+	signer, err := h.guardFor(ctx, p, *t.guard, tip.Guard(), before, guard, leaves)
 	if err != nil {
 		return err
 	}

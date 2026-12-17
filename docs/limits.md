@@ -313,13 +313,10 @@ a reader that must notice a withheld state reads from more than one with
 Keys are secp256k1, as compressed public keys of 33 bytes, 66
 hexadecimal digits. Record identifiers and leaf hashes are SHA-256. A
 guard is a second secp256k1 key. Without a guard, whoever holds the home
-can change every name; with one, a protected name needs both. In a signed
-origin a cut's NS and DS are protected names, and turning the signing off
-is a protected change (spec section 5.1). A guard does not protect glue
-(an A or AAAA record under a cut, or of an in-zone apex nameserver), nor
-NS and DS written in a record set, which no host can tie to a signed
-origin: a publisher writes cuts in the origin's own leaves (`bdns cut`),
-where they win over the record set's.
+can change every name; with one, a protected name needs both. Every NS
+and DS record is protected, so a delegation cannot be moved with the
+home alone; glue (an A or AAAA record of a nameserver in the zone) is
+not (spec section 5.1).
 
 ## 6. Not built
 

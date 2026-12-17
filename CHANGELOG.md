@@ -7,25 +7,22 @@ until 1.0, a minor release may change the configuration.
 
 ### Security
 
-- The guard covers a signed origin's cuts (spec section 5.1). In a signed
-  origin a member rule stands at a cut, and the cut's NS and DS are the
-  child zone's delegation; they were not protected, so the owner's key
-  alone could move a guarded name to other servers, and sign the move
-  with the ZSK the same wallet derives. Now, in a signed origin state,
-  NS and DS leaves at any name below the apex are protected
-  (`zonerec.ProtectedIn`), and turning the signing off is a protected
-  change, so a thief cannot first drop the signing and then move a cut
-  under version 2's rules. When either of two states is signed, both
-  are read with the signed list. A chain with no signed state is decided
-  exactly as before, by every host version.
-- `bdns cut`, `cut -ds` and `cut -drop` on a guarded signed origin need
+- The guard protects every NS and DS leaf, at the apex or below it, in
+  any state (spec section 5.1). A cut's NS and DS are a child zone's
+  delegation, and in a signed origin a member rule stands there: they
+  were not protected, so the owner's key alone could move a guarded name
+  to other servers and sign the move with the ZSK the same wallet
+  derives. An unsigned zone's cuts had the same gap.
+- `bdns cut`, `cut -ds` and `cut -drop` on a guarded origin need
   `-guard`, and exit 5 without it, naming the records. `sign`, `keep
   -sign` and `roll` change no leaf and need no guard.
 
-### Changed
+### Upgrading
 
-- `zonerec.ChangesProtected` takes whether each state is signed.
-  `zonerec.Protected` is version 2's list, unchanged.
+- A host before 0.15.1 still admits a change of an NS or DS below the
+  apex without the guard, and so decides such a state differently from
+  an upgraded host. Upgrade every host. This follows the owner's ruling
+  to treat bdns as green field: no older host is kept in step.
 
 ## 0.15.0 - 2026-12-17
 

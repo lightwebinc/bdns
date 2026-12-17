@@ -444,10 +444,9 @@ A guard is a second key. Once a chain names one, a change to a protected
 name needs the guard's signature as well as the home's. A thief of the
 home alone cannot then move a name to other servers.
 
-Protected: every `_bweb` name, CAA records, member rules, the NS at the
-apex, a TXT at a wildcard name, and the guard itself. In a signed origin
-(section 14) also the NS and DS records of every delegated name (`bdns
-cut`), and the signing itself: turning it off needs the guard.
+Protected: every `_bweb` name, CAA records, member rules, every NS and DS
+record (the apex's and each delegated name's, `bdns cut`), a TXT at a
+wildcard name, and the guard itself.
 
 ```console
 $ bdns guard new /media/usb/example.guard
