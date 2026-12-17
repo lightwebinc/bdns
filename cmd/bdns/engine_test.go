@@ -118,8 +118,12 @@ func (e *engine) submit(topic string, beef []byte) (admit, retain []uint32, stat
 		if !ok || zonerec.Topic(zone) != topic {
 			return nil, nil, http.StatusBadRequest, "no such topic"
 		}
+		heights, err := module.Heights("regtest")
+		if err != nil {
+			return nil, nil, http.StatusInternalServerError, err.Error()
+		}
 		if tm, err = module.NewTopicManager(quietHost{}, zonerec.Admitter{Zone: zone, Headers: e.hdrs, MaxBEEF: zonerec.DefaultMaxBEEF,
-			Now: e.now, View: e.ls.Carry(zone)}); err != nil {
+			Now: e.now, View: e.ls.Carry(zone), Heights: heights}); err != nil {
 			return nil, nil, http.StatusInternalServerError, err.Error()
 		}
 		e.tms[topic] = tm

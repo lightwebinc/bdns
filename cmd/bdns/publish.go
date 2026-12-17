@@ -46,10 +46,14 @@ type Token struct {
 	Seq uint64 `json:"seq"`
 	// Data names the state's leaves object, kept under objects/.
 	Data string `json:"data"`
+	// Sigs names a signed origin state's signatures object, kept under
+	// objects/ beside the leaves (sign.go).
+	Sigs string `json:"sigs,omitempty"`
 	// BEEF is the token with what its inputs spend, base64, until it mined.
 	BEEF string `json:"beef,omitempty"`
 	// Pieces are the carriers of the state's leaves pieces, kept under
-	// pieces/; none when an earlier state brought the object.
+	// pieces/; none when an earlier state brought the object. A signed
+	// origin state's signatures pieces follow its leaves pieces.
 	Pieces []string `json:"pieces,omitempty"`
 	// Coin is the fee coin the token spends, until it mined.
 	Coin *bwallet.Output `json:"coin,omitempty"`
@@ -185,6 +189,13 @@ type draft struct {
 	object []byte
 	data   string
 	pieces int
+	// sigs is a signed origin state's signatures object and sigsData its
+	// SHA-256 in hexadecimal (sign.go): every piece of it is published.
+	sigs     []byte
+	sigsData string
+	// keys is the key set a signed state was signed with: the home's once
+	// the state is recorded.
+	keys *KeySet
 	// What the chain's record held before, for a token that is refused.
 	oldTip, oldPrev *Token
 	coin            *bwallet.Output
@@ -258,8 +269,7 @@ func (h *home) prepare(d *draft) error {
 		if err != nil {
 			return err
 		}
-		id, _ := parseID(d.id)
-		if _, err := zonerec.Answer(set, d.leaves, id); err != nil {
+		if _, err := d.origin.Answer(set, d.leaves); err != nil {
 			return checkRefusal(err, " over what the origin answers with its record set")
 		}
 		return nil
@@ -273,8 +283,13 @@ func (h *home) prepare(d *draft) error {
 		if err != nil {
 			return err
 		}
-		id, _ := parseID(oid)
-		if _, err := zonerec.Answer(d.leaves, own, id); err != nil {
+		ost, _, err := h.tipState(o)
+		if err != nil {
+			return err
+		}
+		// A signed origin reads a cut's member rule as its own (spec
+		// section 6.1, "At a cut").
+		if _, err := ost.Origin.Answer(d.leaves, own); err != nil {
 			return checkRefusal(err, " over what origin "+short(oid)+" answers")
 		}
 	}

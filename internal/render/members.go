@@ -66,6 +66,30 @@ func rulesOf(answer []*zonerec.Leaf) (rest []*zonerec.Leaf, rules []rule) {
 	return rest, rules
 }
 
+// written is what the renderer writes of what an origin answers under
+// domain: the answer with its member rules taken out (spec section 4.1: a
+// member rule is never written as a record, it decides which members its
+// name answers), the rules, and of the rest the leaves that fit (Fit) and
+// those left out.
+func written(answer []*zonerec.Leaf, domain string) (rest []*zonerec.Leaf, rules []rule, kept []*zonerec.Leaf, skipped []Skipped) {
+	rest, rules = rulesOf(answer)
+	kept, skipped = Fit(rest, domain)
+	return rest, rules, kept, skipped
+}
+
+// Written is what the renderer writes of what an origin answers under
+// domain, for a publisher that signs it (bdns sign): the leaves written
+// as records, the names that carry a member rule, whose records the
+// renderer makes at each pass, and the leaves left out. It is the
+// renderer's own code, so the signer signs what a renderer writes.
+func Written(answer []*zonerec.Leaf, domain string) (kept []*zonerec.Leaf, ruled []zonerec.Name, skipped []Skipped) {
+	_, rules, kept, skipped := written(answer, domain)
+	for _, r := range rules {
+		ruled = append(ruled, r.name)
+	}
+	return kept, ruled, skipped
+}
+
 var bindingText = regexp.MustCompile(`^v=bweb1 site=([0-9a-f]{64})$`)
 
 // binding is the site _bweb.<name> binds, spec section 11: false when the

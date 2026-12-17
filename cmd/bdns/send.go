@@ -28,7 +28,7 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	needLeaves := map[string]int{}
 	fees := 0
 	for _, d := range drafts {
-		needLeaves[leavesLot(d.kind)] += d.pieces
+		needLeaves[leavesLot(d.kind)] += d.pieces + len(h.sigsPieces(d))
 		if d.anchor == nil {
 			fees++
 		}
@@ -117,9 +117,10 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 		return back(err)
 	}
 	for _, d := range drafts {
-		// The leaves pieces, each on a carrier that spends one leaves output.
+		// The leaves pieces, each on a carrier that spends one leaves
+		// output, then a signed origin state's signatures pieces.
 		k := leavesLot(d.kind)
-		for _, p := range zonerec.Cut(d.state, h.genesis(), d.object)[:d.pieces] {
+		for _, p := range append(zonerec.Cut(d.state, h.genesis(), d.object)[:d.pieces], h.sigsPieces(d)...) {
 			rec, err := p.Encode()
 			if err != nil {
 				return back(err)
@@ -180,7 +181,9 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	}
 
 	// Recorded before anything is sent.
+	oldKeys := h.st.DNSSEC
 	undo := func() {
+		h.st.DNSSEC = oldKeys
 		for _, d := range drafts {
 			if d.oldTip == nil {
 				delete(h.st.Chains, d.id)
@@ -192,6 +195,11 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	for _, d := range drafts {
 		if err := h.writeBlob(h.objectPath(d.data), d.object); err != nil {
 			return back(err)
+		}
+		if d.sigs != nil {
+			if err := h.writeBlob(h.objectPath(d.sigsData), d.sigs); err != nil {
+				return back(err)
+			}
 		}
 		for i, raw := range d.carriers {
 			if err := h.writeBlob(h.piecePath(d.carrierIDs[i]), raw); err != nil {
@@ -206,8 +214,12 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 			d.chain, h.st.Chains[d.id] = c, c
 		}
 		d.oldTip, d.oldPrev = c.Tip, c.Prev
-		c.Prev, c.Tip = c.Tip, &Token{Tx: Tx{Txid: d.tx.TxID().String(), RawHex: hex.EncodeToString(d.tx.Bytes())}, Seq: d.seq(), Data: d.data,
+		c.Prev, c.Tip = c.Tip, &Token{Tx: Tx{Txid: d.tx.TxID().String(), RawHex: hex.EncodeToString(d.tx.Bytes())}, Seq: d.seq(), Data: d.data, Sigs: d.sigsData,
 			BEEF: base64.StdEncoding.EncodeToString(d.beef), Pieces: d.carrierIDs, Coin: d.coin, Took: d.took}
+		// A signed state's key set is the home's from the save that records it.
+		if d.keys != nil {
+			h.st.DNSSEC = d.keys
+		}
 		// Recorded with its coin in the save that drops the intent.
 		if d.coin != nil {
 			h.unintend(*d.coin)
@@ -236,6 +248,10 @@ func (h *home) publish(ctx context.Context, drafts []*draft) error {
 	for _, d := range drafts {
 		if err := h.settle(ctx, d.tx); err != nil {
 			if refused(err) {
+				if d.keys != nil {
+					// The state signed with the key set is gone: so is the key set.
+					h.st.DNSSEC = oldKeys
+				}
 				if derr := h.drop(ctx, d.id, d.chain, err); derr != nil {
 					errs = append(errs, derr)
 				}

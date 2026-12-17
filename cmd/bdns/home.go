@@ -106,6 +106,9 @@ type Config struct {
 	// Settle is the settlement leg (arcade:URL, arc:URL, rpc:URL); empty is
 	// the network's public arcade.
 	Settle string `json:"settle,omitempty"`
+	// Signing is how long the signatures bdns sign makes last (sign.go);
+	// absent, the defaults.
+	Signing *SigningConfig `json:"signing,omitempty"`
 	// WalletURL is a BRC-100 wallet on this machine that holds the
 	// identity; empty, the identity is the key file under wallet/.
 	WalletURL string `json:"wallet_url,omitempty"`
@@ -170,6 +173,9 @@ func (c *Config) check() error {
 		if err := wirewallet.CheckURL(strings.TrimPrefix(c.KSKWallet, jsonwallet.Scheme)); err != nil {
 			return fmt.Errorf("ksk_wallet: %w", err)
 		}
+	}
+	if err := c.Signing.check(); err != nil {
+		return fmt.Errorf("signing: %w", err)
 	}
 	if c.Context != "" {
 		if _, err := contextLabel(c.Context); err != nil {
@@ -315,6 +321,10 @@ type State struct {
 	// KSKs are the KSKs made for this home, by generation: their public
 	// halves, so that the KSK source can stay offline (key.go).
 	KSKs []*KSKRecord `json:"ksk,omitempty"`
+	// DNSSEC is the key set the home signs its origins with: which
+	// generations the DNSKEY set holds and which of them sign (sign.go).
+	// Nil until the first bdns sign.
+	DNSSEC *KeySet `json:"dnssec,omitempty"`
 }
 
 // home is an opened home. It holds the directory until close.

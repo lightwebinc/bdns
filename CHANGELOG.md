@@ -31,6 +31,21 @@ until 1.0, a minor release may change the configuration.
   noted, not a gap. A later walk asks again for the objects of kept
   signed states that lack them, and takes the pieces rule 10 admits.
 
+- `bdns sign`: the publisher signs what an origin answers, as the
+  renderer writes it (`render.Written`), and publishes a signed origin
+  state: keys 19 to 22, the `signed` extension and the signatures object,
+  in pieces after the leaves pieces. ECDSA P-384 (algorithm 14), NSEC.
+  The ZSK is made from the home's wallet at each signing; the KSK from the
+  KSK source signs the DNSKEY set, whose signature is otherwise carried
+  from the state before. Neither key is written anywhere. Lifetimes in
+  config.json's `signing` block, 56 days and a new signature at 35 days
+  left by default.
+- `bdns keep -sign`: signs a signed origin again when its record set moves
+  on or its signatures are due.
+- Every state written to a signed origin's own leaves is signed.
+- `internal/zonesign` (the signer) and `internal/dnssectest` (a resolver's
+  validation for tests, apart from the signer).
+
 ### Changed
 
 - An origin's pieces may carry 16,777,216 bytes in 128 pieces, the

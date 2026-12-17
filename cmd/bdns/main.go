@@ -69,6 +69,7 @@ const usage = `bdns <command> [flags]
   prove     a proof that a name is there, or is not, verified
   render    follow zones and write a DNS server's configuration (a daemon)
   key       show, ksk: the home's DNSSEC keys (DNSKEY and DS)
+  sign      sign what an origin answers: a signed origin state (DNSSEC)
   version   print the version
 
 Every command but render takes -home DIR (default $BDNS_HOME, else
@@ -89,6 +90,22 @@ type cli struct {
 	// lease is taken (homelock).
 	takeLease bool
 	hostID    string
+	// warned is when each repeated warning was last given (warnEvery).
+	warned map[string]time.Time
+}
+
+// warnEvery gives a warning of a key at most once each every, for a loop
+// whose every pass would repeat it.
+func (c *cli) warnEvery(key string, every time.Duration, format string, args ...any) {
+	now := c.now()
+	if last, ok := c.warned[key]; ok && now.Sub(last) < every {
+		return
+	}
+	if c.warned == nil {
+		c.warned = map[string]time.Time{}
+	}
+	c.warned[key] = now
+	c.notef(format, args...)
 }
 
 func (c *cli) printf(format string, args ...any) { _, _ = fmt.Fprintf(c.out, format+"\n", args...) }
@@ -178,6 +195,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.cmdRender(ctx, args[1:])
 	case "key":
 		return c.cmdKey(ctx, args[1:])
+	case "sign":
+		return c.cmdSign(ctx, args[1:])
 	}
 	return usagef("unknown command %q\n%s", args[0], usage)
 }

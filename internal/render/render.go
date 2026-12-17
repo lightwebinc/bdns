@@ -604,11 +604,9 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 		out.reason, out.err = ReasonSerial, fmt.Errorf("the origin's serial %d and the record set's seq %d pass %d", o.Serial, s.Seq, uint64(zonerec.MaxSerial))
 		return out
 	}
-	// A member rule is never written as a record (spec section 4.1): it
-	// decides which members its name answers.
-	answer, out.rules = rulesOf(answer)
-	out.answer = answer
-	kept, skipped := Fit(answer, z.cfg.Domain)
+	var kept []*zonerec.Leaf
+	var skipped []Skipped
+	out.answer, out.rules, kept, skipped = written(answer, z.cfg.Domain)
 	out.zone = &Zone{Domain: z.cfg.Domain, Origin: z.cfg.id, Serial: uint32(serial), SOA: z.cfg.SOA, Leaves: kept}
 	out.skipped = skipped
 	return out

@@ -726,19 +726,22 @@ func (c *cli) cmdFinding(ctx context.Context, args []string) error {
 	return h.writeRecs(ctx, job{r: r, mint: true})
 }
 
-const keepSynopsis = `keep [-interval D] [-once]
+const keepSynopsis = `keep [-interval D] [-once] [-sign]
 
 Keep this home's records alive, a daemon: each pass writes again every
 member, host record and challenge with half its lifetime or less left
 (members first), sends each to the hosts that have not taken it, and tops
 the pool up when the attach or host outputs fall under half their depth
 (pool.attach, pool.host), without waiting for the split's block. The home
-is open only during a pass, so the other commands run between passes.`
+is open only during a pass, so the other commands run between passes.
+With -sign, each pass first signs again every signed origin whose record
+set moved on or whose signatures are due (bdns sign).`
 
 func (c *cli) cmdKeep(ctx context.Context, args []string) error {
 	fs := c.flagSet("keep", keepSynopsis)
 	interval := fs.Duration("interval", 30*time.Second, "the time between passes")
 	once := fs.Bool("once", false, "run one pass and exit")
+	sign := fs.Bool("sign", false, "sign the home's signed origins again when their record set moves on or their signatures are due")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -750,7 +753,13 @@ func (c *cli) cmdKeep(ctx context.Context, args []string) error {
 		return usagef("-interval is more than 0")
 	}
 	for {
-		err := c.keepPass(ctx, *fs.home)
+		var err error
+		if *sign {
+			err = c.keepSign(ctx, *fs.home)
+		}
+		if !errors.Is(err, homelock.ErrLeased) {
+			err = errors.Join(err, c.keepPass(ctx, *fs.home))
+		}
 		// A home leased to another host stays refused until the operator
 		// moves it: keep stops rather than asking again every pass.
 		if *once || ctx.Err() != nil || errors.Is(err, homelock.ErrLeased) {
