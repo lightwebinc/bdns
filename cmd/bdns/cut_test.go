@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -173,4 +174,64 @@ func TestCutDSDigest(t *testing.T) {
 			t.Fatalf("digest %d: %s", d, got)
 		}
 	}
+}
+
+// A guarded origin's delegations (spec section 5.1): cut, cut -ds and cut
+// -drop, and the apex NS, each need the guard's signature, unsigned and
+// signed, and are refused by name without it; sign and keep -sign, which
+// change no leaf, need none.
+func TestCutGuarded(t *testing.T) {
+	r, _, _ := keyRig(t)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("set", "@", "3600", "NS", "ns1.example.net.")
+	guard := filepath.Join(t.TempDir(), "guard.key")
+	r.ok("guard", "new", guard)
+	r.ok("guard", "set", "-origin", "example.com", guard)
+	refused := func(name string, args ...string) {
+		t.Helper()
+		got := r.exits(exitCheck, args...)
+		if !strings.Contains(got, name) || !strings.Contains(got, "nothing was signed") {
+			t.Fatalf("bdns %s: the refusal does not name %q:\n%s", strings.Join(args, " "), name, got)
+		}
+	}
+
+	// Unsigned.
+	refused("old.example.com NS", "cut", "old", "ns1.example.net.")
+	r.ok("cut", "-guard", guard, "old", "ns1.example.net.")
+	refused("old.example.com NS", "cut", "old", "ns2.example.net.")
+	r.ok("cut", "-guard", guard, "old", "ns2.example.net.")
+	refused("example.com NS", "set", "-origin", "example.com", "@", "3600", "NS", "ns9.example.net.")
+
+	// Signing changes no leaf: no guard.
+	file, cold := coldKey(t, r)
+	r.ok("key", "ksk", "-ksk-wallet", file)
+	r.ok("sign", "-ksk-wallet", file)
+
+	// Signed.
+	child := derived(t, cold, dnskey.KSK, 7)
+	child.Hdr.Name = "sub.example.com."
+	refused("sub.example.com NS", "cut", "-ds", child.String(), "sub", "ns1.example.net.")
+	refused("old.example.com NS", "cut", "old", "ns3.example.net.")
+	refused("old.example.com NS", "cut", "-drop", "old")
+	if out := r.exits(0, "cut", "-guard", guard, "-ds", child.String(), "sub", "ns1.example.net."); !strings.Contains(out, "signed by the guard too: sub.example.com DS, sub.example.com NS") {
+		t.Fatal(out)
+	}
+	// A new DS alone is a protected change too.
+	other := derived(t, cold, dnskey.KSK, 8)
+	other.Hdr.Name = "sub.example.com."
+	refused("sub.example.com DS", "cut", "-ds", other.String(), "sub", "ns1.example.net.")
+	r.ok("cut", "-guard", guard, "-ds", other.String(), "sub", "ns1.example.net.")
+	r.ok("cut", "-guard", guard, "-drop", "old")
+
+	// Signing again and keep -sign after a record set change need no guard,
+	// nor an unprotected change of the signed origin.
+	r.ok("grant", "-origin", "example.com", "-guard", guard, "sub", "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	if out := r.exits(0, "keep", "-sign", "-once"); strings.Contains(out, "refused") {
+		t.Fatal(out)
+	}
+	r.ok("sign", "-ksk-wallet", file)
+	signed(t, r)
+	r.ok("set", "-origin", "example.com", "api", "300", "A", "192.0.2.9")
 }

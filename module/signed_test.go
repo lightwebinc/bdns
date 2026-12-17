@@ -445,3 +445,56 @@ func TestReplayHealWriter(t *testing.T) {
 		t.Fatalf("pieces of a past owner: %+v", res)
 	}
 }
+
+// Rule 17 over a delegation (spec section 5.1): changing an NS or DS
+// leaf, at the apex or at a cut, needs the guard, in an unsigned origin as
+// in a signed one; with the guard it passes. A restored host decides alike.
+func TestGuardDelegationAdmission(t *testing.T) {
+	r := zonetest.NewRig(t, zonerec.ChainOrigin)
+	n := newNode(t, r, nil, true)
+	g := zonetest.NewParty(t, 31)
+	keys := testDNSKEYs(t)
+	sign := func(_ *zonerec.RecordSet, o *zonerec.Origin) {
+		o.SetDNSSEC(&zonerec.DNSSEC{DNSKEYs: keys, Sigs: [32]byte{1}, SigSize: 1})
+	}
+	ns := func(name zonerec.Name, host string) *zonerec.Leaf {
+		return &zonerec.Leaf{Name: name, Type: zonerec.TypeNS, TTL: 3600, Data: []zonerec.Data{{zonerec.Abs(host, "example", "net")}}}
+	}
+	ds := func(b byte) *zonerec.Leaf {
+		return &zonerec.Leaf{Name: zonerec.Name{"shop"}, Type: zonerec.TypeDS, TTL: 3600,
+			Data: []zonerec.Data{{zonerec.Raw(append([]byte{0x30, 0x39, 14, 4}, bytes.Repeat([]byte{b}, 48)...))}}}
+	}
+	shop := zonerec.Name{"shop"}
+	base := withLeaves(ns(nil, "ns1"), ns(shop, "ns1"), ds(7))
+	apexMoved := withLeaves(ns(nil, "evil"), ns(shop, "ns1"), ds(7))
+	cutMoved := withLeaves(ns(nil, "ns1"), ns(shop, "evil"), ds(7))
+	dsMoved := withLeaves(ns(nil, "ns1"), ns(shop, "ns1"), ds(8))
+
+	st0, o0 := r.State(0, r.Owner, base, lapse, setGuard(g.ID))
+	tx := n.publish(st0, o0, r.Tree, 0, r.Owner, true)
+	seq := uint64(1)
+	step := func(leaves []*zonerec.Leaf, signer *zonetest.Party, want string, more ...func(*zonerec.RecordSet, *zonerec.Origin)) {
+		t.Helper()
+		tx = n.guarded(seq, tx, leaves, g.ID, signer, more...)
+		n.wantCheck(seq, tx, want)
+		seq++
+	}
+	// Unsigned.
+	step(apexMoved, nil, "guard")
+	step(cutMoved, nil, "guard")
+	step(dsMoved, nil, "guard")
+	step(base, &g, "") // a signed state with nothing changed beside it
+	step(cutMoved, &g, "")
+	// Signed.
+	step(cutMoved, nil, "", sign)
+	step(base, nil, "guard", sign)
+	step(dsMoved, nil, "guard", sign)
+	step(apexMoved, nil, "guard", sign)
+	step(withLeaves(ns(nil, "ns1"), ns(shop, "evil")), nil, "guard", sign) // the DS dropped
+	step(dsMoved, &g, "", sign)
+
+	again := newNode(t, r, n.st, true)
+	again.wantCheck(seq-1, tx, "")
+	tx = again.guarded(seq, tx, base, g.ID, nil, sign)
+	again.wantCheck(seq, tx, "guard")
+}

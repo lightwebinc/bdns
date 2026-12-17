@@ -271,8 +271,9 @@ const guardSynopsis = `guard new FILE
 
 new makes a guard key file (mode 0600) and prints its public key. Keep the
 file apart from the home. set names a guard on a chain: from then on a
-change of a protected name (_bweb bindings, CAA, member rules, the apex NS,
-a wildcard TXT) and of the guard itself needs the guard's signature too.
+change of a protected name (_bweb bindings, CAA, member rules, every NS
+and DS, a wildcard TXT) and of the guard itself needs the guard's signature
+too.
 NEWKEY is a key file or a wallet URL, never a bare public key: the new
 guard signs a test message before it is named.
 Changing or dropping a guard is signed by the guard there is (-guard).

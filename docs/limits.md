@@ -313,7 +313,10 @@ a reader that must notice a withheld state reads from more than one with
 Keys are secp256k1, as compressed public keys of 33 bytes, 66
 hexadecimal digits. Record identifiers and leaf hashes are SHA-256. A
 guard is a second secp256k1 key. Without a guard, whoever holds the home
-can change every name; with one, a protected name needs both.
+can change every name; with one, a protected name needs both. Every NS
+and DS record is protected, so a delegation cannot be moved with the
+home alone; glue (an A or AAAA record of a nameserver in the zone) is
+not (spec section 5.1).
 
 ## 6. Not built
 

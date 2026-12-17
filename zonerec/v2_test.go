@@ -314,7 +314,7 @@ func TestProtected(t *testing.T) {
 	for _, tc := range []struct {
 		l    *Leaf
 		want bool
-	}{{caa, true}, {bind, true}, {apexNS, true}, {grantLeaf(t), true}, {subNS, false}, {a(Name{"www"}, nil), false}, {a(Name{"_bweb"}, nil), true}} {
+	}{{caa, true}, {bind, true}, {apexNS, true}, {grantLeaf(t), true}, {subNS, true}, {a(Name{"www"}, nil), false}, {a(Name{"_bweb"}, nil), true}} {
 		if Protected(tc.l) != tc.want {
 			t.Errorf("%s type %d: %v", tc.l.Name, tc.l.Type, !tc.want)
 		}

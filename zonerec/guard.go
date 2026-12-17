@@ -21,13 +21,17 @@ const LabelBinding = "_bweb"
 
 // Protected reports whether a leaf is at a protected name (docs/spec.md
 // section 5.1): a binding (a name whose first label is _bweb, of any type),
-// a CAA leaf, a member rule leaf, the NS leaf at the apex, or a TXT leaf at
-// a wildcard name, which can answer for a _bweb name with no leaf of its own.
+// a CAA leaf, a member rule leaf, an NS or DS leaf at any name, or a TXT
+// leaf at a wildcard name, which can answer for a _bweb name with no leaf
+// of its own. NS and DS at a cut are a child zone's delegation: in a signed
+// origin a member rule stands there (check C5, rule 6), so a thief of the
+// owner's key alone, signing with the ZSK the same wallet derives, would
+// otherwise move a guarded name by moving its cut.
 func Protected(l *Leaf) bool {
 	switch {
 	case l.Type == TypeCAA, l.Type == TypeMemberRule:
 		return true
-	case l.Type == TypeNS && len(l.Name) == 0:
+	case l.Type == TypeNS, l.Type == TypeDS:
 		return true
 	case l.Type == TypeTXT && len(l.Name) > 0 && l.Name[0] == wildcard:
 		return true

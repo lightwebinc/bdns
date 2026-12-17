@@ -3,6 +3,27 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Security
+
+- The guard protects every NS and DS leaf, at the apex or below it, in
+  any state (spec section 5.1). A cut's NS and DS are a child zone's
+  delegation, and in a signed origin a member rule stands there: they
+  were not protected, so the owner's key alone could move a guarded name
+  to other servers and sign the move with the ZSK the same wallet
+  derives. An unsigned zone's cuts had the same gap.
+- `bdns cut`, `cut -ds` and `cut -drop` on a guarded origin need
+  `-guard`, and exit 5 without it, naming the records. `sign`, `keep
+  -sign` and `roll` change no leaf and need no guard.
+
+### Upgrading
+
+- A host before 0.15.1 still admits a change of an NS or DS below the
+  apex without the guard, and so decides such a state differently from
+  an upgraded host. Upgrade every host. This follows the owner's ruling
+  to treat bdns as green field: no older host is kept in step.
+
 ## 0.15.0 - 2026-12-17
 
 ### Added
