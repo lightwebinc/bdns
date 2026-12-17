@@ -1044,6 +1044,10 @@ stopped part way through a step, one origin signed and another not, keeps
 the roll at the step before and does the step again. `roll status`
 prints the key set and the roll under way.
 
+A roll changes the DNSKEY set, so a pre-signed bundle made before it is
+of no use after it (`bdns key bundle`): run `bdns key bundle` after a
+roll's last step, in the same session with the KSK source.
+
 ## 5. A web host
 
 A web host serves a site under its publisher's name: the publisher grants
