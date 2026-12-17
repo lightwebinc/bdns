@@ -58,6 +58,8 @@ until 1.0, a minor release may change the configuration.
 - Knot back end key `catalog_groups`: a signed zone's catalog member is in
   group `bdns-presigned`, the Knot DNS template that signs nothing and
   validates on load (render.md section 10).
+- The dnsmasq back end refuses a signed zone (`backend`) and removes its
+  hosts file: a hosts file would serve it unsigned under its DS.
 
 ### Changed
 

@@ -74,6 +74,7 @@ func TestRenderSigned(t *testing.T) {
 	// The operator's SOA is set and ignored: the object's is written.
 	n := r.node(filepath.Join(t.TempDir(), "a"), []zoneArg{com}, func(cfg map[string]any) {
 		cfg["zones"].([]map[string]any)[0]["soa"] = map[string]any{"mname": "ns.example.org", "expire": 86400}
+		cfg["backends"] = cfg["backends"].([]map[string]any)[:1] // knot alone: see the dnsmasq case below
 	})
 	if not := n.pass(); len(not) != 0 {
 		t.Fatalf("not rendered: %v\n%s", not, n.logs.lines())
@@ -114,10 +115,21 @@ func TestRenderSigned(t *testing.T) {
 		t.Fatalf("%v\n%s", err, second)
 	}
 
+	// A dnsmasq back end refuses a signed zone: a hosts file would serve it
+	// unsigned under its DS. The knot back end beside it writes it.
+	d := r.node(filepath.Join(t.TempDir(), "d"), []zoneArg{com}, nil)
+	if not := d.pass(); not["example.com"] != "backend" {
+		t.Fatalf("got %v", not)
+	}
+	if logs := strings.Join(d.logs.lines(), "\n"); !strings.Contains(logs, "dnsmasq back end: a signed zone is not written to a hosts file") || d.hostsFile("example.com") != "" || d.zone("example.com") == "" {
+		t.Fatal(logs)
+	}
+
 	// A host that does not hold the signatures object: nothing rendered,
 	// and said.
 	m := r.node(filepath.Join(t.TempDir(), "b"), []zoneArg{com}, func(cfg map[string]any) {
 		cfg["hosts"] = []string{noSigs(t, r.engURL)}
+		cfg["backends"] = cfg["backends"].([]map[string]any)[:1]
 	})
 	if not := m.pass(); not["example.com"] != "no-sigs" {
 		t.Fatalf("got %v\n%s", not, m.logs.lines())

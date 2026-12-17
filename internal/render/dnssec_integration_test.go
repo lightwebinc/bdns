@@ -122,8 +122,9 @@ func TestDNSSECIntegration(t *testing.T) {
 	if os.Getenv("BDNS_TEST_KNOT") != "1" {
 		t.Skip("set BDNS_TEST_KNOT=1 to run the back ends against real servers")
 	}
+	// Asked for: without docker the test fails, it does not skip.
 	if out, err := exec.Command("docker", "info").CombinedOutput(); err != nil {
-		t.Skipf("docker does not answer: %v: %s", err, out)
+		t.Fatalf("BDNS_TEST_KNOT=1 and docker does not answer: %v: %s", err, out)
 	}
 	if exec.Command("docker", "image", "inspect", unboundImage).Run() != nil {
 		build := exec.Command("docker", "build", "-q", "-t", unboundImage, "-")

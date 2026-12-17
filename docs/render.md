@@ -176,7 +176,7 @@ zone writes nothing for it.
 | `lapsed` | every state read is unmined and past its `lapse` |
 | `check` | the latest state of the origin or of the record set fails one of checks C2 to C7, or what the origin answers breaks one of C3 to C7; the line names it, as `check C4 (cname)`. Or the state fails the guard check (spec section 5.1): it changes a protected name without the guard's signature; the line says `fails the guard check`. The renderer decides both from the leaves itself, not from a host's `renderable` or `check` |
 | `serial` | the origin's `serial` plus the record set's `seq` passes 4,294,967,295 |
-| `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file |
+| `backend` | a back end could not write the zone. One cause is a file at the zone's path that the renderer did not write (section 4): the line names the file. Another is a signed zone given to a dnsmasq back end (section 10) |
 | `dnssec` | a signed origin state's signatures do not sign what the renderer writes for the record set state it covers, or it covers a state that is not in the record set's chain or not believed (section 10) |
 | `no-sigs` | no host answers a signed origin state's signatures object whole (spec section 13, `sigs`) |
 
@@ -731,7 +731,7 @@ AAAA records, each name in full:
 ```
 
 A member name's addresses (section 5) are A and AAAA records like any
-other, and reach the hosts file. Every other type, and a wildcard name,
+other, and reach the hosts file. A signed zone is refused (section 10). Every other type, and a wildcard name,
 cannot be held by a hosts file.
 They are left out and counted (`bdns_render_dnsmasq_not_representable`),
 not an error. A hosts file carries no TTL: dnsmasq answers with the one
@@ -958,8 +958,15 @@ example.com.	300	IN	NSEC	ns1.example.com. A NS SOA RRSIG NSEC DNSKEY
 ```
 
 A record whose presentation form does not read back as the same bytes is
-written in RFC 3597 form, as in section 4. The dnsmasq back end takes the
-A and AAAA records alone, unsigned, as for any zone.
+written in RFC 3597 form, as in section 4.
+
+**The dnsmasq back end refuses a signed zone.** A hosts file holds no
+signature, so dnsmasq would answer the zone unsigned under its DS, and
+validating resolvers would refuse it. The renderer writes no hosts file
+for a signed zone, removes the one it wrote before the zone was signed,
+and reports the zone `backend` with the line `dnsmasq back end: a signed
+zone is not written to a hosts file`. The knot back end beside it writes
+the zone all the same. Name only knot back ends for signed zones.
 
 **Knot DNS.** The server serves the file as it is and signs nothing: the
 `bdns-presigned` template, picked for a signed zone through its catalog
@@ -1094,7 +1101,9 @@ BDNS_TEST_KNOT=1 go test -run Integration ./internal/render
 ```
 
 It starts the Knot DNS image, pinned by digest, on a high loopback port,
-and `dnsmasq` unprivileged on another, and removes both when it ends.
+and `dnsmasq` unprivileged on another, and removes both when it ends. With
+`BDNS_TEST_KNOT=1` set, a host without docker fails the Knot tests: they
+do not pass by skipping.
 
 Signed zones (section 10):
 

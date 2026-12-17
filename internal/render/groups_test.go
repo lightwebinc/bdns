@@ -2,9 +2,13 @@ package render
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lightwebinc/bdns/zonerec"
 )
 
 // With catalog_groups, a signed zone is a member of group bdns-presigned
@@ -58,5 +62,28 @@ func TestCatalogGroups(t *testing.T) {
 	}
 	if c := flush(k3, z); strings.Contains(c, "group.") {
 		t.Fatalf("a group without catalog_groups:\n%s", c)
+	}
+}
+
+// A signed zone is not written to a hosts file: dnsmasq would serve it
+// unsigned under its DS. The hosts file written before it was signed goes.
+func TestDnsmasqRefusesSigned(t *testing.T) {
+	dir := t.TempDir()
+	d := NewDnsmasq(BackendConfig{Kind: "dnsmasq", HostsDir: dir}, nil)
+	z := &Zone{Domain: "example.com", Origin: id(0x11), Serial: 1, Leaves: []*zonerec.Leaf{
+		{Name: zonerec.Name{"www"}, Type: zonerec.TypeA, TTL: 60, Data: []zonerec.Data{{zonerec.Raw([]byte{192, 0, 2, 1})}}}}}
+	if err := d.Render(z); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "example.com.hosts")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	z.DNSSEC = &Signed{}
+	if err := d.Render(z); !errors.Is(err, ErrSignedHosts) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the unsigned hosts file is still there: %v", err)
 	}
 }

@@ -624,6 +624,10 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 			return out
 		}
 		out.paired, setLeaves = paired, leaves
+		if reason, err := r.checkPaired(z, o, paired); err != nil {
+			out.reason, out.err = reason, err
+			return out
+		}
 	}
 	// Origin.Answer: in a signed origin a member rule at a cut is the child
 	// zone's (spec section 6.1, "At a cut").
@@ -667,6 +671,25 @@ func (r *Renderer) judge(ctx context.Context, z *zone, p *pass) *verdict {
 		out.rules = nil
 	}
 	return out
+}
+
+// checkPaired holds the record set state a signed origin renders, when it
+// is not the latest, to what the latest is held to: the refusal list's
+// keys (its genesis and owner), and that it lists the origin's commitment.
+// A signed origin never serves a state that did not accept the origin or
+// that the operator refuses.
+func (r *Renderer) checkPaired(z *zone, o *zonerec.Origin, paired *chainread.Seen) (string, error) {
+	s := paired.St.Set
+	if s == nil {
+		return ReasonNoRecordSet, errors.New("the state the signed origin state covers is not a record set's")
+	}
+	if entry, ok := r.refused(z, s.Genesis, s.Owner); ok {
+		return ReasonRefused, fmt.Errorf("the refusal list names %s (the record set state the signed origin state covers, seq %d)", entry, s.Seq)
+	}
+	if !o.AnswersWith(s) {
+		return ReasonNotAccepted, fmt.Errorf("the record set's state at seq %d, which the signed origin state covers, does not list the origin's commitment", s.Seq)
+	}
+	return "", nil
 }
 
 // covered is the record set state a signed origin state covers (key 22)
