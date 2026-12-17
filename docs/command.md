@@ -612,9 +612,10 @@ A DS is held to what a resolver can use; anything else exits 2:
 | a DNSKEY or CDNSKEY | protocol 3, flags with ZONE and SEP (257), not REVOKE (RFC 5011) |
 
 The apex is no cut (exit 2): its NS records are written with `bdns set`.
-On an origin with a guard, a cut's NS and DS are protected names (spec
-section 5.1): `cut`, `cut -ds` and `cut -drop` each need `-guard`, as
-`guard` below says, and exit 5 without it, naming the records.
+On an origin with a guard, a cut's NS and DS and its glue are protected
+names (spec section 5.1): `cut`, `cut -ds` and `cut -drop`, and `set
+-origin` of glue, each need `-guard`, as `guard` below says, and exit 5
+without it, naming the records.
 In a signed origin the state is signed as it is written: the DS is signed
 by the ZSK, and the NS and any glue are not. A name the origin answers
 at or under the cut, other than its NS, DS, glue and member rule, is
@@ -702,9 +703,13 @@ The **guard** (spec section 5.1) is a second key. Once a chain names one,
 a state that changes a protected name needs the guard's signature as well
 as the owner's: a thief of the home alone cannot move a name to his own
 site or servers. The protected names are every `_bweb` name, CAA, member
-rules, every NS and DS (the apex's and each cut's) and a TXT at a
+rules, every NS and DS (the apex's and each cut's), glue and a TXT at a
 wildcard name; the guard itself is protected too, so changing or
-dropping it needs it.
+dropping it needs it. Glue is what answers for the address of a
+nameserver an NS record names relative to the zone (`ns1`, not
+`ns1.example.com.`): its A and AAAA records, and a CNAME there, a
+wildcard A, AAAA or CNAME above it, or a DNAME above it. A refusal marks
+it `(glue)`.
 
 The home never holds the guard. `-guard KEY` (or `guard` in
 `config.json`) names where it is, read for the one signature a command

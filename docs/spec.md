@@ -251,7 +251,9 @@ publisher that protects a name sets a guard on both.
 - a member rule (section 4.1);
 - of type NS (2) or DS (43), at the apex or at any name below it;
 - of type TXT at a wildcard name, since a wildcard can answer for a
-  `_bweb` name that has no leaf of its own.
+  `_bweb` name that has no leaf of its own;
+- glue: a leaf that can answer for the address of a nameserver in the
+  zone (below).
 
 Why every NS and DS: they are a zone's delegation, the apex's and each
 cut's. In a signed origin a member rule stands at a cut (section 8, C5
@@ -260,19 +262,41 @@ DS moves the guarded name to other servers; a thief of the owner's key
 alone could do so and sign it with the ZSK the same wallet derives. In
 an unsigned zone a cut's NS moves every name under it the same way.
 
-From release 0.15.1 version 3 protects these and no more. Version 2,
-and version 3 in release 0.15.0, protected NS at the apex alone: a host
-before 0.15.1 admits a change of any other NS or DS without the guard,
-so every host is upgraded. This is a stricter admission rule inside
-version 3, not a new version. Glue, an A or AAAA leaf
-of a nameserver under a cut or in the zone, is not protected. More
-protected names would be a later version's, written on the chain, so
-that the check stays a function of the chain alone.
+**Glue.** A nameserver is in the zone when a record of an NS leaf, at
+the apex or at a cut, is a single name part relative to the origin
+(`form` 0), as in section 8, C5 rule 3; call its name G. A nameserver
+written as an absolute name is not (C5 rule 4). Then a leaf is glue, and
+protected, when it is:
+
+- of type A (1), AAAA (28) or CNAME (5) at G, or at a wildcard name
+  `*.P` where P is an ancestor of G (G less one or more first labels,
+  the apex included), which answers for G when G has no leaf of its own;
+- of type DNAME (39) at an ancestor of G, which answers for every name
+  below it.
+
+Changing glue moves a delegation as surely as changing its NS: the NS
+still names G, and G's address is the thief's. Which names are G
+depends on the NS leaves, so for a change the NS leaves of both states,
+the guarded state before and the new one, name glue. The NS leaves are
+protected themselves, so the two states name the same nameservers unless
+the change is protected anyway; reading both only names, in a refusal,
+the glue an NS change leaves behind. An A leaf at a name no NS record
+names is not glue, and an NS that later names it is a protected change.
+A leaf's scope is not read: glue is matched by name alone.
+
+Version 3 protects these and no more. Releases 0.15.1 to 0.16.0
+protected every NS and DS but not glue; version 2, and version 3 in
+release 0.15.0, protected NS at the apex alone. A host of those releases
+admits a change of glue without the guard, so every host is upgraded.
+This is a stricter admission rule inside version 3, not a new version.
+More protected names would be a later version's, written on the chain,
+so that the check stays a function of the chain alone.
 
 **A protected change.** A state changes a protected name when its
 protected leaves, encoded and in key order, are not byte for byte those of
-the guarded state before it (below), or when its `guard` is not that
-state's: named, changed or dropped. So the guard protects itself.
+the guarded state before it (below), glue read from the NS leaves of
+both, or when its `guard` is not that state's: named, changed or
+dropped. So the guard protects itself.
 
 **The guarded state before** a state is the latest earlier state of the
 chain that neither the guard check nor checks C2 to C7 (section 12.2, rule
@@ -444,8 +468,8 @@ signed (`zonerec.Origin.Check`), and what a signed origin answers
 answer with it, so its own leaves are checked by version 2's C5, and a
 member rule at a cut in a record set is refused there (`cut`): a publisher
 writes the cut and its member rule in the signed origin's own leaves.
-Under a guard the cut's NS and DS leaves are protected names (section
-5.1), as its member rule and binding are.
+Under a guard the cut's NS and DS leaves and its glue are protected
+names (section 5.1), as its member rule and binding are.
 
 **The signatures object** is a record (section 1), magic `bds` 0x01, last
 key 4, read by section 1's rules with a bound of 16,777,216 bytes in place
@@ -611,13 +635,14 @@ order, and the first refusal is the result.
    is refused.
 3. An A or AAAA leaf at or below the cut is let through only as glue: a
    record of the cut's NS leaf is a single name part, relative to the
-   origin (`form` 0), equal to the leaf's name.
+   origin (`form` 0), equal to the leaf's name. Under a guard, glue is
+   protected (section 5.1).
 4. A nameserver written as an absolute name has no glue here: an origin
    does not carry its domain, so the name cannot be known to be in it.
 5. An NS leaf below a cut is refused.
 6. In a signed origin (section 6.1), a member rule leaf at the cut's own
-   name is let through. Under a guard the cut's NS and DS leaves are
-   protected names (section 5.1), as its member rule is.
+   name is let through. Under a guard the cut's NS and DS leaves and
+   its glue are protected names (section 5.1), as its member rule is.
 7. In a signed origin, a TXT leaf at `_bweb.<cut>`, one label below the
    cut, is let through: it is the binding of the cut's name (section 11),
    the child zone's. A renderer never serves it in the parent zone and a

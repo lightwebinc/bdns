@@ -3,6 +3,27 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Security
+
+- The guard protects glue (spec section 5.1): a leaf that can answer for
+  the address of a nameserver an NS record names relative to the origin,
+  at the apex or at a cut. That is an A, AAAA or CNAME at the
+  nameserver's name, an A, AAAA or CNAME at a wildcard above it, and a
+  DNAME above it. Changing glue moved a delegation without touching its
+  NS or DS, so the owner's key alone could send a guarded zone to other
+  servers. The NS leaves of both states name the glue
+  (`zonerec.ProtectedIn`); hosts and `bdns` apply the one rule.
+- A refusal names glue it touches, marked `(glue)`: `refused: ... this
+  changes a protected name: ns1.example.com A (glue)`.
+
+### Upgrading
+
+- A host of 0.15.1 to 0.16.0 admits a change of glue without the guard,
+  and so decides such a state differently from an upgraded host.
+  Upgrade every host.
+
 ## 0.16.0 - 2026-12-17
 
 ### Added
