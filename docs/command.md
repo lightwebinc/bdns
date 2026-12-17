@@ -532,6 +532,40 @@ left out, with a note for each type: a renderer writes them. NS records
 at the apex are kept. `$INCLUDE` is not followed, and the records of one
 name and type must share one TTL.
 
+### cut
+
+```text
+bdns cut [-origin ID] [-wait D] [-guard KEY] [-ttl N] [-ds RECORD]... NAME NS...
+bdns cut -drop [-origin ID] [-wait D] [-guard KEY] NAME
+```
+
+Delegates NAME to a child zone: its NS records and its DS records in one
+new state of an origin's own leaves (`-origin`, by default the home's one
+origin), replacing the NS and DS records NAME had. Why the origin's own
+leaves: a record set does not know which origins answer with it, so a
+member rule at a cut is let through only there (spec section 6.1, "At a
+cut"), and the DS that ties the child's keys to the parent's belongs with
+the delegation. Why one command: NS and DS go in the same state, so no
+signed state names the cut without its DS.
+
+| Flag | Meaning |
+| --- | --- |
+| `-ds` | a DS of the child, repeated for more: DS data (`TAG ALG TYPE DIGEST`) or a whole DS, CDS, DNSKEY or CDNSKEY record of the child's apex; a DNSKEY gives its SHA-256 DS. A CDS of algorithm 0 (RFC 8078, delete) exits 2. With no `-ds` the delegation is insecure, and says so |
+| `-ttl` | the NS and DS records' TTL, default 3600 |
+| `-drop` | removes NAME's NS and DS |
+
+The apex is no cut (exit 2): its NS records are written with `bdns set`.
+In a signed origin the state is signed as it is written: the DS is signed
+by the ZSK, and the NS and any glue are not. A name the origin answers
+at or under the cut, other than its NS, DS, glue and member rule, is
+refused by check C5 (exit 5), whichever chain it is on.
+
+Glue, an A or AAAA record of an NS target under the cut, is written with
+`bdns set -origin`, and the cut's member rule with `bdns grant -origin`
+after the cut. `-drop` of a cut that still has a member rule exits 2:
+`bdns grant -origin -drop NAME` first, since in a signed origin a member
+rule is let through only at a cut.
+
 ### grant, advert
 
 ```text

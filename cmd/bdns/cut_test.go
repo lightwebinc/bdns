@@ -1,0 +1,131 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/miekg/dns"
+
+	"github.com/lightwebinc/bdns/internal/dnskey"
+	"github.com/lightwebinc/bdns/internal/dnssectest"
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+// A signed origin delegates a child zone: the cut's NS and DS, its glue and
+// its member rule, written in the origin's own leaves, pass C5 as a signed
+// origin's leaves and answer, and the zone validates with the delegation's
+// NS and glue unsigned and its DS signed. A leaf under the cut is refused.
+func TestCutSigned(t *testing.T) {
+	r, _, _ := keyRig(t)
+	r.fund()
+	r.ok("create", "-domain", "example.com")
+	r.ok("set", "@", "3600", "NS", "ns1.example.net.")
+	r.ok("set", "www", "300", "A", "192.0.2.1")
+	file, cold := coldKey(t, r)
+	r.ok("key", "ksk", "-ksk-wallet", file)
+	r.ok("sign", "-ksk-wallet", file)
+	ds := []*dns.DS{derived(t, cold, dnskey.KSK, 1).ToDS(dns.SHA256)}
+
+	child := derived(t, cold, dnskey.KSK, 7)
+	child.Hdr.Name = "sub.example.com."
+	childDS := child.ToDS(dns.SHA256)
+
+	// Refusals before anything is written.
+	r.exits(exitUsage, "cut", "@", "ns1.example.net.")
+	r.exits(exitUsage, "cut", "sub")
+	r.exits(exitUsage, "cut", "-zone", "example.com", "sub", "ns1.example.net.")
+	if msg := r.exits(exitUsage, "cut", "-ds", child.String(), "other", "ns1.example.net."); !strings.Contains(msg, "not of other.example.com.") {
+		t.Fatal(msg)
+	}
+	r.exits(exitUsage, "cut", "-ds", "sub.example.com. 3600 IN CDS 0 0 0 00", "sub", "ns1.example.net.")
+	if msg := r.exits(exitFailed, "cut", "-drop", "sub"); !strings.Contains(msg, "nothing to drop") {
+		t.Fatal(msg)
+	}
+
+	// A cut over a name the record set answers is refused.
+	r.exits(exitCheck, "cut", "www", "ns1.example.net.")
+
+	// The cut, from the child's DNSKEY; the same DS as data is no change.
+	r.afterSigned("cut", "-ds", child.String(), "sub", "ns1.sub", "ns2.example.net.")
+	if out := r.ok("cut", "-ds", strings.Join(strings.Fields(childDS.String())[4:], " "), "sub", "ns1.sub", "ns2.example.net."); !strings.Contains(out, "no change") {
+		t.Fatal(out)
+	}
+	r.afterSigned("set", "-origin", "example.com", "ns1.sub", "300", "A", "192.0.2.53")
+	r.afterSigned("grant", "-origin", "example.com", "sub", "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
+
+	v := signed(t, r)
+	own := r.ownLeaves()
+	if err := zonerec.CheckSignedLeaves(own); err != nil {
+		t.Fatalf("C5 over the origin's own leaves: %v", err)
+	}
+	if err := zonerec.CheckLeaves(own); err == nil {
+		t.Fatal("a member rule at a cut passes the unsigned C5")
+	}
+	types := map[uint16]bool{}
+	for _, l := range own {
+		if l.Name.Equal(zonerec.Name{"sub"}) {
+			types[l.Type] = true
+		}
+	}
+	if !types[zonerec.TypeNS] || !types[zonerec.TypeDS] || !types[zonerec.TypeMemberRule] {
+		t.Fatalf("the cut's own leaves: %v", types)
+	}
+	if err := dnssectest.Validate(v.zone, v.zone, "example.com", ds, r.now); err != nil {
+		t.Fatal(err)
+	}
+	var signedDS, signedNS bool
+	for _, rr := range v.zone {
+		if s, ok := rr.(*dns.RRSIG); ok && s.Hdr.Name == "sub.example.com." {
+			signedDS = signedDS || s.TypeCovered == dns.TypeDS
+			signedNS = signedNS || s.TypeCovered == dns.TypeNS
+		}
+		if d, ok := rr.(*dns.DS); ok && !strings.EqualFold(d.Digest, childDS.Digest) {
+			t.Fatalf("DS %s, want %s", d, childDS)
+		}
+	}
+	if !signedDS || signedNS {
+		t.Fatalf("at the cut: DS signed %v, NS signed %v", signedDS, signedNS)
+	}
+
+	// A leaf under the cut is refused, in the record set as in the
+	// origin's own leaves.
+	if msg := r.exits(exitCheck, "set", "www.sub", "300", "A", "192.0.2.2"); !strings.Contains(msg, "C5") {
+		t.Fatal(msg)
+	}
+	r.exits(exitCheck, "set", "-origin", "example.com", "www.sub", "300", "A", "192.0.2.2")
+
+	// The delegation goes only once its member rule has.
+	if msg := r.exits(exitUsage, "cut", "-drop", "sub"); !strings.Contains(msg, "member rule") {
+		t.Fatal(msg)
+	}
+	r.afterSigned("grant", "-origin", "example.com", "-drop", "sub")
+	r.afterSigned("delete", "-origin", "example.com", "ns1.sub")
+	r.afterSigned("cut", "-drop", "sub")
+	for _, l := range r.ownLeaves() {
+		if l.Name.Equal(zonerec.Name{"sub"}) {
+			t.Fatalf("type %d left at sub", l.Type)
+		}
+	}
+	v = signed(t, r)
+	if err := dnssectest.Validate(v.zone, v.zone, "example.com", ds, r.now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ownLeaves are the home's origin's own leaves at its latest state.
+func (r *rig) ownLeaves() []*zonerec.Leaf {
+	r.t.Helper()
+	st := r.state()
+	oc := st.Chains[r.onlyChain(st, "origin")]
+	raw, err := os.ReadFile(r.home + "/objects/" + oc.Tip.Data)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	count, size := bounds(oc.kind())
+	ls, err := zonerec.DecodeLeaves(raw, count, size)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return ls
+}
