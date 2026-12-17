@@ -325,6 +325,9 @@ type State struct {
 	// generations the DNSKEY set holds and which of them sign (sign.go).
 	// Nil until the first bdns sign.
 	DNSSEC *KeySet `json:"dnssec,omitempty"`
+	// Bundles are the DNSKEY set signatures the KSK made ahead, one bundle
+	// for each domain (bundle.go). Public data.
+	Bundles []*Bundle `json:"bundles,omitempty"`
 }
 
 // home is an opened home. It holds the directory until close.

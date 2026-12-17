@@ -45,19 +45,22 @@ const keySynopsis = `key show [-zone DOMAIN] [-zsk N] [-ttl N]
 key ksk [-zone DOMAIN] [-generation N] [-ksk-wallet SRC] [-hot-ksk] [-ttl N]
   make a KSK from the KSK source (ksk_wallet, or -ksk-wallet: a key file
   or another wallet's URL), record its public half in the home and print
-  its DNSKEY and DS. -hot-ksk takes the home's own wallet (labs only).`
+  its DNSKEY and DS. -hot-ksk takes the home's own wallet (labs only).
+` + bundleSynopsis
 
 func (c *cli) cmdKey(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("key takes a command: bdns key show, bdns key ksk")
+		return usagef("key takes a command: bdns key show, bdns key ksk, bdns key bundle")
 	}
 	switch args[0] {
 	case "show":
 		return c.cmdKeyShow(ctx, args[1:])
 	case "ksk":
 		return c.cmdKeyKSK(ctx, args[1:])
+	case "bundle":
+		return c.cmdKeyBundle(ctx, args[1:])
 	}
-	return usagef("key takes a command: bdns key show, bdns key ksk")
+	return usagef("key takes a command: bdns key show, bdns key ksk, bdns key bundle")
 }
 
 // ttlFlag checks -ttl, and apexFlag gives -zone or the home's context.

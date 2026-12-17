@@ -314,33 +314,10 @@ func (h *home) signDraft(ctx context.Context, d *draft, opts signOpts) error {
 	} else if err := ks.check(h.st.KSKs); err != nil {
 		return err
 	}
-	ttl := h.cfg.Signing.dnskeyTTL()
 	z := &zonesign.Zone{Domain: c.Domain, Leaves: kept, Ruled: ruled, Serial: uint32(serial), Now: h.c.now()}
-	for _, g := range ks.ZSKs {
-		k, err := h.zsk(ctx, g)
-		if err != nil {
-			return err
-		}
-		rr, err := k.DNSKEY(c.Domain, ttl)
-		if err != nil {
-			return err
-		}
-		z.DNSKEYs = append(z.DNSKEYs, rr)
-		if g == ks.ZSK {
-			z.ZSK = zonesign.Key{DNSKEY: rr, Signer: k}
-		}
-	}
-	var kskRR *dns.DNSKEY
-	for _, g := range ks.KSKs {
-		pub, _ := base64.StdEncoding.DecodeString(kskRecord(h.st.KSKs, g).Public)
-		rr, err := dnskey.NewDNSKEY(c.Domain, ttl, dnskey.KSK, pub)
-		if err != nil {
-			return err
-		}
-		z.DNSKEYs = append(z.DNSKEYs, rr)
-		if g == ks.KSK {
-			kskRR = rr
-		}
+	kskRR, err := h.keyZone(ctx, z, ks)
+	if err != nil {
+		return err
 	}
 	inception, lifetime, refresh := h.cfg.Signing.times()
 	now := h.c.now()
@@ -394,6 +371,39 @@ func (h *home) signDraft(ctx context.Context, d *draft, opts signOpts) error {
 	return nil
 }
 
+// keyZone puts the key set's DNSKEY set in z, for z's domain, and the ZSK
+// that signs; it returns the DNSKEY of the KSK that signs the set.
+func (h *home) keyZone(ctx context.Context, z *zonesign.Zone, ks *KeySet) (*dns.DNSKEY, error) {
+	ttl := h.cfg.Signing.dnskeyTTL()
+	for _, g := range ks.ZSKs {
+		k, err := h.zsk(ctx, g)
+		if err != nil {
+			return nil, err
+		}
+		rr, err := k.DNSKEY(z.Domain, ttl)
+		if err != nil {
+			return nil, err
+		}
+		z.DNSKEYs = append(z.DNSKEYs, rr)
+		if g == ks.ZSK {
+			z.ZSK = zonesign.Key{DNSKEY: rr, Signer: k}
+		}
+	}
+	var kskRR *dns.DNSKEY
+	for _, g := range ks.KSKs {
+		pub, _ := base64.StdEncoding.DecodeString(kskRecord(h.st.KSKs, g).Public)
+		rr, err := dnskey.NewDNSKEY(z.Domain, ttl, dnskey.KSK, pub)
+		if err != nil {
+			return nil, err
+		}
+		z.DNSKEYs = append(z.DNSKEYs, rr)
+		if g == ks.KSK {
+			kskRR = rr
+		}
+	}
+	return kskRR, nil
+}
+
 // stamp is an RRSIG time as a person reads it.
 func stamp(t uint32) string { return time.Unix(int64(t), 0).UTC().Format(time.RFC3339) }
 
@@ -418,6 +428,19 @@ func (h *home) dnskeySigner(ctx context.Context, z *zonesign.Zone, prev *zonerec
 	}
 	due := !holds || time.Unix(int64(until), 0).Sub(z.Now) < refresh
 	kskAtHand := opts.source != "" || h.cfg.KSKWallet != "" || kskRecord(h.st.KSKs, gen).Hot
+	if due && !opts.useKSK {
+		// A signature the KSK made ahead (bdns key bundle), valid now
+		// and later than the one carried, takes over with no KSK source;
+		// the KSK signs only when the bundle has none that is not due.
+		if sig, exp := h.fromBundle(z); sig != nil && (!holds || exp > until) &&
+			(time.Unix(int64(exp), 0).Sub(z.Now) >= refresh || !kskAtHand) {
+			z.Carried = [][]byte{sig}
+			if !opts.quiet {
+				h.c.printf("the DNSKEY set's signature is the pre-signed bundle's next, valid until %s", stamp(exp))
+			}
+			return nil
+		}
+	}
 	if opts.useKSK || (due && (kskAtHand || !holds)) {
 		k, err := h.ksk(ctx, gen, opts.source)
 		switch {
@@ -600,6 +623,11 @@ func (c *cli) keepSign(ctx context.Context, dir string) error {
 			}
 			errs = append(errs, fmt.Errorf("origin %s: signed, and the home cannot read what it signed: %s", short(id), why))
 			continue
+		}
+		if _, ttl := zonesign.DNSKEYSet(prev); oc.Domain != "" {
+			if note := h.bundleNote(oc.Domain, st.Origin.DNSSEC.DNSKEYs, ttl, refresh); note != "" {
+				c.warnEvery("bundle "+id, time.Hour, "warning: origin %s: %s", short(id), note)
+			}
 		}
 		why, renew := "", false
 		dk, rest := zonesign.Expires(prev)

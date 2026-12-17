@@ -874,6 +874,37 @@ whose generations are not ascending and distinct, or whose keys are not
 P-384 keys. `bdns sign` signs with them, and `bdns roll ksk` rolls to a
 newer generation.
 
+### key bundle
+
+```text
+bdns key bundle [-origin ID] [-ksk-wallet SRC] [-span D]
+```
+
+A session with the KSK source that makes, for each signed origin of the
+home (or `-origin`), the DNSKEY set's signatures ahead: a **pre-signed
+bundle**, as the root zone's KSK ceremonies make one. Why: under the
+default lifetimes the DNSKEY set's signature falls due every three weeks,
+and a KSK source kept offline should not be fetched that often. With a
+bundle it is fetched once a span, or when the DNSKEY set changes.
+
+| | |
+| --- | --- |
+| signatures | one for each `lifetime_seconds - refresh_seconds` of `-span` (default 90 days), rounded up: 5 by default, 64 at most |
+| signature `i` | valid from the session plus `i` periods, less `inception_seconds`, for `lifetime_seconds`: each takes over as the one before falls due |
+| over | the DNSKEY set the key set (`dnssec` in `state.json`) and `dnskey_ttl` give now, signed by the signing KSK |
+| kept | in `state.json` (`bundles`), one bundle for each domain, replacing the one before. The signatures are public: each is published in the signatures object as it is carried |
+
+Nothing on the wire changes: a bundle's signature is an ordinary RRSIG
+over the DNSKEY set, carried as any other (`bdns sign`, "The keys"). It
+prints, for each domain, when the bundle stops serving: when its last
+signature falls due. A change of the DNSKEY set or of its TTL leaves the
+bundle unused; `bdns key bundle` after the change makes one over the new
+set. A key roll changes the DNSKEY set at each step that signs with the
+KSK, so run `bdns key bundle` after a roll's last step, in the same
+session with the KSK source. `bdns keep -sign` warns, at most once an hour,
+when the bundle is over another set than the one served, or serves less
+than 30 more days.
+
 ### sign
 
 ```text
@@ -921,6 +952,12 @@ the clock, with a warning once it is due; once it has run out, only the
 KSK signs (exit 2 with no source). The KSK source is `-ksk-wallet`, else
 `ksk_wallet`, else the home's own wallet for a KSK recorded with
 `-hot-ksk`; one that does not give the KSK on record exits 1.
+
+When the DNSKEY set's signature is due and the home holds a pre-signed
+bundle over the same set (`bdns key bundle`), the bundle's signature that
+is valid now and runs out last takes over, with no KSK source: the
+summary says so. The KSK signs in its place only when the bundle has no
+signature that is not due and the KSK source is at hand.
 
 **The SOA** names each field the flags name, else the latest signed
 state's, else what the renderer writes by default: `mname` the first
@@ -1006,6 +1043,10 @@ recorded all the same, and `bdns confirm` sends the state again. A run
 stopped part way through a step, one origin signed and another not, keeps
 the roll at the step before and does the step again. `roll status`
 prints the key set and the roll under way.
+
+A roll changes the DNSKEY set, so a pre-signed bundle made before it is
+of no use after it (`bdns key bundle`): run `bdns key bundle` after a
+roll's last step, in the same session with the KSK source.
 
 ## 5. A web host
 
@@ -1151,9 +1192,10 @@ every 30 seconds unless `-interval`:
 With `-sign`, each pass first signs again each signed origin of the home
 (`bdns sign`) whose record set has a later state than the one it covers,
 or whose ZSK signatures have less than `refresh_seconds` left. The DNSKEY
-set's signature is made again only when the KSK source is at hand
+set's signature is renewed from the pre-signed bundle (`bdns key
+bundle`), else made again only when the KSK source is at hand
 (`ksk_wallet`, or a KSK from the home's own wallet) and answers. When
-that signature alone is due and the KSK does not sign it, nothing is
+that signature alone is due and neither renews it, nothing is
 published, since carrying the same signature into a new state would change
 nothing a resolver sees and would spend a fee each pass; `keep` warns, at
 most once an hour for each origin, until the KSK signs or the signature
