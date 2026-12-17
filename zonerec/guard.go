@@ -19,10 +19,12 @@ const TypeCAA = 257
 // LabelBinding is the first label of a binding to a bweb site, _bweb.<name>.
 const LabelBinding = "_bweb"
 
-// Protected reports whether a leaf is at a protected name (docs/spec.md
-// section 5.1): a binding (a name whose first label is _bweb, of any type),
-// a CAA leaf, a member rule leaf, the NS leaf at the apex, or a TXT leaf at
-// a wildcard name, which can answer for a _bweb name with no leaf of its own.
+// Protected reports whether a leaf is at a protected name in any state
+// (docs/spec.md section 5.1): a binding (a name whose first label is _bweb,
+// of any type), a CAA leaf, a member rule leaf, the NS leaf at the apex, or
+// a TXT leaf at a wildcard name, which can answer for a _bweb name with no
+// leaf of its own. These are version 2's, and all a record set or an
+// unsigned origin protects.
 func Protected(l *Leaf) bool {
 	switch {
 	case l.Type == TypeCAA, l.Type == TypeMemberRule:
@@ -35,12 +37,30 @@ func Protected(l *Leaf) bool {
 	return len(l.Name) > 0 && l.Name[0] == LabelBinding
 }
 
-// protectedLeaves is the encodings of the protected leaves, in the order
-// given (key order, for a state's leaves).
-func protectedLeaves(leaves []*Leaf) ([][]byte, error) {
+// ProtectedIn reports whether a leaf is protected in a state that is signed
+// or not: Protected, and in a signed origin state an NS or DS leaf at any
+// name below the apex too. In a signed origin a member rule stands at a cut
+// (check C5, rule 6), and the NS and DS leaves there are the child zone's
+// delegation: a thief of the owner's key alone, who signs with the ZSK that
+// key derives, would otherwise move a guarded name by moving its cut.
+func ProtectedIn(l *Leaf, signed bool) bool {
+	if signed && len(l.Name) > 0 && (l.Type == TypeNS || l.Type == TypeDS) {
+		return true
+	}
+	return Protected(l)
+}
+
+// stateSigned reports whether s is a signed origin state; false for nil.
+func stateSigned(s *State) bool {
+	return s != nil && s.Origin != nil && s.Origin.Signed()
+}
+
+// protectedLeaves is the encodings of the leaves protected when signed, in
+// the order given (key order, for a state's leaves).
+func protectedLeaves(leaves []*Leaf, signed bool) ([][]byte, error) {
 	var out [][]byte
 	for _, l := range leaves {
-		if !Protected(l) {
+		if !ProtectedIn(l, signed) {
 			continue
 		}
 		b, err := l.Encode()
@@ -52,16 +72,26 @@ func protectedLeaves(leaves []*Leaf) ([][]byte, error) {
 	return out, nil
 }
 
-// ChangesProtected reports whether a state with guard and leaves changes a
-// protected name from the state before, with beforeGuard and beforeLeaves:
-// its protected leaves are not those of the state before, byte for byte in
-// key order, or its guard differs.
-func ChangesProtected(beforeGuard []byte, beforeLeaves []*Leaf, guard []byte, leaves []*Leaf) bool {
-	if !bytes.Equal(beforeGuard, guard) {
+// ChangesProtected reports whether a state with guard and leaves, signed
+// or not, changes a protected name from the state before, with
+// beforeGuard, beforeLeaves and beforeSigned (docs/spec.md section 5.1):
+//
+//   - its guard differs;
+//   - the state before is signed and it is not: dropping the keys would
+//     drop the protection of every cut, so the signing protects itself as
+//     the guard does;
+//   - its protected leaves are not those of the state before, byte for
+//     byte in key order. When either state is signed, both are read with
+//     the signed set, so a change of a cut is a protected change in a state
+//     that turns the signing on as in one that keeps it. Two unsigned states
+//     are read with version 2's set alone.
+func ChangesProtected(beforeGuard []byte, beforeLeaves []*Leaf, beforeSigned bool, guard []byte, leaves []*Leaf, signed bool) bool {
+	if !bytes.Equal(beforeGuard, guard) || beforeSigned && !signed {
 		return true
 	}
-	a, err1 := protectedLeaves(beforeLeaves)
-	b, err2 := protectedLeaves(leaves)
+	either := beforeSigned || signed
+	a, err1 := protectedLeaves(beforeLeaves, either)
+	b, err2 := protectedLeaves(leaves, either)
 	if err1 != nil || err2 != nil || len(a) != len(b) {
 		return true
 	}
@@ -147,7 +177,8 @@ func GuardSign(ctx context.Context, guard wallet.Interface, originator string, s
 //   - s carries a guard signature that is not strict low-S DER or does not
 //     verify, over GuardSigned, under derive(guard before, "guard");
 //   - s carries none, the state before names a guard, and s changes a
-//     protected name (ChangesProtected).
+//     protected name (ChangesProtected, each state signed or not as it is
+//     a signed origin state).
 //
 // The guard that counts is the guarded state before's, never the last state
 // a node rendered, so every node decides alike. A host admits a state that fails
@@ -172,7 +203,7 @@ func CheckGuard(before, s *State, beforeLeaves, leaves []*Leaf, spent transactio
 		}
 		return nil
 	}
-	if guard != nil && ChangesProtected(guard, beforeLeaves, s.Guard(), leaves) {
+	if guard != nil && ChangesProtected(guard, beforeLeaves, stateSigned(before), s.Guard(), leaves, stateSigned(s)) {
 		return fmt.Errorf("%w: seq %d", ErrGuard, s.Seq())
 	}
 	return nil

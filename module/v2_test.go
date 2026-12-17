@@ -355,22 +355,25 @@ func withLeaves(more ...*zonerec.Leaf) []*zonerec.Leaf {
 }
 
 // guarded publishes the state at seq after prev with leaves and guard g,
-// signed by signer's guard key when signer is not nil, mined.
-func (n *node) guarded(seq uint64, prev *transaction.Transaction, leaves []*zonerec.Leaf, g []byte, signer *zonetest.Party) *transaction.Transaction {
+// signed by signer's guard key when signer is not nil, mined; more changes
+// the state further.
+func (n *node) guarded(seq uint64, prev *transaction.Transaction, leaves []*zonerec.Leaf, g []byte, signer *zonetest.Party,
+	more ...func(*zonerec.RecordSet, *zonerec.Origin)) *transaction.Transaction {
 	n.t.Helper()
-	st, object := n.r.State(seq, n.r.Owner, leaves, lapse, setGuard(g))
+	change := append([]func(*zonerec.RecordSet, *zonerec.Origin){setGuard(g)}, more...)
+	st, object := n.r.State(seq, n.r.Owner, leaves, lapse, change...)
 	if signer != nil {
 		sig, err := zonerec.GuardSign(context.Background(), signer.W, "bdns.test", st, transaction.Outpoint{Txid: *prev.TxID(), Index: 0})
 		if err != nil {
 			n.t.Fatal(err)
 		}
-		st, object = n.r.State(seq, n.r.Owner, leaves, lapse, setGuard(g), func(s *zonerec.RecordSet, o *zonerec.Origin) {
+		st, object = n.r.State(seq, n.r.Owner, leaves, lapse, append(change, func(s *zonerec.RecordSet, o *zonerec.Origin) {
 			if o != nil {
 				o.GuardSig = sig
 			} else {
 				s.GuardSig = sig
 			}
-		})
+		})...)
 	}
 	// An object an earlier state brought is held already: the token alone.
 	if !n.tm.h.View.HasPiece(st.Data(), st.Size(), 0) {

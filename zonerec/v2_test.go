@@ -326,17 +326,17 @@ func TestProtected(t *testing.T) {
 	other := []*Leaf{a(Name{"mail"}, nil), caa}
 	SortLeaves(other)
 	switch {
-	case ChangesProtected(key33(5), base, key33(5), base):
+	case ChangesProtected(key33(5), base, false, key33(5), base, false):
 		t.Error("the same leaves and guard")
-	case ChangesProtected(key33(5), base, key33(5), other):
+	case ChangesProtected(key33(5), base, false, key33(5), other, false):
 		t.Error("only an unprotected leaf changed")
-	case !ChangesProtected(key33(5), base, key33(5), changed):
+	case !ChangesProtected(key33(5), base, false, key33(5), changed, false):
 		t.Error("a CAA leaf's TTL changed")
-	case !ChangesProtected(key33(5), base, key33(4), base):
+	case !ChangesProtected(key33(5), base, false, key33(4), base, false):
 		t.Error("the guard changed")
-	case !ChangesProtected(key33(5), base, nil, base):
+	case !ChangesProtected(key33(5), base, false, nil, base, false):
 		t.Error("the guard was dropped")
-	case !ChangesProtected(nil, base, nil, []*Leaf{a(Name{"www"}, nil)}):
+	case !ChangesProtected(nil, base, false, nil, []*Leaf{a(Name{"www"}, nil)}, false):
 		t.Error("a CAA leaf was dropped")
 	}
 }

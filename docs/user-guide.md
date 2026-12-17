@@ -445,7 +445,9 @@ name needs the guard's signature as well as the home's. A thief of the
 home alone cannot then move a name to other servers.
 
 Protected: every `_bweb` name, CAA records, member rules, the NS at the
-apex, a TXT at a wildcard name, and the guard itself.
+apex, a TXT at a wildcard name, and the guard itself. In a signed origin
+(section 14) also the NS and DS records of every delegated name (`bdns
+cut`), and the signing itself: turning it off needs the guard.
 
 ```console
 $ bdns guard new /media/usb/example.guard

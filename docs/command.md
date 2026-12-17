@@ -564,6 +564,10 @@ A DS is held to what a resolver can use; anything else exits 2:
 | a DNSKEY or CDNSKEY | protocol 3, flags with ZONE and SEP (257), not REVOKE (RFC 5011) |
 
 The apex is no cut (exit 2): its NS records are written with `bdns set`.
+In a signed origin with a guard, a cut's NS and DS are protected names
+(spec section 5.1): `cut`, `cut -ds` and `cut -drop` each need `-guard`,
+as `guard` below says, and exit 5 without it, naming the records. In an
+unsigned origin they are not, as in version 2.
 In a signed origin the state is signed as it is written: the DS is signed
 by the ZSK, and the NS and any glue are not. A name the origin answers
 at or under the cut, other than its NS, DS, glue and member rule, is
@@ -651,8 +655,9 @@ The **guard** (spec section 5.1) is a second key. Once a chain names one,
 a state that changes a protected name needs the guard's signature as well
 as the owner's: a thief of the home alone cannot move a name to his own
 site or servers. The protected names are every `_bweb` name, CAA, member
-rules, the NS at the apex and a TXT at a wildcard name; the guard itself
-is protected too, so changing or dropping it needs it.
+rules, the NS at the apex and a TXT at a wildcard name; in a signed
+origin also the NS and DS of every cut (`cut`), and the signing itself.
+The guard itself is protected too, so changing or dropping it needs it.
 
 The home never holds the guard. `-guard KEY` (or `guard` in
 `config.json`) names where it is, read for the one signature a command
@@ -685,13 +690,15 @@ section 6), so a publisher that protects a name guards the record set and
 each origin. `guard drop` removes it.
 
 **A protected change without the guard is refused, by name.** Every
-command that writes a state (`set`, `delete`, `import`, `grant`,
+command that writes a state (`set`, `delete`, `import`, `cut`, `grant`,
 `advert`, `bind`, `guard`) compares the protected leaves and the guard of
-the new state with the latest state's. When the chain names a guard and
-they differ, the command reads the guard key, checks that it is the
-chain's guard, signs, and holds the state to the guard check before
-anything is sent. With no guard key, or another key, it exits with code
-5, signs nothing, and names what the change touches:
+the new state with the latest state's, each read as signed when either
+state is a signed origin state (`sign`, `keep -sign` and `roll` change
+no leaf and never turn the signing off, so they need no guard). When the
+chain names a guard and they differ, the command reads the guard key,
+checks that it is the chain's guard, signs, and holds the state to the
+guard check before anything is sent. With no guard key, or another key,
+it exits with code 5, signs nothing, and names what the change touches:
 
 ```text
 bdns: refused: record set 5d1c7f0a9b3e has a guard, and this changes a protected name:

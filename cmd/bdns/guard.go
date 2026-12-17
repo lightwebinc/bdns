@@ -155,12 +155,14 @@ func leafText(l *zonerec.Leaf, domain string) string {
 }
 
 // protectedChanges are what a change of a chain's guard and leaves changes
-// that the guard protects, for a person.
-func protectedChanges(domain string, oldGuard []byte, before []*zonerec.Leaf, guard []byte, after []*zonerec.Leaf) []string {
+// that the guard protects, for a person. wasSigned and signed say whether
+// the state before and the new state are signed origin states.
+func protectedChanges(domain string, oldGuard []byte, before []*zonerec.Leaf, wasSigned bool, guard []byte, after []*zonerec.Leaf, signed bool) []string {
+	either := wasSigned || signed
 	enc := func(ls []*zonerec.Leaf) map[string][]byte {
 		m := map[string][]byte{}
 		for _, l := range ls {
-			if zonerec.Protected(l) {
+			if zonerec.ProtectedIn(l, either) {
 				b, _ := l.Encode()
 				m[string(l.Key())] = b
 			}
@@ -173,7 +175,7 @@ func protectedChanges(domain string, oldGuard []byte, before []*zonerec.Leaf, gu
 	for _, ls := range [][]*zonerec.Leaf{before, after} {
 		for _, l := range ls {
 			k := string(l.Key())
-			if !zonerec.Protected(l) || seen[k] || bytes.Equal(a[k], b[k]) {
+			if !zonerec.ProtectedIn(l, either) || seen[k] || bytes.Equal(a[k], b[k]) {
 				continue
 			}
 			seen[k] = true
@@ -181,6 +183,9 @@ func protectedChanges(domain string, oldGuard []byte, before []*zonerec.Leaf, gu
 		}
 	}
 	sort.Strings(out)
+	if wasSigned && !signed {
+		out = append(out, "the origin's signing")
+	}
 	if !bytes.Equal(oldGuard, guard) {
 		out = append(out, "the guard itself")
 	}
@@ -188,16 +193,22 @@ func protectedChanges(domain string, oldGuard []byte, before []*zonerec.Leaf, gu
 }
 
 // guardFor is the guard signer a write needs: nil when the chain names no
-// guard or the write changes nothing protected. A protected change with no
-// guard key given, or with another key than the chain's guard, is refused
-// here, before anything is signed, naming what it changes.
-func (h *home) guardFor(ctx context.Context, p *place, src string, old []byte, before []*zonerec.Leaf, guard []byte, after []*zonerec.Leaf) (wallet.Interface, error) {
+// guard or the write changes nothing protected. tip is the latest state,
+// before its leaves; d is the new state's draft, signed already when the
+// origin is signed, so that the cuts of a signed origin are read as
+// protected (spec section 5.1). A protected change with no guard key
+// given, or with another key than the chain's guard, is refused here,
+// before anything is signed, naming what it changes.
+func (h *home) guardFor(ctx context.Context, p *place, src string, tip *zonerec.State, before []*zonerec.Leaf, d *draft, guard []byte, after []*zonerec.Leaf) (wallet.Interface, error) {
+	old := tip.Guard()
 	sorted := append([]*zonerec.Leaf(nil), after...)
 	zonerec.SortLeaves(sorted)
-	if old == nil || !zonerec.ChangesProtected(old, before, guard, sorted) {
+	wasSigned := tip.Origin != nil && tip.Origin.Signed()
+	signed := d.origin != nil && d.origin.Signed()
+	if old == nil || !zonerec.ChangesProtected(old, before, wasSigned, guard, sorted, signed) {
 		return nil, nil
 	}
-	what := strings.Join(protectedChanges(p.domain, old, before, guard, sorted), ", ")
+	what := strings.Join(protectedChanges(p.domain, old, before, wasSigned, guard, sorted, signed), ", ")
 	chain := fmt.Sprintf("%s %s", chainWord(p.c.kind()), short(p.id))
 	if src == "" {
 		src = h.cfg.Guard
@@ -272,7 +283,8 @@ const guardSynopsis = `guard new FILE
 new makes a guard key file (mode 0600) and prints its public key. Keep the
 file apart from the home. set names a guard on a chain: from then on a
 change of a protected name (_bweb bindings, CAA, member rules, the apex NS,
-a wildcard TXT) and of the guard itself needs the guard's signature too.
+a wildcard TXT; in a signed origin also the NS and DS of every cut) and of
+the guard itself needs the guard's signature too.
 NEWKEY is a key file or a wallet URL, never a bare public key: the new
 guard signs a test message before it is named.
 Changing or dropping a guard is signed by the guard there is (-guard).
