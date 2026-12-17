@@ -3,7 +3,7 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.15.1 - 2026-12-17
 
 ### Security
 
@@ -21,8 +21,14 @@ until 1.0, a minor release may change the configuration.
 
 - A host before 0.15.1 still admits a change of an NS or DS below the
   apex without the guard, and so decides such a state differently from
-  an upgraded host. Upgrade every host. This follows the owner's ruling
-  to treat bdns as green field: no older host is kept in step.
+  an upgraded host. Upgrade every host.
+
+### Changed
+
+- Documentation: the README, user guide section 14, limits section 6
+  and render.md describe signing as built (`sign`, `keep -sign`,
+  `roll`, `cut`, `key bundle`) and child zones; render.md section 10.1
+  covers a child zone served by several operators.
 
 ## 0.15.0 - 2026-12-17
 
