@@ -908,13 +908,6 @@ not signed by itself: until the origin's next signed state, a renderer
 answers the state it covers whole. `bdns sign`, or `bdns keep -sign`,
 signs it.
 
-A signed state's record is over 520 bytes. A host runs an unmined
-token's scripts by mainnet's upgrade heights, so on a chain whose heights
-are below mainnet's Genesis upgrade (620,538), a lab's regtest chain for
-one, it refuses the state after a signed state while that state is
-unmined (`script`, exit 7) and takes it mined: `bdns confirm` sends it
-after its block.
-
 ## 5. A web host
 
 A web host serves a site under its publisher's name: the publisher grants

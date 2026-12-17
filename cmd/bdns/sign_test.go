@@ -164,7 +164,7 @@ func TestSignEndToEnd(t *testing.T) {
 	// The record set moves on: keep -sign signs again, with the KSK's
 	// signature carried and the SOA kept.
 	r.ok("set", "www", "300", "A", "192.0.2.2")
-	if out := r.afterSigned("keep", "-sign", "-once"); !strings.Contains(out, "signing again: record set") || !strings.Contains(out, "carried") {
+	if out := r.exits(0, "keep", "-sign", "-once"); !strings.Contains(out, "signing again: record set") || !strings.Contains(out, "carried") {
 		t.Fatal(out)
 	}
 	v = check("after the record set moved on")
@@ -172,7 +172,7 @@ func TestSignEndToEnd(t *testing.T) {
 		t.Fatalf("seq %d, SOA %+v", v.origin.Seq, v.sigs.SOA)
 	}
 	// The origin's own leaves change: the state is signed as it is written.
-	r.afterSigned("set", "-origin", "example.com", "api", "60", "A", "192.0.2.9")
+	r.exits(0, "set", "-origin", "example.com", "api", "60", "A", "192.0.2.9")
 	v = check("after an origin write")
 	found := false
 	for _, x := range v.sigs.Sets {
@@ -186,7 +186,7 @@ func TestSignEndToEnd(t *testing.T) {
 	// again; the DNSKEY set's is due too, and with no KSK source at hand
 	// it is carried, with a warning.
 	r.now = r.now.Add(22 * 24 * time.Hour)
-	if out := r.afterSigned("keep", "-sign", "-once"); !strings.Contains(out, "signatures run out") || !strings.Contains(out, "DNSKEY set's signature runs out") {
+	if out := r.exits(0, "keep", "-sign", "-once"); !strings.Contains(out, "signatures run out") || !strings.Contains(out, "DNSKEY set's signature runs out") {
 		t.Fatal(out)
 	}
 	v = check("22 days on")
@@ -219,7 +219,7 @@ func TestSignEndToEnd(t *testing.T) {
 	if err := saveConfig(r.home, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if out := r.afterSigned("keep", "-sign", "-once"); !strings.Contains(out, "DNSKEY set by KSK") || strings.Contains(out, "carried") {
+	if out := r.exits(0, "keep", "-sign", "-once"); !strings.Contains(out, "DNSKEY set by KSK") || strings.Contains(out, "carried") {
 		t.Fatal(out)
 	}
 	check("the DNSKEY set renewed")
@@ -232,27 +232,8 @@ func TestSignEndToEnd(t *testing.T) {
 	// only the KSK signs.
 	r.now = r.now.Add(60 * 24 * time.Hour)
 	r.exits(exitUsage, "sign")
-	r.afterSigned("sign", "-ksk-wallet", file)
+	r.exits(0, "sign", "-ksk-wallet", file)
 	check("60 days on")
-}
-
-// afterSigned runs a command that writes a state on top of a signed origin
-// state. A host refuses such a state while it is unmined (spec section
-// 12.2, rule 10): the signed state's record is over 520 bytes, and a host
-// runs an unmined token's scripts under the rules of an output made before
-// the Genesis upgrade, by mainnet heights, which the test chain's are.
-// The test chain mines what it is sent, so confirm then sends it mined.
-func (r *rig) afterSigned(args ...string) string {
-	r.t.Helper()
-	out, errw, code := r.run(args...)
-	switch {
-	case code == 0:
-	case code == exitHosts && strings.Contains(out+errw, "exceeds max allowed size 520"):
-		r.ok("confirm")
-	default:
-		r.t.Fatalf("bdns %s: exit %d\n%s%s", strings.Join(args, " "), code, out, errw)
-	}
-	return out + errw
 }
 
 // dnssecExpiry is the earliest expiration of the object's RRSIGs.
