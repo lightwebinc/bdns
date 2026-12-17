@@ -11,6 +11,7 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/script/interpreter/scriptflag"
 	"github.com/bsv-blockchain/go-sdk/spv"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
@@ -158,13 +159,18 @@ type View interface {
 
 // Admitter is what admission needs beyond the submission: the topic's chain, a
 // chain tracker over the host's headers, its BEEF bound (zero is the floor,
-// DefaultMaxBEEF), its clock and its view of the topic.
+// DefaultMaxBEEF), its clock, its view of the topic and the activation
+// heights of the network the host follows (nil is mainnet's).
 type Admitter struct {
 	Zone    [32]byte
 	Headers chaintracker.ChainTracker
 	MaxBEEF int
 	Now     func() time.Time
 	View    View
+	// Heights set the era of each output an unmined token spends, from the
+	// height of the block it was mined in: before Genesis a script element
+	// is at most 520 bytes, and a signed origin state's record is longer.
+	Heights *scriptflag.ActivationHeights
 }
 
 // Admission is what a host admits from one transaction.
@@ -419,7 +425,7 @@ func (a *Admission) checkToken(ctx context.Context, w *chaintoken.Wire, tx *tran
 		// Nobody mined it, so nobody ran its scripts: without this anyone
 		// could copy the owner's token output into a transaction of his own
 		// that names the same input and unlocks nothing.
-		if err := unlocks(ctx, tx, from); err != nil {
+		if err := unlocks(ctx, tx, from, h.Heights); err != nil {
 			return err
 		}
 		if past(h.Now, s.Lapse()) {
@@ -688,7 +694,10 @@ func past(now func() time.Time, lapse uint64) bool {
 // spends, read from the transactions the BEEF carries, with go-sdk's script
 // interpreter under the rules of the next block (spv.VerifyScripts). The
 // proofs of those transactions are the unmined rule's, checked before.
-func unlocks(ctx context.Context, tx *transaction.Transaction, from []*chaintoken.Entry) error {
+// heights, nil for mainnet's, are the network's: each spent output's era
+// follows the height its proof states, so a regtest output mined at a few
+// hundred blocks is past Genesis there, and before it under mainnet's.
+func unlocks(ctx context.Context, tx *transaction.Transaction, from []*chaintoken.Entry, heights *scriptflag.ActivationHeights) error {
 	by := map[chainhash.Hash]*transaction.Transaction{}
 	for _, e := range from {
 		by[e.Txid] = e.Tx
@@ -700,7 +709,14 @@ func unlocks(ctx context.Context, tx *transaction.Transaction, from []*chaintoke
 		}
 		in.SourceTransaction = src
 	}
-	ok, err := spv.VerifyScripts(ctx, tx)
+	h := scriptflag.MainNetActivationHeights
+	if heights != nil {
+		h = *heights
+	}
+	// As spv.VerifyScripts, with the network's heights: the wrapped
+	// GullibleHeadersClient still skips finality and maturity, which need
+	// the chain tip.
+	ok, err := spv.Verify(ctx, tx, spv.WithActivationHeights(&spv.GullibleHeadersClient{}, h), nil)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrScript, err)
 	}

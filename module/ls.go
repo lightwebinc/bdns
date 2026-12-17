@@ -18,6 +18,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/overlay"
 	"github.com/bsv-blockchain/go-sdk/overlay/lookup"
+	"github.com/bsv-blockchain/go-sdk/script/interpreter/scriptflag"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
@@ -190,6 +191,9 @@ type Service struct {
 	// chain tree, nil for nowhere. Both are set before the service is used.
 	maxBEEF int
 	trees   replay.TreeSource
+	// heights are the network's activation heights a replay's unmined
+	// tokens are checked under, nil for mainnet's (UseHeights).
+	heights *scriptflag.ActivationHeights
 
 	mu       sync.Mutex
 	chains   map[[32]byte]*chain
@@ -214,6 +218,12 @@ func NewService(host bmodule.Host, headers chaintracker.ChainTracker, now func()
 	}
 	return &Service{host: host, headers: headers, now: now, chains: map[[32]byte]*chain{}, byTopic: map[string]*chain{}}
 }
+
+// UseHeights sets the activation heights of the network the host follows,
+// under which a replay checks an unmined token as its topic's manager does
+// (zonerec.Admitter.Heights); nil is mainnet's. Call it before the service
+// is used.
+func (s *Service) UseHeights(h *scriptflag.ActivationHeights) { s.heights = h }
 
 func newChain(s *Service, zone [32]byte) *chain {
 	return &chain{s: s, zone: zone, topic: zonerec.Topic(zone), displaced: map[chainhash.Hash]bool{},

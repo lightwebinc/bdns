@@ -148,7 +148,8 @@ func typedAsk(ask bmodule.Ask) bmodule.Ask {
 // may lift (zonerec.Later: the state before or the leaves not held yet,
 // which the same answer carries first) passes.
 func (s *Service) admissible(ctx context.Context, c *chain, beef []byte, later bool) error {
-	_, err := zonerec.Admit(ctx, beef, nil, zonerec.Admitter{Zone: c.zone, Headers: s.headers, MaxBEEF: s.maxBEEF, Now: s.now, View: c})
+	_, err := zonerec.Admit(ctx, beef, nil, zonerec.Admitter{Zone: c.zone, Headers: s.headers, MaxBEEF: s.maxBEEF, Now: s.now, View: c,
+		Heights: s.heights})
 	if err != nil && later && zonerec.Later(err) {
 		return nil
 	}

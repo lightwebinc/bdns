@@ -49,6 +49,20 @@ until 1.0, a minor release may change the configuration.
   every host before a signed state is published. Nothing on the wire
   changes for older hosts.
 
+### Fixed
+
+- A host on a low-height chain (regtest, a development chain) refused
+  an unmined token that spends a signed origin state: `script`,
+  `element size 601 exceeds max allowed size 520`. Admission ran the
+  spent output under mainnet's activation heights, which put every
+  output mined below height 620,538 before Genesis. The new
+  `BDNS_NETWORK` (`main` by default, `test`, `regtest`, `teratestnet`)
+  gives the module the network's heights (`regtest` and `teratestnet`
+  as Teranode runs them), for a topic's manager and for ordered replay
+  (`zonerec.Admitter.Heights`). `devhost` takes them from `-network`.
+  Mainnet is unchanged. A host on Teranode regtest sets
+  `BDNS_NETWORK=regtest`.
+
 ## 0.14.0 - 2026-12-17
 
 ### Fixed

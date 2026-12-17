@@ -19,7 +19,7 @@ The commands and what they do are in [command.md](command.md) and
 ## 1. The overlay module
 
 A Go overlay host mounts the module and hands it the host's environment.
-The module reads six variables. A value it cannot use stops the module
+The module reads seven variables. A value it cannot use stops the module
 from mounting: the factory returns the error, and the host decides what a
 failed module means.
 
@@ -30,6 +30,7 @@ failed module means.
 | `OVERLAY_CHAIN_TRACKER_URL` | none | the host's own setting. The module uses it as the header source when `BDNS_HEADERS_URL` is empty and this is an `http` or `https` URL | neither is usable: `BDNS_HEADERS_URL is required` |
 | `BDNS_MAX_BEEF` | `262144` | the largest submission the module reads, in bytes | not a whole number, or below 262144: refused. A larger value admits nothing more: a state token, a leaves piece and a record carrier are each bounded at 196,608 bytes whatever this is ([limits.md](limits.md) section 2) |
 | `BDNS_CHAIN` | none | a chain view an ordered replay reads a chain's first parent from (its chain tree, which no host stores): `woc:main`, `woc:test` or `asset:URL` (a node's asset API), as the renderer's `chain` (section 3.1). Every proof it gives is checked against the header source | another form: refused, `BDNS_CHAIN: ...`. Absent: a host that holds nothing of a chain is not given its first state by replay, and so none after it; a host that holds the first state needs no chain view |
+| `BDNS_NETWORK` | `main` | the network the host follows: `main`, `test`, `regtest` or `teratestnet`. An unmined token's scripts run under that network's activation heights: each output it spends is before Genesis, before Chronicle or after, by the height of the block that mined it. `regtest` and `teratestnet` are Teranode's heights of those names (Genesis 100 and Chronicle 200; Genesis 1 and Chronicle 2) | another value: refused, `BDNS_NETWORK: "..." is not one of main, regtest, teratestnet, test`. Left at `main` on a low-height chain (regtest, a development chain): every output there is before mainnet's Genesis, where a script element is at most 520 bytes, so an unmined token that spends a signed origin state is refused `script` (`element size 601 exceeds max allowed size 520`); a mined one is admitted |
 | `OVERLAY_SYNC_PEERS` | none | the host's own setting, read only to refuse it: entries separated by `;`, each `topic=...` | an entry that names a topic starting `tm_bdns_` is refused. A bdns topic is never synchronized as unspent outputs: a state is admitted only after the state before it and its leaves |
 
 A source that is wrong but answers is not noticed at start. A proof that
@@ -450,7 +451,7 @@ for a network.
 | | `-version` | | print the version and exit |
 | `devhost` | `-headers` | none; required | the header source, in the forms of `headers` in section 2.2 |
 | | `-listen` | `127.0.0.1:8481` | the address to serve on |
-| | `-network` | `regtest` | `main`, `test` or `regtest` |
+| | `-network` | `regtest` | `main`, `test` or `regtest`: the header source's network, and the activation heights an unmined token's scripts run under, as `BDNS_NETWORK` |
 | | `-version` | | print the version and exit |
 
 `devhost` carries every chain it is sent, keeps everything in memory, and

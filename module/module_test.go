@@ -144,11 +144,17 @@ type node struct {
 // it runs the lookup service's restore, as a host does at startup.
 func newNode(t *testing.T, r *zonetest.Rig, st *store, restore bool) *node {
 	t.Helper()
+	return newNodeOn(t, r, st, restore, "")
+}
+
+// newNodeOn is newNode on a host that follows network (BDNS_NETWORK).
+func newNodeOn(t *testing.T, r *zonetest.Rig, st *store, restore bool, network string) *node {
+	t.Helper()
 	if st == nil {
 		st = &store{rows: map[transaction.Outpoint]*bmodule.Output{}}
 	}
 	n := &node{t: t, r: r, h: &fakeHost{}, st: st, clock: start}
-	c := &Config{Zones: [][32]byte{r.Zone}, HeadersURL: "supplied", MaxBEEF: zonerec.DefaultMaxBEEF}
+	c := &Config{Zones: [][32]byte{r.Zone}, HeadersURL: "supplied", MaxBEEF: zonerec.DefaultMaxBEEF, Network: network}
 	touch := func() {
 		if n.m != nil {
 			n.m.LS.States()
@@ -1330,8 +1336,14 @@ func (n *node) txAt(seq uint64) *transaction.Transaction {
 func TestConfig(t *testing.T) {
 	a, b := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
 	c, err := ParseConfig(env(map[string]string{"BDNS_ZONES": " " + b + ", " + a + "," + b + ",", "BDNS_HEADERS_URL": "https://headers.example"}))
-	if err != nil || len(c.Zones) != 2 || hex.EncodeToString(c.Zones[0][:]) != a || c.MaxBEEF != zonerec.DefaultMaxBEEF {
+	if err != nil || len(c.Zones) != 2 || hex.EncodeToString(c.Zones[0][:]) != a || c.MaxBEEF != zonerec.DefaultMaxBEEF || c.Network != "main" {
 		t.Fatalf("%+v %v", c, err)
+	}
+	for _, network := range []string{"main", "test", " regtest ", "teratestnet"} {
+		if c, err := ParseConfig(env(map[string]string{"BDNS_HEADERS_URL": "https://headers.example", "BDNS_NETWORK": network})); err != nil ||
+			c.Network != strings.TrimSpace(network) {
+			t.Fatalf("BDNS_NETWORK %q: %+v %v", network, c, err)
+		}
 	}
 	if c, err := ParseConfig(env(map[string]string{"OVERLAY_CHAIN_TRACKER_URL": "http://headers.example", "BDNS_MAX_BEEF": "1000000"})); err != nil ||
 		c.HeadersURL != "http://headers.example" || c.MaxBEEF != 1000000 || len(c.Zones) != 0 {
@@ -1348,6 +1360,8 @@ func TestConfig(t *testing.T) {
 		{"OVERLAY_CHAIN_TRACKER_URL": "whatsonchain"},
 		{"BDNS_HEADERS_URL": "https://headers.example", "BDNS_MAX_BEEF": "1000"},
 		{"BDNS_HEADERS_URL": "https://headers.example", "BDNS_MAX_BEEF": "many"},
+		{"BDNS_HEADERS_URL": "https://headers.example", "BDNS_NETWORK": "mainnet"},
+		{"BDNS_HEADERS_URL": "https://headers.example", "BDNS_NETWORK": "Regtest"},
 	} {
 		if _, err := ParseConfig(env(bad)); err == nil {
 			t.Fatalf("%v parsed", bad)

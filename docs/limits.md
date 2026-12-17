@@ -229,7 +229,7 @@ clock, or what else the topic holds.
 | `serial` | an origin's serial is not greater than the state before |
 | `recovery` | an origin's `recovery` differs from the state before |
 | `signature` | a field signature is not strict or does not verify under its signer |
-| `script` | an unmined token's input does not unlock the output it spends |
+| `script` | an unmined token's input does not unlock the output it spends, under the activation heights of the host's network (`BDNS_NETWORK`) |
 | `mineable` | a carrier could be mined |
 | `unlock` | a carrier's unlocking script is not one canonical signature |
 | `funding` | a carrier does not spend a funding output of its key, or does not carry its value |
