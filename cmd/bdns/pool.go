@@ -747,7 +747,7 @@ func (h *home) topUpOnce(ctx context.Context, want Depths) (*Split, error) {
 	if total == 0 {
 		return nil, nil
 	}
-	policy := h.feePolicy(ctx)
+	policy := h.paymentFees(ctx)
 	room, err := policy.For(200 + 45*(len(lotKinds)+want.total()))
 	if err != nil {
 		return nil, err

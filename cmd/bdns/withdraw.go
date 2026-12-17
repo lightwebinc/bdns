@@ -195,7 +195,7 @@ func (c *cli) withdraw(ctx context.Context, h *home, w wallet.Interface, url, re
 		}
 	}
 	sort.SliceStable(free, func(i, j int) bool { return free[i].Satoshis > free[j].Satoshis })
-	policy := h.feePolicy(ctx)
+	policy := h.paymentFees(ctx)
 	dust := policy.Dust
 	if dust == 0 {
 		dust = policy.Floor

@@ -429,7 +429,11 @@ coin anywhere else.
 Only free coin is paid: mined wallet coins locked to this home's key.
 The pool's outputs (chain, leaves, attach and host), coins another
 command took, and payments, splits or change not mined yet stay where
-they are. `-sats` under the dust threshold is refused. The withdrawal
+they are. A withdrawal pays the network's rate, at least 20 satoshis (a
+one-coin withdrawal pays 20, not the 100 a token's transaction pays),
+and keeps change of 20 satoshis or more; a `floor` or `dust` in the
+`fee` block stands in their place. `-sats` under that dust threshold is
+refused. The withdrawal
 is recorded in the home with its notice before it is sent, and the
 notice is then copied to `withdrawals/TXID.json`. Then it is handed to
 the wallet (`internalizeAction`). If the wallet does not take it,

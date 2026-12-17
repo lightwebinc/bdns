@@ -662,6 +662,36 @@ func (h *home) feePolicy(ctx context.Context) mint.Fees {
 	return *h.fees
 }
 
+// payFloor is the floor and the dust threshold of a plain payment: a
+// withdrawal, or the split that builds the pool. The network's rate asks
+// about 20 satoshis of a one-input payment, and a P2PKH change output
+// costs about 15 to spend, so change of 20 is worth keeping.
+const payFloor = 20
+
+// paymentFees is the fee policy for a transaction that only moves coin:
+// the policy in force, with its floor and its dust threshold lowered to
+// payFloor where the home's fee block does not set them.
+//
+// Why: the default policy's floor and dust are 100 satoshis, padding for
+// a token's transaction, whose fee coin is sized ahead of signing. A
+// payment's fee is measured on the signed transaction, so the padding is
+// only cost: a one-coin withdrawal paid 100 satoshis where the rate asks
+// about 20, and change under 100 went to the miner. A floor or dust the
+// operator wrote in the fee block is the operator's, and stands.
+func (h *home) paymentFees(ctx context.Context) mint.Fees {
+	f := h.feePolicy(ctx)
+	set := h.cfg.Fee
+	if (set == nil || set.Floor == nil) && f.Floor > payFloor {
+		f.Floor = payFloor
+	}
+	if set == nil || set.Dust == nil {
+		if d := f.Dust; d == 0 || d > payFloor {
+			f.Dust = payFloor
+		}
+	}
+	return f
+}
+
 // height is the chain's height, which says when coinbase coin (a regtest
 // chain's only) may be spent. A chain that does not answer reads as height
 // 0: coinbase is then not spendable.
