@@ -260,9 +260,11 @@ DS moves the guarded name to other servers; a thief of the owner's key
 alone could do so and sign it with the ZSK the same wallet derives. In
 an unsigned zone a cut's NS moves every name under it the same way.
 
-Version 3 protects these and no more. Version 2 protected NS at the apex
-alone: a host before 0.15.1 admits a change of any other NS or DS
-without the guard, so every host is upgraded. Glue, an A or AAAA leaf
+From release 0.15.1 version 3 protects these and no more. Version 2,
+and version 3 in release 0.15.0, protected NS at the apex alone: a host
+before 0.15.1 admits a change of any other NS or DS without the guard,
+so every host is upgraded. This is a stricter admission rule inside
+version 3, not a new version. Glue, an A or AAAA leaf
 of a nameserver under a cut or in the zone, is not protected. More
 protected names would be a later version's, written on the chain, so
 that the check stays a function of the chain alone.
@@ -605,7 +607,8 @@ order, and the first refusal is the result.
 1. A cut cuts every leaf an origin could answer beside it: a leaf of the
    same scope, and any leaf when either scope is empty.
 2. NS leaves at the cut's own name are let through, and so is DS (43) at
-   the cut's own name. DS below the cut is refused.
+   the cut's own name; both are protected (section 5.1). DS below the cut
+   is refused.
 3. An A or AAAA leaf at or below the cut is let through only as glue: a
    record of the cut's NS leaf is a single name part, relative to the
    origin (`form` 0), equal to the leaf's name.
