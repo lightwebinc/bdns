@@ -46,6 +46,8 @@ set out and reports it ([render.md](render.md) section 2).
 | leaves | 1,048,576 | 4,096 |
 | the leaves object | 16 MiB (16,777,216 bytes) | 1 MiB (1,048,576 bytes) |
 | leaves pieces, at 128 KiB (131,072 bytes) a piece | 128 | 8 |
+| a signed origin state's signatures object (spec section 6.1) | | 4 MiB (4,194,304 bytes), in at most 32 pieces of the same form |
+| RRSIGs of one signed set or NSEC record | | 1 to 4, algorithm 14 |
 | origins a record set accepts (`accepts`) | 64 | |
 | the SOA serial an origin carries | | 1 to 4,294,967,295, greater in every state |
 | extensions in a state | 8, each body at most 1,024 bytes | the same |
@@ -231,7 +233,7 @@ clock, or what else the topic holds.
 | `mineable` | a carrier could be mined |
 | `unlock` | a carrier's unlocking script is not one canonical signature |
 | `funding` | a carrier does not spend a funding output of its key, or does not carry its value |
-| `piece` | a leaves piece is not a piece of its object |
+| `piece` | a leaves piece is not a piece of its object, or an origin's object passes 4 MiB |
 
 ### 4.4 Final: the record
 
@@ -245,6 +247,7 @@ clock, or what else the topic holds.
 | `extension` | an extension is malformed |
 | `signed` | a signed origin state's keys 19 to 22 are malformed (a DNSKEY not 100 bytes of flags 256 or 257, protocol 3, algorithm 14; none with flags 257), not present together, or disagree with the `signed` extension (spec section 6.1) |
 | `member`, `finding`, `challenge` | the body of an attached record is not of its form |
+| `soa`, `set`, `nsec`, `rrsig`, `key-tag` | a signatures object is not of its form (spec section 6.1): its SOA, a signed set, an NSEC record, an RRSIG (algorithm 14, the set's type, a 96-byte signature), or a key tag that names no key of the state. The codec's labels: a host does not read the object in this version |
 | `address`, `protocol`, `ca`, `account`, `methods`, `location` | a field of a host record breaks its rule (section 2.3) |
 
 The command holds every record to the same codec before it signs, so a
@@ -317,7 +320,7 @@ Each of these is a to-do or a seam. None has a date.
 
 | Gap | State |
 | --- | --- |
-| DNSSEC | not built. The renderer does not sign, an origin's `signing` field is reserved and must be empty, and no DNSSEC type can be a leaf. `bdns import` leaves RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY out. DS records for a delegated child can be published |
+| DNSSEC | not built past the codec. The codec reads and writes a signed origin state and its signatures object (spec section 6.1), and a host holds the object's pieces; the renderer does not sign or verify, an origin's `signing` field is reserved and must be empty, and no DNSSEC type can be a leaf. `bdns import` leaves RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY out. DS records for a delegated child can be published |
 | a change of owner | the record rules admit a state that names a new owner, signed by the owner before. The `bdns` command has no command that writes one |
 | the recovery key | `-recovery` records the SHA-256 of a key in an origin. A host only checks that it stays the same. Nothing uses it to replace a lost owner key |
 | a lost key | a lost wallet cannot write its chains again, and a lost guard key cannot change a protected name or the guard again. Back both up |

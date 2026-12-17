@@ -22,6 +22,24 @@ until 1.0, a minor release may change the configuration.
   `origin_signed` and `origin_signed_leaves`. Hosts and the renderer do
   not know kind 1 yet, so a signed state still stops its chain there; no
   command writes one.
+- The signatures object of a signed origin state (spec section 6.1),
+  magic `bds` 0x01: the SOA to write, the signed sets and the NSEC
+  records in RFC 4034 canonical order, each with 1 to 4 P-384 RRSIGs,
+  names relative as a leaf's (`zonerec.DecodeSigs`, `Sigs.Encode`).
+  `Origin.CheckSigs` holds it to its state: keys 20 and 21, and every
+  RRSIG's key tag names a key of key 19. New refusal labels `soa`,
+  `set`, `nsec`, `rrsig` and `key-tag`. Golden vectors `signatures` and
+  `origin_signed_sigs`, with real RRSIGs.
+
+### Changed
+
+- An origin's pieces may carry 4,194,304 bytes in 32 pieces, the
+  signatures object's bound beside the leaves object's 1,048,576; an
+  earlier host refuses a piece of an origin's object over 1,048,576
+  bytes (`piece`). A host holds the
+  object's pieces as leaves pieces, and a kept signed state names them,
+  so they stop counting against the 256 pieces no state names
+  (`zonerec.CutSigs`).
 
 ## 0.13.1 - 2026-12-16
 

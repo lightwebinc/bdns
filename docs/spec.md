@@ -12,7 +12,8 @@ and its proofs, then admission (which transactions a host accepts, section
 Every record is a canonical CBOR map with unsigned-integer keys, read with
 bcommon's record rules:
 
-1. At most 16 KiB. A leaves piece (section 12.1) has its own bound.
+1. At most 16 KiB. A leaves piece (section 12.1) and the signatures object
+   (section 6.1) have their own bounds.
 2. Valid CBOR, a definite-length map, unsigned-integer keys.
 3. Key 0 is the record's four-byte magic; the last byte is its version.
 4. Then each defined key in key order: present (or, for a key its table
@@ -47,6 +48,7 @@ anywhere.
 | Attached record | `bda` 0x01 | a carrier (section 12.7) | its writer |
 | Host record | `bdh` 0x01 | a carrier (section 12.7) | the host |
 | Leaves piece (section 12.1) | `bdl` 0x01 | a carrier | its writer |
+| Signatures object (section 6.1) | `bds` 0x01 | leaves pieces | its RRSIGs, by the zone's DNSSEC keys |
 
 A key is a canonical compressed secp256k1 public key, 33 bytes, never the
 `anyone` key. A time is seconds since the Unix epoch, 1 to 2^53 - 1. A
@@ -418,24 +420,57 @@ answer with it, so its own leaves are checked by version 2's C5, and a
 member rule at a cut in a record set is refused there (`cut`): a publisher
 writes the cut and its member rule in the signed origin's own leaves.
 
-**The signatures object** (proposed: its layout and its bound are not
-settled, and no code reads or writes it yet) is a canonical CBOR map, magic
-`bds` 0x01, carried in leaves pieces as a leaves object is (section 12.1),
-whose `data` and `size` are keys 20 and 21:
+**The signatures object** is a record (section 1), magic `bds` 0x01, last
+key 4, read by section 1's rules with a bound of 4,194,304 bytes in place
+of 16 KiB. It travels beside the token, as a leaves object does, cut into
+leaves pieces (section 12.1) whose `data` and `size` are keys 20 and 21.
+The code is `zonerec.DecodeSigs`.
 
-| Key | Field | Rule |
-| --- | --- | --- |
-| 1 | serial | the rendered SOA serial it was made for (section 6): the origin state's `serial` plus the covered state's `seq` |
-| 2 | soa | `[mname, rname, refresh, retry, expire, minimum, ttl]`, names as section 2's absolute names; the renderer writes this SOA and ignores its operator's |
-| 3 | sets | the signed record sets in RFC 4034 canonical order: each `[name, type, rrsigs]`, `rrsigs` 1 to 4 RRSIG RDATA byte strings, each by a key of key 19 |
-| 4 | denial | the NSEC records: each `[name, NSEC RDATA, rrsigs]`, in canonical order |
+| Key | Field | Type | Rule |
+| --- | --- | --- | --- |
+| 1 | serial | unsigned | 1 to 4,294,967,295: the rendered SOA serial it was made for (section 6), the origin state's `serial` plus the covered state's `seq` |
+| 2 | soa | array | `[mname, rname, refresh, retry, expire, minimum, ttl]`: `mname` and `rname` absolute names (section 2); the five numbers unsigned 32-bit, 0 to 4,294,967,295, with their RFC 1035 meaning (label `soa`). The renderer writes this SOA and ignores its operator's |
+| 3 | sets | array | the signed record sets, each `[name, type, rrsigs]`: `name` a relative name (section 2); `type` 1 to 65,535, not RRSIG (46) or NSEC (47) (label `set`); `rrsigs` 1 to 4 RRSIGs (below), distinct, ascending (label `rrsig`). In RFC 4034 canonical order: ascending by the name's prefix (section 4), then by type (label `order`), no two of one name and type (label `duplicate`) |
+| 4 | denial | array | the NSEC records, each `[name, nsec, rrsigs]`: `name` a relative name; `nsec` NSEC RDATA (below) (label `nsec`); `rrsigs` as in `sets`, over type NSEC. Ascending by the name's prefix, one for each name (labels `order`, `duplicate`) |
 
-Open before it is settled: the form of `name` in `sets` and `denial`
-(relative, as a leaf's, or absolute), the ranges of the SOA's numbers, a
-bound on the number of sets, whether a host admits and holds the object's
-pieces (section 12.5), and the object's bound beside section 12.1's
-(an origin's leaves pieces carry at most 1,048,576 bytes in 8 pieces,
-where key 21 allows 4,194,304).
+Names in `sets` and `denial` are relative names, the form of a leaf's
+name: one name codec and one check read both, and the renderer joins the
+zone's domain, as it does for leaves. No bound applies to the number of
+sets or NSEC records beyond the object's bytes. RRSIG is never signed, and
+NSEC records are the denial's, so neither type is a set.
+
+**An RRSIG** is RFC 4034 section 3.1 RDATA: the type covered, which is the
+set's type (NSEC in `denial`); algorithm 14; labels; original TTL;
+expiration; inception; key tag; the signer's name, uncompressed; then the
+96-byte P-384 signature, r then s (RFC 6605). **NSEC RDATA** is RFC 4034
+section 4.1's: the next domain name, uncompressed, then one or more type
+bitmap windows in ascending window order, each of 1 to 32 bytes whose last
+byte is not zero.
+
+**Held to its state** (`zonerec.Origin.CheckSigs`): the object is `sigsize`
+bytes and hashes to `sigs` (label `mismatch`); it decodes as above, with
+its labels; and every RRSIG's key tag (RFC 4034 appendix B) is the tag of a
+key of key 19 (label `key-tag`). These are checks of form. That a signature
+verifies, and that `serial` is the covered state's, are the renderer's
+(below).
+
+**Its bound.** 4,194,304 bytes, in at most 32 pieces: the leaves piece's
+form and cutting (section 12.1), and 4,194,304 / 131,072 is 32. The bound
+sits beside an origin's 1,048,576 bytes in 8 pieces for its leaves object
+because signatures and NSEC records run several times the record bytes
+they cover: about 130 bytes for each P-384 RRSIG, and an NSEC record with
+its own RRSIG for each name. A full 1,048,576-byte zone has to fit. The
+bound is set at its greatest now: raising it later would make older hosts
+refuse new states, whose pieces they would refuse (section 12.1, label
+`piece`).
+
+**Hosting.** A host admits the object's pieces by the leaves piece's rules
+(section 12.2) and holds them as it holds leaves pieces (section 12.5). A
+piece does not say which of its state's objects it carries: an origin's
+piece is held to the greater bound, 4,194,304 bytes. A kept signed state
+names its signatures object as it names its leaves object, so the
+object's pieces stop counting against the pieces no kept state names
+(section 12.2, rule 12).
 
 **What a renderer checks** (render.md): every RRSIG verifies under a key of
 key 19 over the record set it renders for the covered state; the SOA set
@@ -670,7 +705,8 @@ beside anything else. One that claims nothing is refused (`not-bdns`).
 A leaves object is cut every 131,072 bytes into **pieces**, numbered from 0,
 so one object has one cutting: every piece but the last is 131,072 bytes. A
 record set's object is at most 128 pieces and an origin's at most 8. A
-piece is a record, magic `bdl` 0x01, last key 8, read by section 1's rules
+signed origin state's signatures object (section 6.1) is cut the same way
+into pieces of the same form, at most 32. A piece is a record, magic `bdl` 0x01, last key 8, read by section 1's rules
 with a bound of 131,584 bytes in place of 16 KiB.
 
 | Key | Field | Type | Rule |
@@ -679,16 +715,18 @@ with a bound of 131,584 bytes in place of 16 KiB.
 | 2 | genesis | key | the chain's genesis key |
 | 3 | anchor | 36 bytes | the chain's anchor, as section 5's key 5 |
 | 4 | writer | key | who signs the piece |
-| 5 | data | 32 bytes | SHA-256 of the whole leaves object: the state's `data` |
-| 6 | size | unsigned | bytes of the whole leaves object, 1 to 16,777,216: the state's `size` |
+| 5 | data | 32 bytes | SHA-256 of the whole leaves object: the state's `data`; or of the whole signatures object: a signed origin state's `sigs` |
+| 6 | size | unsigned | bytes of the whole object, 1 to 16,777,216: the state's `size`, or `sigsize` |
 | 7 | index | unsigned | which piece, 0 to 127 |
 | 8 | bytes | byte string | 1 to 131,072 bytes: the object from byte `index` x 131,072 |
 
 Then the rules that join keys, in this order: `zone` is the identifier
 `genesis` and `anchor` give, as a record set's or as an origin's (label
 `id`), which also says which chain the piece is of; then (label `piece`)
-`size` is at most 1,048,576 for an origin, `index` is below the number of
-pieces `size` gives, and `bytes` is exactly that piece's length.
+`size` is at most 4,194,304 for an origin (its signatures object's bound,
+the greater of its two objects: a piece does not say which it carries),
+`index` is below the number of pieces `size` gives, and `bytes` is
+exactly that piece's length.
 
 A piece rides a **carrier** (bcommon `carrier.Mint`, as bstore's and bweb's
 carriers): a transaction that is never mined, with exactly one input,
@@ -830,7 +868,8 @@ token's BEEF carrying what they spend.
     who published a wrong piece changes the object.
 12. `full`: the host already holds 256 pieces of this chain that no kept
     state names. A piece of an object a kept state commits to (its `data`
-    and `size`) never counts, and a piece stops counting when its state is
+    and `size`, or a signed origin state's `sigs` and `sigsize`) never
+    counts, and a piece stops counting when its state is
     admitted.
 
 Only a key that may sign the chain's next state fills a host with pieces,
@@ -902,8 +941,11 @@ checks C3 to C7 over what an origin answers: a record set and an origin are
 separate topics, and those are the renderer's checks (section 6). It does
 not check `recovery` beyond its staying the same, or `signing`. Of a
 signed origin state (section 6.1) it checks the form of keys 19 to 22 and
-the signed rule, which are the decoder's; whether it holds the signatures
-object's pieces is not settled (section 6.1).
+the signed rule, which are the decoder's. It admits and holds the pieces of
+the state's signatures object as leaves pieces, and a kept signed state
+names them (rule 12 of section 12.2). A host that does not know kind 1
+holds only the leaves object to the state (section 12.4) and does not read
+the signatures object.
 
 A host never synchronizes a bdns topic as unspent outputs: a state is
 admitted only after the state before it and its pieces, which such a sync

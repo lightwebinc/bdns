@@ -85,7 +85,8 @@ func (p *Piece) Encode() ([]byte, error) {
 // DecodePiece reads a leaves piece: the record rules with its own bound,
 // key by key, then the rules that join keys, in this order: the zone is the
 // identifier the genesis key and the anchor give, as a record set or as an
-// origin (id); then the object is within its chain's bound, the index is
+// origin (id); then the object is within its chain's bound (an origin's
+// MaxSigSize, its greater object), the index is
 // one of its pieces and the bytes are that piece's length (piece).
 func DecodePiece(raw []byte) (*Piece, error) {
 	f, err := record.Decode(raw, MaxPieceRecord, PKLast, MagicPiece)
@@ -123,8 +124,11 @@ func DecodePiece(raw []byte) (*Piece, error) {
 	if p.Chain, ok = ChainOf(p.Zone, p.Genesis, p.AnchorTxid, p.AnchorVout); !ok {
 		return nil, fieldErr(ErrID, PKZone)
 	}
-	if p.Chain == ChainOrigin && p.Size > MaxOriginSize {
-		return nil, fmt.Errorf("%w: an origin's leaves object of %d bytes", ErrPiece, p.Size)
+	// An origin's pieces carry its leaves object, at most MaxOriginSize,
+	// or a signed state's signatures object, at most MaxSigSize: a piece
+	// does not say which, so it is held to the greater.
+	if p.Chain == ChainOrigin && p.Size > MaxSigSize {
+		return nil, fmt.Errorf("%w: an origin's object of %d bytes", ErrPiece, p.Size)
 	}
 	if p.Index >= Pieces(p.Size) || uint64(len(p.Bytes)) != pieceLen(p.Size, p.Index) {
 		return nil, fmt.Errorf("%w: piece %d of %d bytes in an object of %d", ErrPiece, p.Index, len(p.Bytes), p.Size)
@@ -133,14 +137,18 @@ func DecodePiece(raw []byte) (*Piece, error) {
 }
 
 // Cut cuts a leaves object into its pieces for a chain and a writer.
-func Cut(s *State, writer, object []byte) []*Piece {
+func Cut(s *State, writer, object []byte) []*Piece { return cut(s, writer, s.Data(), s.Size(), object) }
+
+// cut cuts object into the pieces of the object of data and size: the
+// object's own, unless a test cuts other bytes under them.
+func cut(s *State, writer []byte, data [32]byte, size uint64, object []byte) []*Piece {
 	a := s.Anchor()
 	n := Pieces(uint64(len(object)))
 	out := make([]*Piece, 0, n)
 	for i := uint64(0); i < n; i++ {
 		end := min((i+1)*MaxPiece, uint64(len(object)))
 		out = append(out, &Piece{Zone: s.ID(), Genesis: s.Genesis(), AnchorTxid: a.Txid, AnchorVout: a.Index, Writer: writer,
-			Data: s.Data(), Size: s.Size(), Index: i, Bytes: object[i*MaxPiece : end]})
+			Data: data, Size: size, Index: i, Bytes: object[i*MaxPiece : end]})
 	}
 	return out
 }

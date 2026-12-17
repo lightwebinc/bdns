@@ -1,6 +1,7 @@
 package zonerec
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -19,10 +20,18 @@ func golden(t *testing.T) map[string]string {
 	s, setObject := recordSet(t)
 	o, ownObject := origin(t)
 	so, signedObject := signedOrigin(t)
+	sso, sigsLeaves, _, sigs := sigsOrigin(t)
+	if !bytes.Equal(sigsLeaves, signedObject) {
+		t.Fatal("origin_signed_sigs has other leaves than origin_signed")
+	}
 	out := map[string]string{
 		// Version 3: a signed origin state (spec section 6.1) and its own
 		// leaves, which delegate www with a member rule at the cut.
-		"origin_signed_leaves":   hex.EncodeToString(signedObject),
+		"origin_signed_leaves": hex.EncodeToString(signedObject),
+		// A signed origin state whose keys 20 and 21 commit to a signatures
+		// object of real P-384 RRSIGs (RFC 6979), and that object. Its leaves
+		// are origin_signed_leaves.
+		"signatures":             hex.EncodeToString(sigs),
 		"record_set_leaves":      hex.EncodeToString(setObject),
 		"record_set_root":        hex.EncodeToString(s.Root[:]),
 		"record_set_id":          hex.EncodeToString(s.ID[:]),
@@ -46,7 +55,7 @@ func golden(t *testing.T) map[string]string {
 		// and are version 1's bytes.
 		"finding": finding(), "challenge": challenge(), "member_rule_grant": grantTwo(t), "member_rule_advert": advertLeaf(t),
 		"record_set_guarded": guardedSet(t), "origin_guarded": guardedOrigin(t),
-		"origin_signed": so,
+		"origin_signed": so, "origin_signed_sigs": sso,
 	} {
 		raw, err := r.Encode()
 		if err != nil {
