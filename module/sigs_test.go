@@ -10,10 +10,10 @@ import (
 )
 
 // A host admits and holds a signed origin state's signatures object's
-// pieces as it holds leaves pieces (spec sections 6.1 and 12.5): up to 4
-// MiB in 32 pieces, counted against the bound of pieces no kept state
+// pieces as it holds leaves pieces (spec sections 6.1 and 12.5): up to 16
+// MiB in 128 pieces, counted against the bound of pieces no kept state
 // names until the state that commits to them is kept, also after a
-// restart. An object over 4 MiB is not an origin's.
+// restart. An object over 16 MiB is no chain's.
 func TestSignaturesPiecesHeld(t *testing.T) {
 	r := zonetest.NewRig(t, zonerec.ChainOrigin)
 	n := newNode(t, r, nil, true)
@@ -54,8 +54,8 @@ func TestSignaturesPiecesHeld(t *testing.T) {
 		t.Fatalf("%d loose pieces before the state", got)
 	}
 	over := zonerec.CutSigs(st, r.Owner.ID, make([]byte, zonerec.MaxSigSize+1))
-	if _, err := over[0].Encode(); zonerec.Reason(err) != "piece" {
-		t.Fatalf("an origin's object over 4 MiB: %v", err)
+	if _, err := over[0].Encode(); zonerec.Reason(err) != "range" {
+		t.Fatalf("an origin's object over 16 MiB: %v", err)
 	}
 
 	n.pieces(st, object, r.Owner)

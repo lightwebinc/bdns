@@ -46,7 +46,7 @@ set out and reports it ([render.md](render.md) section 2).
 | leaves | 1,048,576 | 4,096 |
 | the leaves object | 16 MiB (16,777,216 bytes) | 1 MiB (1,048,576 bytes) |
 | leaves pieces, at 128 KiB (131,072 bytes) a piece | 128 | 8 |
-| a signed origin state's signatures object (spec section 6.1) | | 4 MiB (4,194,304 bytes), in at most 32 pieces of the same form |
+| a signed origin state's signatures object (spec section 6.1) | | 16 MiB (16,777,216 bytes), in at most 128 pieces of the same form: a record set's leaves object's bound |
 | RRSIGs of one signed set or NSEC record | | 1 to 4, algorithm 14 |
 | origins a record set accepts (`accepts`) | 64 | |
 | the SOA serial an origin carries | | 1 to 4,294,967,295, greater in every state |
@@ -233,7 +233,7 @@ clock, or what else the topic holds.
 | `mineable` | a carrier could be mined |
 | `unlock` | a carrier's unlocking script is not one canonical signature |
 | `funding` | a carrier does not spend a funding output of its key, or does not carry its value |
-| `piece` | a leaves piece is not a piece of its object, or an origin's object passes 4 MiB |
+| `piece` | a leaves piece is not a piece of its object; on a version 2 host, also an origin's object over 1 MiB |
 
 ### 4.4 Final: the record
 
@@ -320,7 +320,7 @@ Each of these is a to-do or a seam. None has a date.
 
 | Gap | State |
 | --- | --- |
-| DNSSEC | not built past the codec. The codec reads and writes a signed origin state and its signatures object (spec section 6.1), and a host holds the object's pieces; the renderer does not sign or verify, an origin's `signing` field is reserved and must be empty, and no DNSSEC type can be a leaf. `bdns import` leaves RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY out. DS records for a delegated child can be published |
+| DNSSEC | not built past the codec. The codec reads and writes a signed origin state and its signatures object (spec section 6.1), and a host holds the object's pieces. A signed chain needs every host that carries it on version 3 first: a version 2 host keeps the object's pieces loose, fills its 256 with them and stops the chain (spec section 6.1). The renderer does not sign or verify, an origin's `signing` field is reserved and must be empty, and no DNSSEC type can be a leaf. `bdns import` leaves RRSIG, NSEC, DNSKEY, NSEC3, NSEC3PARAM, CDS and CDNSKEY out. DS records for a delegated child can be published |
 | a change of owner | the record rules admit a state that names a new owner, signed by the owner before. The `bdns` command has no command that writes one |
 | the recovery key | `-recovery` records the SHA-256 of a key in an origin. A host only checks that it stays the same. Nothing uses it to replace a lost owner key |
 | a lost key | a lost wallet cannot write its chains again, and a lost guard key cannot change a protected name or the guard again. Back both up |

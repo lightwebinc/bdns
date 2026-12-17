@@ -392,7 +392,7 @@ above the last key, optional (section 1, "Adding a key"):
 | --- | --- | --- | --- |
 | 19 | dnskeys | array of byte strings, optional | 1 to 4 DNSKEY RDATA (RFC 4034 section 2.1), distinct, ascending: flags 256 or 257, protocol 3, algorithm 14 (ECDSA P-384), a 96-byte key; 100 bytes each. At least one has flag 257 (label `signed`; more than 4, `list`) |
 | 20 | sigs | 32 bytes, optional | SHA-256 of the signatures object (below) |
-| 21 | sigsize | unsigned, optional | bytes of the signatures object, 1 to 4,194,304 |
+| 21 | sigsize | unsigned, optional | bytes of the signatures object, 1 to 16,777,216 |
 | 22 | covers | 36 bytes, optional | the outpoint of the record set state whose answer was signed: txid in hash byte order, then `uint32be(vout)` |
 
 **The signed rule** (label `signed`), the last rule that joins keys
@@ -421,7 +421,7 @@ member rule at a cut in a record set is refused there (`cut`): a publisher
 writes the cut and its member rule in the signed origin's own leaves.
 
 **The signatures object** is a record (section 1), magic `bds` 0x01, last
-key 4, read by section 1's rules with a bound of 4,194,304 bytes in place
+key 4, read by section 1's rules with a bound of 16,777,216 bytes in place
 of 16 KiB. It travels beside the token, as a leaves object does, cut into
 leaves pieces (section 12.1) whose `data` and `size` are keys 20 and 21.
 The code is `zonerec.DecodeSigs`.
@@ -454,23 +454,35 @@ key of key 19 (label `key-tag`). These are checks of form. That a signature
 verifies, and that `serial` is the covered state's, are the renderer's
 (below).
 
-**Its bound.** 4,194,304 bytes, in at most 32 pieces: the leaves piece's
-form and cutting (section 12.1), and 4,194,304 / 131,072 is 32. The bound
-sits beside an origin's 1,048,576 bytes in 8 pieces for its leaves object
-because signatures and NSEC records run several times the record bytes
-they cover: about 130 bytes for each P-384 RRSIG, and an NSEC record with
-its own RRSIG for each name. A full 1,048,576-byte zone has to fit. The
-bound is set at its greatest now: raising it later would make older hosts
-refuse new states, whose pieces they would refuse (section 12.1, label
-`piece`).
+**Its bound.** 16,777,216 bytes, in at most 128 pieces: the leaves
+piece's form and cutting (section 12.1), and 16,777,216 / 131,072 is 128.
+It is a record set's bound for its leaves object, the greatest a piece's
+`size` names (key 6), so a zone's signatures are held to no smaller bound
+than its records. Signatures and NSEC records run several times the
+record bytes they cover: about 130 bytes for each P-384 RRSIG, and an NSEC
+record with its own RRSIG for each name. The bound is set at its greatest
+now: raising it later would make older hosts refuse new states,
+whose pieces they would refuse (section 12.1).
 
 **Hosting.** A host admits the object's pieces by the leaves piece's rules
 (section 12.2) and holds them as it holds leaves pieces (section 12.5). A
 piece does not say which of its state's objects it carries: an origin's
-piece is held to the greater bound, 4,194,304 bytes. A kept signed state
-names its signatures object as it names its leaves object, so the
-object's pieces stop counting against the pieces no kept state names
-(section 12.2, rule 12).
+piece is held to the greater bound, 16,777,216 bytes, a record set's. A
+kept signed state names its signatures object as it names its leaves
+object, so the object's pieces stop counting against the pieces no kept
+state names (section 12.2, rule 12).
+
+**A signed chain needs version 3 hosts.** Every host that carries an
+origin is upgraded to version 3 before a signed state of it is published.
+A version 2 host admits a signed state, as section 12.4 says, and stops
+rendering the chain there, but it does not read keys 20 and 21, so no kept
+state names the signatures object's pieces there. They stay loose on that
+host and count against its 256 (section 12.2, rule 12): after a few signed
+states the host refuses the writer's next pieces (`full`), then the states
+that need them (`no-leaves`), and every later state as `orphan`. A piece of
+an object over 1,048,576 bytes it refuses at once (`piece`). The chain
+stops on that host for good. Nothing on the wire changes for version 2
+hosts; the cure is the upgrade.
 
 **What a renderer checks** (render.md): every RRSIG verifies under a key of
 key 19 over the record set it renders for the covered state; the SOA set
@@ -706,8 +718,9 @@ A leaves object is cut every 131,072 bytes into **pieces**, numbered from 0,
 so one object has one cutting: every piece but the last is 131,072 bytes. A
 record set's object is at most 128 pieces and an origin's at most 8. A
 signed origin state's signatures object (section 6.1) is cut the same way
-into pieces of the same form, at most 32. A piece is a record, magic `bdl` 0x01, last key 8, read by section 1's rules
-with a bound of 131,584 bytes in place of 16 KiB.
+into pieces of the same form, at most 128. A piece is a record, magic
+`bdl` 0x01, last key 8, read by section 1's rules with a bound of 131,584
+bytes in place of 16 KiB.
 
 | Key | Field | Type | Rule |
 | --- | --- | --- | --- |
@@ -723,10 +736,11 @@ with a bound of 131,584 bytes in place of 16 KiB.
 Then the rules that join keys, in this order: `zone` is the identifier
 `genesis` and `anchor` give, as a record set's or as an origin's (label
 `id`), which also says which chain the piece is of; then (label `piece`)
-`size` is at most 4,194,304 for an origin (its signatures object's bound,
-the greater of its two objects: a piece does not say which it carries),
 `index` is below the number of pieces `size` gives, and `bytes` is
-exactly that piece's length.
+exactly that piece's length. An origin's `size` has key 6's bound, as a
+record set's: its greater object, the signatures object, has a record
+set's bound (section 6.1), and a piece does not say which object it
+carries. Version 2 held an origin's `size` to 1,048,576 (`piece`).
 
 A piece rides a **carrier** (bcommon `carrier.Mint`, as bstore's and bweb's
 carriers): a transaction that is never mined, with exactly one input,
@@ -945,7 +959,9 @@ the signed rule, which are the decoder's. It admits and holds the pieces of
 the state's signatures object as leaves pieces, and a kept signed state
 names them (rule 12 of section 12.2). A host that does not know kind 1
 holds only the leaves object to the state (section 12.4) and does not read
-the signatures object.
+the signatures object. A version 2 host names no signatures object, so a
+signed chain stops on it (section 6.1, "A signed chain needs version 3
+hosts").
 
 A host never synchronizes a bdns topic as unspent outputs: a state is
 admitted only after the state before it and its pieces, which such a sync

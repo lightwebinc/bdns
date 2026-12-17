@@ -28,8 +28,8 @@ const ExtSigned = 1
 // Bounds and fields of a signed origin state's keys.
 const (
 	MaxDNSKEYs  = 4
-	MaxSigSize  = 4 << 20 // a signatures object, bytes
-	DNSKEYLen   = 100     // flags, protocol, algorithm, a 96-byte P-384 key
+	MaxSigSize  = MaxSetSize // a signatures object, bytes: a record set's leaves object's bound
+	DNSKEYLen   = 100        // flags, protocol, algorithm, a 96-byte P-384 key
 	FlagsZSK    = 256
 	FlagsKSK    = 257
 	DNSProtocol = 3

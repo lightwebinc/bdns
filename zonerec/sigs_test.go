@@ -317,12 +317,12 @@ func TestSigsRefusals(t *testing.T) {
 
 	// The bound is checked before anything is decoded.
 	if _, err := DecodeSigs(make([]byte, MaxSigSize+1)); Reason(err) != "too-large" {
-		t.Errorf("over 4 MiB: %v", err)
+		t.Errorf("over 16 MiB: %v", err)
 	}
 	huge := clone(t, base)
 	huge.Extra = cbor.Map{{Key: uint64(9), Val: make([]byte, MaxSigSize)}}
 	if _, err := huge.Encode(); Reason(err) != "too-large" {
-		t.Errorf("Encode over 4 MiB: %v", err)
+		t.Errorf("Encode over 16 MiB: %v", err)
 	}
 
 	// Against the state: its bytes, and the key tags.
@@ -366,18 +366,18 @@ func TestSigsRefusals(t *testing.T) {
 	}
 }
 
-// An origin's pieces carry up to 4 MiB in 32 pieces: the signatures
-// object's bound, beside its leaves object's 1 MiB. A record set's bound
-// is unchanged.
+// An origin's pieces carry up to 16 MiB in 128 pieces: the signatures
+// object's bound, a record set's leaves object's, beside the origin's
+// leaves object's 1 MiB. A record set's bound is unchanged.
 func TestSigsPieces(t *testing.T) {
 	o, _ := origin(t)
 	st := &State{Chain: ChainOrigin, Origin: o}
 	big := make([]byte, MaxSigSize)
 	ps := CutSigs(st, o.Owner, big)
-	if len(ps) != MaxSigPieces || MaxSigPieces != 32 {
+	if len(ps) != MaxSigPieces || MaxSigPieces != 128 || MaxSigSize != 16777216 {
 		t.Fatalf("%d pieces", len(ps))
 	}
-	for _, i := range []int{0, 31} {
+	for _, i := range []int{0, 127} {
 		raw, err := ps[i].Encode()
 		if err != nil {
 			t.Fatalf("piece %d: %v", i, err)
@@ -388,11 +388,12 @@ func TestSigsPieces(t *testing.T) {
 		}
 	}
 	over := CutSigs(st, o.Owner, make([]byte, MaxSigSize+1))
-	if _, err := over[32].Encode(); Reason(err) != "piece" {
-		t.Fatalf("an origin's object over 4 MiB: %v", err)
+	// Over the bound, key 6 is out of range, as for a record set's object.
+	if _, err := over[128].Encode(); Reason(err) != "range" {
+		t.Fatalf("an origin's object over 16 MiB: %v", err)
 	}
-	if _, err := over[0].Encode(); Reason(err) != "piece" {
-		t.Fatalf("an origin's object over 4 MiB, piece 0: %v", err)
+	if _, err := over[0].Encode(); Reason(err) != "range" {
+		t.Fatalf("an origin's object over 16 MiB, piece 0: %v", err)
 	}
 	// The fixture's object, cut, joins to the state's keys 20 and 21.
 	so, _, _, raw := sigsOrigin(t)
