@@ -1046,9 +1046,9 @@ line ends in `child`.
 
 **The DS.** The child's server makes its keys; its KSK's DS goes into the
 signed origin's own leaves at the cut (`bdns cut -ds ... <cut> NS...`,
-[command.md](command.md)), and the state is signed as it is written. Until it does, a resolver finds
-the child insecure under a parent with no DS, or bogus under a DS for
-other keys: publish the DS of the key the server signs with before the
+[command.md](command.md)), and the state is signed as it is written.
+Until that DS is published, a resolver finds the child insecure under a
+parent with no DS, or bogus under a DS for other keys: publish the DS of the key the server signs with before the
 child's first members matter. On Knot DNS:
 
 ```sh
