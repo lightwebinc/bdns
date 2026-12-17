@@ -335,8 +335,7 @@ func TestReplaySignedSome(t *testing.T) {
 // Admission does not need the signatures object, so neither does replay:
 // a peer that refuses sigs, or does not hold an object whole, still
 // levels the chain, with a note for each object, and no gap. The objects
-// come with a later walk from a peer that answers them only for states the
-// host lacks: a walk starts at the host's latest state.
+// come with a later walk (TestReplayHealsSigs).
 func TestReplaySignedWithoutSigs(t *testing.T) {
 	r := zonetest.NewRig(t, zonerec.ChainOrigin)
 	w, sigs := signedWorld(t, r)
@@ -382,5 +381,67 @@ func TestReplaySignedWithoutSigs(t *testing.T) {
 	}
 	if c.sigsOf(at(1)) != nil || !bytes.Equal(c.sigsOf(at(2)), sigs[2]) {
 		t.Fatal("the objects the short peer holds whole")
+	}
+}
+
+// A host that kept signed states without their signatures objects, having
+// replayed from a peer that did not answer them, takes them on a later
+// walk from a peer that does (heal), and holds them after a restart. A
+// walk from a peer that does not answer them asks again, and a bounded
+// walk reaches the same.
+func TestReplayHealsSigs(t *testing.T) {
+	for _, bounds := range [][2]int{{0, 0}, {1, 1}, {2, 3}} {
+		r := zonetest.NewRig(t, zonerec.ChainOrigin)
+		w, sigs := signedWorld(t, r)
+		a := w.full(t)
+		b := newNode(t, r, nil, true)
+		b.m.LS.trees = treesOf{r.Tree}
+		refuse := &peer{n: a, refuse: func(q Query) bool { return q.Kind == KindSigs }}
+		replayInto(t, b, refuse, 0, 0)
+		if b.sigsOf(at(1)) != nil || level(t, a, b) != "" {
+			t.Fatalf("bounds %v: before the heal", bounds)
+		}
+		// Asked again of a peer that still refuses: noted, nothing answered.
+		res := replayInto(t, b, refuse, bounds[0], bounds[1])
+		if len(res.kinds) != 0 || res.gaps != 0 || res.refused != 3 {
+			t.Fatalf("bounds %v: from a peer that refuses: %+v", bounds, res)
+		}
+		res = replayInto(t, b, &peer{n: a}, bounds[0], bounds[1])
+		if d := sameSigs(a, b, sigs); d != "" || res.kinds["leaves"] != 5 || res.kinds["token"] != 0 || res.gaps != 0 {
+			t.Fatalf("bounds %v: the heal: %s, replayed %v, gaps %d, notes %v", bounds, d, res.kinds, res.gaps, res.notes)
+		}
+		if again := replayInto(t, b, &peer{n: a}, 0, 0); len(again.kinds) != 0 || again.questions != 5 {
+			t.Fatalf("bounds %v: a walk after the heal: %+v", bounds, again)
+		}
+		if d := sameSigs(a, newNode(t, r, b.st, true), sigs); d != "" {
+			t.Fatalf("bounds %v, after a restart: %s", bounds, d)
+		}
+	}
+}
+
+// A late signatures piece passes rule 10 only while its writer may still
+// write: after the chain passed to another owner, the old owner's pieces
+// of a kept state are refused (writer), noted and not answered.
+func TestReplayHealWriter(t *testing.T) {
+	r := zonetest.NewRig(t, zonerec.ChainOrigin)
+	w := &world{r: r}
+	sigs1 := sigsBytes(400, 11)
+	s0 := w.make(0, r.Owner, r.Owner, zonetest.Leaves(1), lapse, r.Tree, true)
+	st1, o1 := signedState(t, r, 1, r.Owner, zonetest.Leaves(2), lapse, sigs1)
+	s1 := &made{st: st1, object: o1, pieces: append(r.Pieces(st1, o1, r.Owner), sigsPieces(r, st1, sigs1, r.Owner)...)}
+	s1.tx, s1.beef = r.Token(st1, s0.tx, 0, r.Owner, true)
+	w.states = append(w.states, s1)
+	w.make(2, r.Other, r.Owner, zonetest.Leaves(3), lapse, s1.tx, true) // the chain passes to Other
+	a := w.full(t)
+	b := newNode(t, r, nil, true)
+	b.m.LS.trees = treesOf{r.Tree}
+	replayInto(t, b, &peer{n: a, refuse: func(q Query) bool { return q.Kind == KindSigs }}, 0, 0)
+	res := replayInto(t, b, &peer{n: a}, 0, 0)
+	writer := false
+	for _, n := range res.notes {
+		writer = writer || strings.Contains(n, "(writer)")
+	}
+	if len(res.kinds) != 0 || res.gaps != 0 || !writer || b.sigsOf(at(1)) != nil {
+		t.Fatalf("pieces of a past owner: %+v", res)
 	}
 }

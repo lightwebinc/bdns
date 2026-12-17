@@ -407,6 +407,15 @@ signed state as to any other, with C5 as below. The code is
 `zonerec.DecodeOrigin`; `zonerec.Origin.SetDNSSEC` writes the keys and the
 extension together.
 
+**A host's `renderable` is not "safe to serve".** A host of this version
+knows kind 1: it marks a signed state `renderable` when checks C2 to C7
+and the guard check pass, and answers `proof` from the state's leaves
+alone. It does not need, decode or verify the signatures object. So a
+host's `renderable` means the state is admitted for the chain and its
+leaves pass their checks, nothing more. A consumer that serves the zone
+(the renderer) verifies the signatures object itself (below, "What a
+renderer checks") and does not serve a signed state on a host's word.
+
 The decoder holds key 19 to its form only: that a key is a point of P-384
 is the renderer's to find, when an RRSIG does not verify under it.
 
@@ -946,8 +955,9 @@ A host keeps a chain from `seq` 0 with no gap (rule 12), and every piece it
 admits. It reads a piece's bytes from its own storage; while it cannot yet
 (before its index is restored at startup) it keeps in memory only the
 bytes of pieces no kept state names, which is what admitting their state
-needs, and at most 64 MiB of them. Every input that spends an output the topic holds is retained, so
-no admitted output is deleted when something spends it.
+needs, and at most 64 MiB of them. Every input that spends an output the
+topic holds is retained, so no admitted output is deleted when something
+spends it.
 
 A host does not check, at admission, that an origin's `base` is a record
 set it carries, that the record set lists the origin's commitment, or
@@ -962,9 +972,9 @@ the signatures object: rule 14 asks for the leaves object alone, and the
 object's pieces may arrive before the state or after it. The `sigs`
 question (section 13) answers the object once the host holds it whole. A
 host that does not know kind 1 holds only the leaves object to the state
-(section 12.4) and does not read the signatures object. A version 2 host names no signatures object, so a
-signed chain stops on it (section 6.1, "A signed chain needs version 3
-hosts").
+(section 12.4) and does not read the signatures object. A version 2 host
+names no signatures object, so a signed chain stops on it (section 6.1,
+"A signed chain needs version 3 hosts").
 
 A host never synchronizes a bdns topic as unspent outputs: a state is
 admitted only after the state before it and its pieces, which such a sync
@@ -976,7 +986,9 @@ host `log`, `leaves`, `sigs` and the records questions of section 13 for
 what its own host lacks. A signed origin state's signatures pieces are
 taken before its token when the sibling answers them whole; as admission
 does not need them, a sibling that does not answer them whole does not
-stop the chain.
+stop the chain. A later walk asks again for the signatures object of each
+signed state the host keeps without it, and takes the pieces rule 10
+admits then: while their writer may still write the chain's next state.
 
 ### 12.6 Configuration
 
@@ -1076,8 +1088,8 @@ always there.
 | `challenges` | the live challenges, at `name` when it is there |
 | `hosts` | the live host records: of `host` when it is there; with `name`, only those of hosts a live member at `name` names |
 
-`log`, `leaves`, `sigs` and the four records questions are answered as outputs the
-engine hydrates with their BEEF: a records answer is the carriers'
+`log`, `leaves`, `sigs` and the four records questions are answered as
+outputs the engine hydrates with their BEEF: a records answer is the carriers'
 outputs, each carrying its record, which a reader holds to its writer's
 field signature itself. **Live** is the host's clock at or before the
 record's `expiry`. A records answer is in the order of the records' names
@@ -1108,7 +1120,7 @@ digits, a `host` in a question other than `members`, `findings` or
 | `mined` | whether the host knows the token mined (section 12.3) |
 | `height` | its block, when the host knows it |
 | `lapse` | the state's `lapse` |
-| `renderable` | false when the state, or a state before it in the chain, has a critical extension of a kind the host does not know (section 12.4), or when the state itself fails one of checks C2 to C7 (rule 16 of section 12.2) or the guard check (rule 17) |
+| `renderable` | false when the state, or a state before it in the chain, has a critical extension of a kind the host does not know (section 12.4), or when the state itself fails one of checks C2 to C7 (rule 16 of section 12.2) or the guard check (rule 17). For a signed origin state it says nothing of the signatures object, which the host does not verify: it is not "safe to serve" (section 6.1); a server verifies the object itself |
 | `critical` | the kind of the first such extension in the chain, when there is one |
 | `check` | the label of the check of C2 to C7, or `guard`, the state fails, when it fails one and no critical extension stops the chain at or before it. A state that fails a check marks only itself: the next state's answer has no `check` unless it fails one too |
 | `held` | the highest `seq` the host keeps: above `seq` while an unmined state past its `lapse` is not answered |

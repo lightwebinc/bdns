@@ -276,9 +276,12 @@ signed without the guard. `bdns show` exits 5 on a marked latest state.
 
 A state with a critical extension of a kind the host does not know is
 also admitted and marked, and so is every state after it. The one kind
-defined is 1, `signed`, of a signed origin state (spec section 6.1); this
-version's host and renderer do not know it yet, so a signed state stops
-its chain at them, and `bdns` writes none.
+defined is 1, `signed`, of a signed origin state (spec section 6.1). This
+version's host knows it: a signed state is checked as any other and is
+not marked for the extension. A host's `renderable` does not mean the
+signatures were verified (spec section 6.1). This version's renderer does
+not know kind 1 yet, so a signed state stops its chain there, and `bdns`
+writes none.
 
 ### 4.6 Not a verdict
 
