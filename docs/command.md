@@ -897,9 +897,11 @@ bundle it is fetched once a span, or when the DNSKEY set changes.
 Nothing on the wire changes: a bundle's signature is an ordinary RRSIG
 over the DNSKEY set, carried as any other (`bdns sign`, "The keys"). It
 prints, for each domain, when the bundle stops serving: when its last
-signature falls due. A change of the DNSKEY set or of its TTL, a key roll
-for one, leaves the bundle unused; `bdns key bundle` after the change
-makes one over the new set. `bdns keep -sign` warns, at most once an hour,
+signature falls due. A change of the DNSKEY set or of its TTL leaves the
+bundle unused; `bdns key bundle` after the change makes one over the new
+set. A key roll changes the DNSKEY set at each step that signs with the
+KSK, so run `bdns key bundle` after a roll's last step, in the same
+session with the KSK source. `bdns keep -sign` warns, at most once an hour,
 when the bundle is over another set than the one served, or serves less
 than 30 more days.
 
