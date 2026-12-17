@@ -53,6 +53,7 @@ const usage = `bdns <command> [flags]
   set       write one record set (name, TTL, type, records)
   delete    remove a record set, or every record of a name
   import    replace the records with an RFC 1035 master file's
+  cut       delegate a name to a child zone: NS and DS
   grant     grant a name to writers' keys: its member rule
   advert    open a name to bweb adverts: the unprotected mode
   bind      bind a name to a bweb site (_bweb)
@@ -160,6 +161,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.cmdOriginAdd(ctx, args[2:])
 	case "set":
 		return c.cmdSet(ctx, args[1:])
+	case "cut":
+		return c.cmdCut(ctx, args[1:])
 	case "delete":
 		return c.cmdDelete(ctx, args[1:])
 	case "import":

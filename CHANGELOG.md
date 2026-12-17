@@ -44,6 +44,11 @@ until 1.0, a minor release may change the configuration.
   rolls, ZSK by pre-publish and KSK by double DS, one step a run, each
   held to its wait so every resolver's cache still validates; the KSK
   roll prints the DS records to add and to remove at the parent.
+- `bdns cut`: delegates a name to a child zone, its NS and DS records in
+  one state of an origin's own leaves, where a signed origin lets a member
+  rule through at the cut; `-ds` takes DS data or a DS, CDS, DNSKEY or
+  CDNSKEY record, held to RFC 8624's algorithms and digest types 2 and 4;
+  `-drop` removes the delegation and its glue.
 - `bdns keep -sign`: signs a signed origin again when its record set moves
   on or its signatures are due.
 - Every state written to a signed origin's own leaves is signed.

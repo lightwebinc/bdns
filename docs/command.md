@@ -532,6 +532,52 @@ left out, with a note for each type: a renderer writes them. NS records
 at the apex are kept. `$INCLUDE` is not followed, and the records of one
 name and type must share one TTL.
 
+### cut
+
+```text
+bdns cut [-origin ID] [-wait D] [-guard KEY] [-ttl N] [-ds RECORD]... [-digest 2|4] NAME NS...
+bdns cut -drop [-origin ID] [-wait D] [-guard KEY] NAME
+```
+
+Delegates NAME to a child zone: its NS records and its DS records in one
+new state of an origin's own leaves (`-origin`, by default the home's one
+origin), replacing the NS and DS records NAME had. Why the origin's own
+leaves: a record set does not know which origins answer with it, so a
+member rule at a cut is let through only there (spec section 6.1, "At a
+cut"), and the DS that ties the child's keys to the parent's belongs with
+the delegation. Why one command: NS and DS go in the same state, so no
+signed state names the cut without its DS.
+
+| Flag | Meaning |
+| --- | --- |
+| `-ds` | a DS of the child, repeated for more: DS data (`TAG ALG TYPE DIGEST`, the digest in one or more groups of hexadecimal digits) or a whole DS, CDS, DNSKEY or CDNSKEY record of the child's apex. With no `-ds` the delegation is insecure, and says so once the state is written |
+| `-digest` | the digest type of a DS made from a DNSKEY: 2 (SHA-256, the default) or 4 (SHA-384) |
+| `-ttl` | the NS and DS records' TTL, default 3600 |
+| `-drop` | removes NAME's NS and DS, and the glue under it |
+
+A DS is held to what a resolver can use; anything else exits 2:
+
+| Field | Taken |
+| --- | --- |
+| algorithm | 8, 10, 13, 14, 15 or 16, the algorithms RFC 8624 has a signer use or a validator support. Algorithm 0, the RFC 8078 delete form, in any of the four record forms, is refused: a cut with no `-ds` is the insecure delegation. The P-384 rule is for the keys `bdns` makes; a child zone's keys are its operator's |
+| digest type | 2 (SHA-256, 32 bytes) or 4 (SHA-384, 48 bytes), the digest that long. SHA-1 (1) is refused, RFC 8624 |
+| a DNSKEY or CDNSKEY | protocol 3, flags with ZONE and SEP (257), not REVOKE (RFC 5011) |
+
+The apex is no cut (exit 2): its NS records are written with `bdns set`.
+In a signed origin the state is signed as it is written: the DS is signed
+by the ZSK, and the NS and any glue are not. A name the origin answers
+at or under the cut, other than its NS, DS, glue and member rule, is
+refused by check C5 (exit 5), whichever chain it is on.
+
+Glue, an A or AAAA record of an NS target under the cut, is written with
+`bdns set -origin`, and the cut's member rule with `bdns grant -origin`
+after the cut. `-drop` of a cut that still has a member rule exits 2:
+`bdns grant -origin -drop NAME` first, since in a signed origin a member
+rule is let through only at a cut. `-drop` removes every A and AAAA
+record at or under the cut in the origin's own leaves, and names each:
+C5 lets only glue stand there, and without the cut it would be served,
+and signed, as the parent's own data.
+
 ### grant, advert
 
 ```text

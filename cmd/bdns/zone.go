@@ -358,6 +358,9 @@ type target struct {
 	zone, origin, scope *string
 	wait                *time.Duration
 	guard               *string
+	// own is a write to an origin's own leaves only: with no -origin, the
+	// home's one origin.
+	own bool
 }
 
 // targetFlags adds the write flags to fs. A chain-wide write (the guard)
@@ -394,7 +397,13 @@ func (c *cli) write(ctx context.Context, t *target, g *guardChange,
 		}
 	}
 	h.ready(ctx)
-	p, err := h.place(*t.zone, *t.origin, *t.scope)
+	origin := *t.origin
+	if t.own && origin == "" {
+		if origin, _, err = h.resolve("", zonerec.ChainOrigin); err != nil {
+			return err
+		}
+	}
+	p, err := h.place(*t.zone, origin, *t.scope)
 	if err != nil {
 		return err
 	}

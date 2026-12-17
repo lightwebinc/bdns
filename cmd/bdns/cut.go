@@ -1,0 +1,261 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/miekg/dns"
+
+	"github.com/lightwebinc/bdns/internal/present"
+	"github.com/lightwebinc/bdns/zonerec"
+)
+
+const cutSynopsis = `cut [-origin ID] [-wait D] [-guard KEY] [-ttl N] [-ds RECORD]... [-digest 2|4] NAME NS...
+cut -drop [-origin ID] [-wait D] [-guard KEY] NAME
+
+Delegate NAME to a child zone: its NS records and, for a signed child, its
+DS records, in one new state of an origin's own leaves (spec section 6.1,
+"At a cut"). It replaces the NS and DS records NAME had. -ds takes a DS
+record's data ("TAG ALG TYPE DIGEST") or a whole DS, CDS, DNSKEY or CDNSKEY
+record of the child's apex; a DNSKEY gives its DS of digest type -digest
+(2, SHA-256, by default; or 4, SHA-384). With no -ds the delegation is
+insecure. Glue is written with bdns set -origin, and the cut's member rule
+with bdns grant -origin. -drop removes the delegation and its glue.`
+
+// cutAlgorithms are the DNSSEC algorithms a child's DS may name: those RFC
+// 8624 has a signer use or a validator support (RSASHA256, RSASHA512,
+// ECDSAP256SHA256, ECDSAP384SHA384, ED25519, ED448). The P-384 rule is for
+// the keys bdns makes; a child zone is its operator's, and a resolver that
+// cannot validate its algorithm treats it as insecure rather than bogus.
+var cutAlgorithms = map[uint8]bool{dns.RSASHA256: true, dns.RSASHA512: true, dns.ECDSAP256SHA256: true,
+	dns.ECDSAP384SHA384: true, dns.ED25519: true, dns.ED448: true}
+
+// cutDigests are the DS digest types taken, with their digest's length:
+// SHA-256 and SHA-384. SHA-1 (1) is refused, RFC 8624; GOST (3) too.
+var cutDigests = map[uint8]int{dns.SHA256: 32, dns.SHA384: 48}
+
+// cutDS reads one -ds value as DS data in zone file form: the data of a DS
+// record, its digest in one or more groups of hexadecimal digits, or a
+// whole DS, CDS, DNSKEY or CDNSKEY record whose owner is fqdn. A DNSKEY
+// gives its DS of digest type digest.
+func cutDS(v, fqdn string, digest uint8) (string, error) {
+	var ds *dns.DS
+	if f := strings.Fields(v); len(f) >= 4 && !strings.Contains(v, " IN ") && !strings.HasSuffix(f[0], ".") {
+		ds = &dns.DS{Digest: strings.Join(f[3:], "")}
+		var tag, alg, typ uint64
+		for i, x := range []*uint64{&tag, &alg, &typ} {
+			if _, err := fmt.Sscan(f[i], x); err != nil {
+				return "", fmt.Errorf("-ds %q: not DS data (TAG ALG TYPE DIGEST)", v)
+			}
+		}
+		if tag > 65535 || alg > 255 || typ > 255 {
+			return "", fmt.Errorf("-ds %q: not DS data (TAG ALG TYPE DIGEST)", v)
+		}
+		ds.KeyTag, ds.Algorithm, ds.DigestType = uint16(tag), uint8(alg), uint8(typ)
+	} else {
+		rr, err := dns.NewRR(v)
+		if err != nil || rr == nil {
+			return "", fmt.Errorf("-ds %q: neither DS data nor a record", v)
+		}
+		if !strings.EqualFold(rr.Header().Name, fqdn) {
+			return "", fmt.Errorf("-ds %q: a record of %s, not of %s", v, rr.Header().Name, fqdn)
+		}
+		key := func(k *dns.DNSKEY) error {
+			switch {
+			case k.Algorithm == 0:
+				return fmt.Errorf("-ds %q: algorithm 0, the delete form (RFC 8078): cut with no -ds makes the delegation insecure", v)
+			case k.Protocol != 3:
+				return fmt.Errorf("-ds %q: protocol %d, not 3", v, k.Protocol)
+			case k.Flags&dns.REVOKE != 0:
+				return fmt.Errorf("-ds %q: a revoked key (RFC 5011)", v)
+			case k.Flags&dns.ZONE == 0 || k.Flags&dns.SEP == 0:
+				return fmt.Errorf("-ds %q: flags %d: a DS names a key-signing key, flags 257", v, k.Flags)
+			}
+			ds = k.ToDS(digest)
+			if ds == nil {
+				return fmt.Errorf("-ds %q: the DNSKEY gives no DS", v)
+			}
+			return nil
+		}
+		switch x := rr.(type) {
+		case *dns.DS:
+			ds = x
+		case *dns.CDS:
+			ds = &x.DS
+		case *dns.DNSKEY:
+			err = key(x)
+		case *dns.CDNSKEY:
+			err = key(&x.DNSKEY)
+		default:
+			return "", fmt.Errorf("-ds %q: a %s record, not DS, CDS, DNSKEY or CDNSKEY", v, dns.TypeToString[rr.Header().Rrtype])
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if ds.Algorithm == 0 {
+		// RFC 8078: algorithm 0 asks for the DS to go.
+		return "", fmt.Errorf("-ds %q: algorithm 0, the delete form (RFC 8078): cut with no -ds makes the delegation insecure", v)
+	}
+	if !cutAlgorithms[ds.Algorithm] {
+		return "", fmt.Errorf("-ds %q: algorithm %d: a child's DS names 8, 10, 13, 14, 15 or 16 (RFC 8624)", v, ds.Algorithm)
+	}
+	n, ok := cutDigests[ds.DigestType]
+	if !ok {
+		return "", fmt.Errorf("-ds %q: digest type %d: 2 (SHA-256) or 4 (SHA-384)", v, ds.DigestType)
+	}
+	raw, err := hex.DecodeString(ds.Digest)
+	if err != nil || len(raw) != n {
+		return "", fmt.Errorf("-ds %q: digest type %d takes %d bytes of hexadecimal digits", v, ds.DigestType, n)
+	}
+	return fmt.Sprintf("%d %d %d %X", ds.KeyTag, ds.Algorithm, ds.DigestType, raw), nil
+}
+
+// below reports whether name is at or below cut.
+func below(name, cut zonerec.Name) bool {
+	return len(name) >= len(cut) && name[len(name)-len(cut):].Equal(cut)
+}
+
+func (c *cli) cmdCut(ctx context.Context, args []string) error {
+	fs := c.flagSet("cut", cutSynopsis)
+	t := targetFlags(fs, false)
+	t.own = true
+	ttl := fs.Uint64("ttl", 3600, "the TTL of the NS and DS records")
+	drop := fs.Bool("drop", false, "remove NAME's delegation and its glue")
+	digest := fs.Uint("digest", 2, "the digest type of a DS made from a DNSKEY: 2 (SHA-256) or 4 (SHA-384)")
+	var dsArgs []string
+	fs.Func("ds", "a DS record of the child zone, its data or a whole DS, CDS, DNSKEY or CDNSKEY record (repeat for more)", func(v string) error {
+		dsArgs = append(dsArgs, v)
+		return nil
+	})
+	rest, err := fs.parse(args)
+	if err != nil {
+		return err
+	}
+	switch {
+	case *drop && (len(rest) != 1 || len(dsArgs) > 0):
+		return usagef("cut -drop NAME takes no NS and no -ds")
+	case !*drop && len(rest) < 2:
+		return usagef("cut NAME NS...")
+	case *t.zone != "":
+		return usagef("cut writes an origin's own leaves: -origin, not -zone")
+	case *ttl > 1<<31-1:
+		return usagef("-ttl is 0 to 2147483647")
+	case *digest != 2 && *digest != 4:
+		return usagef("-digest is 2 (SHA-256) or 4 (SHA-384)")
+	}
+	// What is said once the state is written, not before a later refusal.
+	var said []string
+	hadGlue := false
+	err = c.write(ctx, t, nil, func(_ *home, p *place, leaves []*zonerec.Leaf) ([]*zonerec.Leaf, bool, error) {
+		name, err := present.Owner(rest[0], p.domain)
+		if err != nil {
+			return nil, false, usagef("%v", err)
+		}
+		if len(name) == 0 {
+			return nil, false, usagef("the apex is no cut: its NS records are written with bdns set")
+		}
+		ttlText := fmt.Sprint(*ttl)
+		var add []*zonerec.Leaf
+		if !*drop {
+			ns, err := present.Leaf(rest[0], ttlText, "NS", rest[1:], p.domain)
+			if err != nil {
+				return nil, false, usagef("%v", err)
+			}
+			add = append(add, ns)
+			if len(dsArgs) > 0 {
+				fqdn := dns.Fqdn(rest[0])
+				if !strings.HasSuffix(rest[0], ".") && p.domain != "" {
+					fqdn = dns.Fqdn(rest[0] + "." + p.domain)
+				}
+				var data []string
+				for _, v := range dsArgs {
+					d, err := cutDS(v, fqdn, uint8(*digest))
+					if err != nil {
+						return nil, false, usagef("%v", err)
+					}
+					data = append(data, d)
+				}
+				ds, err := present.Leaf(rest[0], ttlText, "DS", data, p.domain)
+				if err != nil {
+					return nil, false, usagef("%v", err)
+				}
+				add = append(add, ds)
+			}
+		}
+		var kept, removed, glue []*zonerec.Leaf
+		rule := false
+		for _, l := range leaves {
+			switch {
+			case !below(l.Name, name):
+			case l.Name.Equal(name) && (l.Type == zonerec.TypeNS || l.Type == zonerec.TypeDS):
+				removed = append(removed, l)
+				continue
+			case l.Name.Equal(name) && l.Type == zonerec.TypeMemberRule:
+				rule = true
+			case l.Type == zonerec.TypeA || l.Type == zonerec.TypeAAAA:
+				hadGlue = true
+				if !*drop {
+					break
+				}
+				// Glue: the only A and AAAA C5 lets under a cut. Without
+				// the cut it would be served as the parent's own data.
+				glue = append(glue, l)
+				continue
+			}
+			kept = append(kept, l)
+		}
+		if *drop {
+			switch {
+			case len(removed) == 0:
+				return nil, false, fmt.Errorf("nothing to drop: %s is no cut in this origin's own leaves", rest[0])
+			case rule:
+				return nil, false, usagef("%s has a member rule, which only a cut may hold in a signed origin: bdns grant -origin -drop %s first", rest[0], rest[0])
+			}
+			said = append(said, rest[0]+": delegation removed")
+			for _, l := range glue {
+				said = append(said, fmt.Sprintf("%s: glue %s removed", rest[0], present.TypeName(l.Type)+" "+l.Name.String()))
+			}
+			return kept, true, nil
+		}
+		if len(removed) == len(add) && sameLeaves(removed, add) {
+			return leaves, false, nil
+		}
+		if len(dsArgs) == 0 {
+			said = append(said, rest[0]+": no DS: the child zone is delegated insecure")
+		}
+		return append(kept, add...), true, nil
+	})
+	var e *exitError
+	if err != nil && hadGlue && !*drop && errors.As(err, &e) && e.code == exitCheck && strings.Contains(err.Error(), "C5 (cut)") {
+		// Glue of the cut before that the new NS records do not name.
+		return failf(exitCheck, "%v\n%s has glue that the new NS records may not name: bdns cut -drop %s removes the cut and its glue, then bdns cut writes the new one", err, rest[0], rest[0])
+	}
+	if err != nil {
+		return err
+	}
+	for _, s := range said {
+		c.printf("%s", s)
+	}
+	return nil
+}
+
+// sameLeaves reports whether a and b hold the same leaves, by type.
+func sameLeaves(a, b []*zonerec.Leaf) bool {
+	for _, x := range a {
+		found := false
+		for _, y := range b {
+			if x.Type == y.Type && bytes.Equal(x.Key(), y.Key()) && sameLeaf(x, y) {
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
