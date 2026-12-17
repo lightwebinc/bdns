@@ -371,7 +371,7 @@ none. A home whose `config.json` was lost takes the context its
 ### fund
 
 ```text
-bdns fund [-txid TXID | -beef FILE [-refuse-unmined] | -blocks N | -from H [-to H]]
+bdns fund [-txid TXID | -beef FILE [-refuse-unmined] | -pay S [-wallet URL] | -blocks N | -from H [-to H]]
           [-wait D] [-no-split] [-record-sets N] [-origins N]
           [-leaves-record-set N] [-leaves-origin N] [-fees N] [-attach N] [-host N]
 ```
@@ -385,15 +385,63 @@ the identity, the publisher key, the fund address and the pool.
 | `-txid` | take a mined payment by its txid: fetched with its proof, the proof checked against the headers |
 | `-beef` | take a payment handed over as BEEF, a file or `-` for standard input |
 | `-refuse-unmined` | with `-beef`, take a mined payment only |
+| `-pay S` | ask a BRC-100 wallet to pay `S` satoshis to the fund address, and take the payment it hands back |
+| `-wallet URL` | with `-pay`, the wallet that pays (`json+http://127.0.0.1:PORT`); default the home's `wallet_url` |
 | `-blocks`, `-from`, `-to` | coinbase, only on a regtest chain you run |
 | `-no-split` | take the payment and build nothing |
-| `-wait D` | wait up to `D` for the split's block; exit 3 if it has none by then |
+| `-wait D` | wait up to `D` for the split's block, or for the block of a payment taken before it mined; exit 3 if it has none by then |
 | the depth flags | a depth for this run, in place of the configuration's |
+
+`-pay` replaces paying the address by hand and then `-txid`: the wallet
+asks its user to approve the payment, picks the coins and keeps the
+change, and hands back the payment as BEEF, which is taken as `-beef`
+takes it. A payment taken before its block waits in the pool until it
+mines; `bdns fund`, `bdns pool` and every publishing command collect its
+proof, and the next `bdns fund` builds the pool from it. A wallet that made a payment and did not hand it over
+(one held for review) names its txid: take it with `-txid` once it has
+a block (exit 3).
 
 Run it ahead of time, or in the background with `-wait`. Without `-wait`
 it returns as soon as the split is sent. It prints a note on standard
 error each time: pay the fund address in a transaction that pays no other
 home (section 1).
+
+### withdraw
+
+```text
+bdns withdraw [-wallet URL] [-sats N] [-yes]
+bdns withdraw -redeliver TXID [-wallet URL]
+```
+
+Pays the wallet's free coin back to the home's BRC-100 wallet: the
+home's `wallet_url`, or `-wallet URL`, on this machine (loopback only).
+The payment is BRC-29 to the identity key that wallet answers. withdraw
+takes no address and no key, so a command line cannot send the home's
+coin anywhere else.
+
+| Flag | Meaning |
+| --- | --- |
+| `-sats N` | pay `N` satoshis and keep the change; default every free coin, less the fee |
+| `-yes` | pay; without it, print what would be paid and spend nothing |
+| `-redeliver TXID` | hand an earlier withdrawal to the wallet again; spends nothing |
+| `-wallet URL` | the wallet paid (`json+http://127.0.0.1:PORT` or the wire); default `wallet_url` |
+
+Only free coin is paid: mined wallet coins locked to this home's key.
+The pool's outputs (chain, leaves, attach and host), coins another
+command took, and payments, splits or change not mined yet stay where
+they are. `-sats` under the dust threshold is refused. The withdrawal
+is recorded in the home with its notice before it is sent, and the
+notice is then copied to `withdrawals/TXID.json`. Then it is handed to
+the wallet (`internalizeAction`). If the wallet does not take it,
+nothing is lost: the coin is paid on chain, and `-redeliver` hands it
+over again. `-redeliver` hands over only a withdrawal the home recorded,
+which it sends first if a stopped run did not, or a notice whose
+transaction the chain view shows. A notice the network refused is
+marked so and is never handed over. A withdrawal not yet sent is sent again by `bdns fund`, as a
+split is, and its change enters the wallet once it mines.
+
+Coin paid back to the wallet is the wallet's: once the wallet spends it
+with other coin, the home and the wallet are tied together on chain.
 
 ### pool
 
