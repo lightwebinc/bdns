@@ -10,6 +10,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
 	"github.com/lightwebinc/bcommon/chaincfg"
+	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/jsonwallet"
 	"github.com/lightwebinc/bcommon/walletfund"
 	"github.com/lightwebinc/bcommon/wirewallet"
@@ -58,6 +59,13 @@ func (c *cli) fundFromWallet(ctx context.Context, h *home, url string, sats uint
 	}
 	if err != nil {
 		return err
+	}
+	// A wallet may answer the transaction without its txid: the hints
+	// below name the payment, so it is taken from the BEEF.
+	if (p.Txid == "" || strings.Trim(p.Txid, "0") == "") && len(p.BEEF) > 0 {
+		if _, _, id, perr := guard.ParseBEEF(p.BEEF, guard.DefaultBound); perr == nil && id != nil {
+			p.Txid = id.String()
+		}
 	}
 	res, err := h.view.FundBEEF(ctx, h.fund, h.coin, p.BEEF, false)
 	if err != nil {

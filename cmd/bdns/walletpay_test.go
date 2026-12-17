@@ -28,6 +28,10 @@ type payer struct {
 	coins  []string
 	refuse error
 	asked  int
+	// astray pays its own key instead of the script asked, so the payment
+	// cannot be taken, and noTxid answers it with a zero txid.
+	astray, noTxid bool
+	last           string
 }
 
 func newPayer(t *testing.T, c *testchain.Chain) *payer {
@@ -81,9 +85,13 @@ func (p *payer) CreateAction(_ context.Context, args wallet.CreateActionArgs, _ 
 	tx := transaction.NewTransaction()
 	tx.AddInputFromTx(src, 0, unlock)
 	o := args.Outputs[0]
-	tx.AddOutput(&transaction.TransactionOutput{Satoshis: o.Satoshis, LockingScript: script.NewFromBytes(o.LockingScript)})
 	a, _ := script.NewAddressFromPublicKey(p.key.PubKey(), false)
 	back, _ := p2pkh.Lock(a)
+	to := script.NewFromBytes(o.LockingScript)
+	if p.astray {
+		to = back
+	}
+	tx.AddOutput(&transaction.TransactionOutput{Satoshis: o.Satoshis, LockingScript: to})
 	tx.AddOutput(&transaction.TransactionOutput{Satoshis: src.Outputs[0].Satoshis - o.Satoshis - 1000, LockingScript: back})
 	if err := tx.Sign(); err != nil {
 		return nil, err
@@ -92,7 +100,11 @@ func (p *payer) CreateAction(_ context.Context, args wallet.CreateActionArgs, _ 
 	if err != nil {
 		return nil, err
 	}
-	h, _ := chainhash.NewHashFromHex(tx.TxID().String())
+	p.last = tx.TxID().String()
+	if p.noTxid {
+		return &wallet.CreateActionResult{Tx: beef}, nil
+	}
+	h, _ := chainhash.NewHashFromHex(p.last)
 	return &wallet.CreateActionResult{Txid: *h, Tx: beef}, nil
 }
 
@@ -132,6 +144,14 @@ func TestFundPayFromWallet(t *testing.T) {
 	if got := r.exits(exitUnmined, "fund", "-pay", "1000", "-wallet", url); !strings.Contains(got, "fund -txid "+strings.Repeat("ab", 32)) {
 		t.Fatalf("a payment made and not handed over: %s", got)
 	}
+	// A payment the wallet answers with no txid and that is not taken: the
+	// hint names it, from the BEEF.
+	w.refuse, w.astray, w.noTxid = nil, true, true
+	if got, errw, code := r.run("fund", "-pay", "1000", "-wallet", url); code == 0 || w.last == "" || !strings.Contains(got+errw, "fund -txid "+w.last) {
+		t.Fatalf("a payment with no txid (%s): exit %d\n%s%s", w.last, code, got, errw)
+	}
+	w.astray, w.noTxid = false, false
+
 	// Any other refusal is an error and names no txid.
 	w.refuse = errors.New("insufficient funds: input " + strings.Repeat("cd", 32))
 	out, errw, code := r.run("fund", "-pay", "1000", "-wallet", url)
