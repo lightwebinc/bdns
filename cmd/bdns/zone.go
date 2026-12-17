@@ -437,6 +437,15 @@ func (c *cli) write(ctx context.Context, t *target, g *guardChange,
 	} else {
 		d.origin.Guard = guard
 	}
+	if d.origin != nil && d.origin.Signed() {
+		// Every state of a signed origin is signed: a change of its own
+		// leaves changes what it answers, and keys 19 to 22 copied from
+		// the state before would commit to signatures over the old answer.
+		zonerec.SortLeaves(d.leaves)
+		if err := h.signDraft(ctx, d, signOpts{}); err != nil {
+			return err
+		}
+	}
 	signer, err := h.guardFor(ctx, p, *t.guard, tip.Guard(), before, guard, leaves)
 	if err != nil {
 		return err

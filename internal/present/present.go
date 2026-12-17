@@ -565,6 +565,34 @@ func Records(l *zonerec.Leaf) []string {
 	return out
 }
 
+// RRs are a leaf's records under domain (lower case, no trailing dot) as
+// the DNS library holds them, read from each record's wire bytes and not
+// from text, so what a signer signs is exactly what the leaf holds. A type
+// the library does not know is an RFC 3597 record. It fails for data that
+// does not fit under domain or is not data of its type (render.Fit leaves
+// such a leaf out).
+func RRs(l *zonerec.Leaf, domain string) ([]dns.RR, error) {
+	origin := labels(domain)
+	owner := dns.Fqdn(strings.Join(append(append([]string{}, l.Name...), origin...), "."))
+	out := make([]dns.RR, 0, len(l.Data))
+	for i, d := range l.Data {
+		wire := d.Wire(origin)
+		if wire == nil || len(wire) > 0xffff {
+			return nil, fmt.Errorf("%s %s record %d: a name would pass 255 bytes under %s", l.Name, TypeName(l.Type), i+1, domain)
+		}
+		h := dns.RR_Header{Name: owner, Rrtype: l.Type, Class: dns.ClassINET, Ttl: l.TTL, Rdlength: uint16(len(wire))}
+		rr, off, err := dns.UnpackRRWithHeader(h, wire, 0)
+		if err != nil || off != len(wire) {
+			return nil, fmt.Errorf("%s %s record %d: not data of its type", l.Name, TypeName(l.Type), i+1)
+		}
+		if back, err := rdata(rr); err != nil || !bytes.Equal(back, wire) {
+			return nil, fmt.Errorf("%s %s record %d: not data of its type", l.Name, TypeName(l.Type), i+1)
+		}
+		out = append(out, rr)
+	}
+	return out, nil
+}
+
 // RecordSet is one record set at name built from records as the DNS library
 // holds them, not from text: each record's data is packed to the wire and
 // read into parts, so nothing a value holds can become another field or

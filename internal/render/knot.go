@@ -63,21 +63,9 @@ func MasterFile(z *Zone) (file []byte, noNS bool) {
 	fmt.Fprintf(&b, ";%s%s %s\n", marker, z.Domain, hex.EncodeToString(z.Origin[:]))
 	b.WriteString("; Written by bdns render from the zone's chains. Edits are overwritten.\n")
 	fmt.Fprintf(&b, "$ORIGIN %s.\n", z.Domain)
-	mname, rname := z.SOA.MName, z.SOA.RName
-	ns := apexNS(z)
-	switch {
-	case mname != "":
-		mname += "."
-	case ns != "":
-		mname = ns
-	default:
-		mname = "ns." + z.Domain + "."
-	}
-	if rname == "" {
-		rname = "hostmaster." + z.Domain
-	}
-	fmt.Fprintf(&b, "@ %d IN SOA %s %s. %d %d %d %d %d\n", or(z.SOA.TTL, soaTTL), mname, rname, z.Serial,
-		or(z.SOA.Refresh, soaRefresh), or(z.SOA.Retry, soaRetry), or(z.SOA.Expire, soaExpire), or(z.SOA.Minimum, soaMinimum))
+	soa, noNS := SOAOf(z)
+	fmt.Fprintf(&b, "@ %d IN SOA %s. %s. %d %d %d %d %d\n", soa.TTL, soa.MName, soa.RName, z.Serial,
+		soa.Refresh, soa.Retry, soa.Expire, soa.Minimum)
 	origin := labelsOf(z.Domain)
 	for _, l := range z.Leaves {
 		for _, d := range l.Data {
@@ -88,7 +76,31 @@ func MasterFile(z *Zone) (file []byte, noNS bool) {
 			fmt.Fprintf(&b, "%s %d IN %s %s\n", l.Name, l.TTL, typ, text)
 		}
 	}
-	return b.Bytes(), ns == ""
+	return b.Bytes(), noNS
+}
+
+// SOAOf is the SOA the renderer writes for z, every field filled: mname
+// is the configured one, else the first apex NS record's target, else
+// ns.<domain>; rname the configured one, else hostmaster.<domain>; both
+// full names without the trailing dot. The numbers take their defaults
+// when zero. noNS says the zone has no NS record at its apex. A signer
+// that names no SOA of its own takes this one (bdns sign).
+func SOAOf(z *Zone) (soa SOAConfig, noNS bool) {
+	ns := strings.TrimSuffix(apexNS(z), ".")
+	soa = SOAConfig{MName: strings.TrimSuffix(z.SOA.MName, "."), RName: strings.TrimSuffix(z.SOA.RName, "."),
+		TTL: or(z.SOA.TTL, soaTTL), Refresh: or(z.SOA.Refresh, soaRefresh), Retry: or(z.SOA.Retry, soaRetry),
+		Expire: or(z.SOA.Expire, soaExpire), Minimum: or(z.SOA.Minimum, soaMinimum)}
+	switch {
+	case soa.MName != "":
+	case ns != "":
+		soa.MName = ns
+	default:
+		soa.MName = "ns." + z.Domain
+	}
+	if soa.RName == "" {
+		soa.RName = "hostmaster." + z.Domain
+	}
+	return soa, ns == ""
 }
 
 // CatalogLabel is a member zone's unique label in a catalog zone: the 28

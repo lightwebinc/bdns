@@ -26,8 +26,8 @@ take no lock. A command that finds the home held waits for it, up to
 | --- | --- |
 | `config.json` | the chain view, the settlement leg, the header source, the overlay hosts, the pool's depths |
 | `wallet/` | the identity (`identity.json`) and its coin (`wallet.json`) |
-| `state.json` | the pool of ready outputs, the chains this home writes, and a web host's host record and the records it renews |
-| `objects/` | each state's leaves object, named by its SHA-256 |
+| `state.json` | the pool of ready outputs, the chains this home writes, the DNSSEC keys on record and in use, and a web host's host record and the records it renews |
+| `objects/` | each state's leaves object, and each signed origin state's signatures object, named by its SHA-256 |
 | `pieces/` | the carriers of the latest two states' leaves pieces |
 | `records/` | a web host's: the latest carrier of each record it renews |
 | `lock` | held by the process that has the home open |
@@ -87,6 +87,7 @@ An unknown key is refused.
 | `pool` | the pool's depths, section 3 | section 3 |
 | `rpc_pass_file`, `rpc_user` | the credentials of an `rpc:` leg | none |
 | `settle` | the settlement leg: `arcade:main`, `arcade:test`, `arcade:URL`, `arc:URL`, `rpc:URL` or `tcp:host:port` | the network's public arcade |
+| `signing` | how long the signatures `bdns sign` makes last (section 4, sign): `dnskey_ttl`, `inception_seconds`, `lifetime_seconds`, `refresh_seconds` | 3600, 3600, 4838400 (56 days), 3024000 (35 days) |
 | `wallet_url` | a BRC-100 wallet on this machine that holds the identity: `http://127.0.0.1:PORT` for a service wallet on the wallet wire, `json+http://127.0.0.1:3321` for a desktop wallet application | none: a key file in the home |
 
 A regtest chain has no public services: it names `chain`, `settle` and
@@ -824,7 +825,95 @@ does `-take-lease`: `key ksk` never moves another host's lease. A
 generation already on record from another source exits 1: that source
 alone makes it again. Both commands exit 1 on a `ksk` list in `state.json`
 whose generations are not ascending and distinct, or whose keys are not
-P-384 keys. No command signs a zone yet.
+P-384 keys. `bdns sign` signs with them.
+
+### sign
+
+```text
+bdns sign [-origin ID] [-domain NAME] [-wait D] [-ksk-wallet SRC] [-ksk]
+          [-mname NAME] [-rname NAME] [-soa-ttl N] [-refresh N] [-retry N] [-expire N] [-minimum N]
+```
+
+Signs what an origin answers with its record set's latest state, and
+publishes it as the origin's next state: a **signed origin state** (spec
+section 6.1). Why the publisher signs, and not the server: a server that
+holds no key can then refuse an answer but not forge one. The state
+carries the DNSKEY set (key 19), the SHA-256 and size of the **signatures
+object** (keys 20 and 21), the token of the record set state it covers
+(key 22) and the critical extension `signed`. The object is kept under
+`objects/` and published in pieces after the leaves pieces, each on an
+origin leaves output of the pool.
+
+What is signed is what a renderer writes, read by the renderer's own
+code: what the origin answers, without its member rules, under the
+domain the home keeps for the origin (`-domain` names it when the home
+keeps none). A leaf a renderer would leave out exits 5: it would be
+served unsigned. Then:
+
+| Signed | By |
+| --- | --- |
+| every set the zone is authoritative for, the SOA among them | the ZSK |
+| the DNSKEY set | the KSK |
+| the NSEC chain: one NSEC for each name with a signed set and each cut, in RFC 4034 canonical order; NSEC, not NSEC3, since the names are on the chain anyway | the ZSK |
+| a delegation's NS and its glue | nothing: the child zone's |
+| a delegation's DS | the ZSK |
+
+A name with a member rule answers what the renderer makes at each pass,
+which nobody can sign ahead: in a signed origin it must be the name of a
+cut, whose child zone its members' operators sign (spec section 6.1, "At
+a cut"). A member rule anywhere else exits 5 and signs nothing.
+
+**The keys.** At the first signing the DNSKEY set is ZSK generation 1 and
+the latest KSK on record (`bdns key ksk` first; with none, exit 2), kept
+in `state.json` (`dnssec`). The ZSK is made from the home's wallet at
+each signing. The KSK signs the DNSKEY set at the first signing, when the
+set changed, when its signature has less than `refresh_seconds` left and
+the KSK source is at hand, and with `-ksk`. Otherwise the latest signed
+state's signature over the same set is carried, held to the set and to
+the clock, with a warning once it is due; once it has run out, only the
+KSK signs (exit 2 with no source). The KSK source is `-ksk-wallet`, else
+`ksk_wallet`, else the home's own wallet for a KSK recorded with
+`-hot-ksk`; one that does not give the KSK on record exits 1.
+
+**The SOA** names each field the flags name, else the latest signed
+state's, else what the renderer writes by default: `mname` the first
+apex NS target, `rname` `hostmaster.<domain>`, refresh 3600, retry 600,
+expire 604800, minimum 300, TTL 3600. A signed zone's renderer writes this
+SOA and not its operator's. The serial is the origin state's `serial`
+plus the covered record set state's `seq` (spec section 6), and a signed
+state never names a lower one than the state before it. NSEC records take
+the lesser of the minimum and the SOA's TTL (RFC 9077).
+
+**Lifetimes**, from config.json's `signing` block:
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `lifetime_seconds` | how long a signature is valid from the signing | 4838400 (56 days) |
+| `refresh_seconds` | `bdns keep -sign` signs again when less than this is left | 3024000 (35 days) |
+| `inception_seconds` | how far back a signature's inception is put, for clocks behind | 3600 |
+| `dnskey_ttl` | the DNSKEY set's TTL | 3600 |
+
+The defaults ride out a signer that is off for four weeks: a new
+signature every three weeks while it runs, five weeks of margin when it
+stops. A lab that rolls keys in hours sets, for one, `lifetime_seconds`
+21600 and `refresh_seconds` 14400 (valid 6 hours, signed every 2) and a
+`dnskey_ttl` of 300.
+
+**Every later state of a signed origin is signed.** `set`, `delete`,
+`import`, `grant`, `advert`, `bind` and `guard` on a signed origin's own
+leaves sign the state they write in the same way, carrying the DNSKEY
+set's signature; when it cannot be carried they exit 2 and say so, and
+`bdns sign -ksk-wallet SRC` comes first. A new state of the record set is
+not signed by itself: until the origin's next signed state, a renderer
+answers the state it covers whole. `bdns sign`, or `bdns keep -sign`,
+signs it.
+
+A signed state's record is over 520 bytes. A host runs an unmined
+token's scripts by mainnet's upgrade heights, so on a chain whose heights
+are below mainnet's Genesis upgrade (620,538), a lab's regtest chain for
+one, it refuses the state after a signed state while that state is
+unmined (`script`, exit 7) and takes it mined: `bdns confirm` sends it
+after its block.
 
 ## 5. A web host
 
@@ -945,7 +1034,7 @@ writer.
 ### keep
 
 ```text
-bdns keep [-interval D] [-once]
+bdns keep [-interval D] [-once] [-sign]
 ```
 
 Keeps the home's records alive without a person: a daemon. Each pass,
@@ -966,6 +1055,15 @@ every 30 seconds unless `-interval`:
 | member | 1 hour | 30 minutes |
 | challenge | 10 minutes | 5 minutes |
 | host record | 1 day | 12 hours |
+
+With `-sign`, each pass first signs again each signed origin of the home
+(`bdns sign`) whose record set has a later state than the one it covers,
+or whose ZSK signatures have less than `refresh_seconds` left. The DNSKEY
+set's signature is made again only when the KSK source is at hand
+(`ksk_wallet`, or a KSK from the home's own wallet); otherwise each pass
+warns once it is due. An origin whose latest state waits for its block is
+signed at a later pass. The signing holds the home's lock while its state
+is sent.
 
 A pass holds the home's lock for steps 1 and 2 only, then lets it go
 before it sends, and takes it again for a moment to record which hosts
