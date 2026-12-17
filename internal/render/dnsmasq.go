@@ -101,9 +101,20 @@ func (d *Dnsmasq) Reconcile(zones []ZoneConfig) error {
 // removed.
 var ErrSignedHosts = errors.New("a signed zone is not written to a hosts file: dnsmasq cannot serve its signatures, and validating resolvers would refuse the unsigned answers; use the knot back end for it")
 
+// ErrChildHosts is a child zone given to the dnsmasq back end: its server
+// signs it, and dnsmasq signs nothing. It is not written.
+var ErrChildHosts = errors.New("a child zone of a signed origin is not written to a hosts file: its server signs it, and dnsmasq cannot; use the knot back end for it")
+
 // Render writes the zone's hosts file when it differs from the one there.
-// A signed zone is refused (ErrSignedHosts) and its hosts file removed.
+// A signed zone is refused (ErrSignedHosts) and its hosts file removed; so
+// is a child zone (ErrChildHosts).
 func (d *Dnsmasq) Render(z *Zone) error {
+	if z.Child {
+		if err := d.Remove(z.Domain); err != nil {
+			return errors.Join(ErrChildHosts, err)
+		}
+		return ErrChildHosts
+	}
 	if z.DNSSEC != nil {
 		if err := d.Remove(z.Domain); err != nil {
 			return errors.Join(ErrSignedHosts, err)

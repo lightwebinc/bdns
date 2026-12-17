@@ -3,6 +3,7 @@ package zonesign
 import (
 	"crypto/sha256"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,6 +212,63 @@ func TestMemberRuleOffCut(t *testing.T) {
 	if _, err := Sign(zone(t, ls, ksk, zsk)); !errors.Is(err, ErrMemberRule) {
 		t.Fatalf("%v", err)
 	}
+}
+
+// The binding of a cut's name, _bweb.<cut> TXT, passes the signed C5 (rule
+// 7) and is the child zone's: neither the renderer's Written nor Sign
+// gives it a set in the parent, and the zone validates. Another TXT below
+// the cut is refused.
+func TestCutBinding(t *testing.T) {
+	ksk, zsk := testKey(t, 1, dnskey.KSK, 1), testKey(t, 2, dnskey.ZSK, 1)
+	binding := leaf(t, "_bweb.www", "300", "TXT", `"v=bweb1 site=`+strings.Repeat("b3", 32)+`"`)
+	ls := append(answer(t), binding)
+	zonerec.SortLeaves(ls)
+	if err := zonerec.CheckSignedAnswer(ls); err != nil {
+		t.Fatal(err)
+	}
+	z := zone(t, ls, ksk, zsk)
+	for _, l := range z.Leaves {
+		if l.Name.String() == "_bweb.www" {
+			t.Fatal("Written keeps the binding below the cut")
+		}
+	}
+	// Sign skips it too when it is given it.
+	direct := zone(t, answer(t), ksk, zsk)
+	direct.Leaves = append(append([]*zonerec.Leaf{}, direct.Leaves...), binding)
+	zonerec.SortLeaves(direct.Leaves)
+	for _, z := range []*Zone{z, direct} {
+		s, err := Sign(z)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range s.Sets {
+			if x.Name.String() == "_bweb.www" {
+				t.Fatal("the binding below the cut is signed")
+			}
+		}
+		for _, d := range s.Denial {
+			if d.Name.String() == "_bweb.www" {
+				t.Fatal("the binding below the cut has an NSEC")
+			}
+		}
+	}
+	if err := validate(t, z, mustSign(t, z), now); err != nil {
+		t.Fatal(err)
+	}
+	direct.Leaves = append(direct.Leaves, leaf(t, "x.www", "300", "TXT", `"x"`))
+	zonerec.SortLeaves(direct.Leaves)
+	if _, err := Sign(direct); !errors.Is(err, ErrZone) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func mustSign(t *testing.T, z *Zone) *zonerec.Sigs {
+	t.Helper()
+	s, err := Sign(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 // Without the KSK, the DNSKEY set's signature is carried from an earlier

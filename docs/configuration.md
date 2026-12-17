@@ -380,7 +380,7 @@ section 5).
 | `catalog_zone` | `knot` | `bdns.catalog.invalid` | not a domain, also a configured zone, or set without `catalog`: refused |
 | `reload` | `knot` | `["knotc", "zone-reload"]` | `[]` runs nothing. A command that fails is run again after 1 second, doubling to a minute |
 | `reload_timeout_seconds` | `knot` | `60` | below 0 or above 3600: refused. `0` reads as the default |
-| `catalog_groups` | `knot` | `false` | set without `catalog`: refused. Names each signed zone's catalog group, `bdns-presigned` ([render.md](render.md) section 10) |
+| `catalog_groups` | `knot` | `false` | set without `catalog`: refused. Names each signed zone's catalog group, `bdns-presigned`, and each child zone's, `bdns-child` ([render.md](render.md) section 10) |
 | `hostsdir` | `dnsmasq` | none; required | not an absolute path, or another back end's directory: refused. On a `knot` back end: refused |
 
 ### 3.5 The refusal list

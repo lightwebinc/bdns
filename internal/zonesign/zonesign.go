@@ -183,14 +183,16 @@ func (z *Zone) sets() (signed []*set, cuts map[string][]uint16, names map[string
 	}
 	for _, l := range z.Leaves {
 		// The nearest cut at or above the leaf's name, if any.
-		at, below := false, false
+		at, below, cut := false, false, 0
 		for j := len(l.Name) - 1; j >= 0; j-- {
 			if cuts[string(l.Name[j:].KeyPrefix())] != nil {
-				at, below = j == 0, j > 0
+				at, below, cut = j == 0, j > 0, j
 				break
 			}
 		}
 		switch {
+		case below && l.IsCutBinding(cut):
+			continue // the binding of the cut's name: the child zone's (spec C5 rule 7)
 		case at && l.Type == zonerec.TypeNS:
 			continue // the delegation is the child's to sign
 		case at && l.Type == zonerec.TypeDS:

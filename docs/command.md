@@ -903,12 +903,16 @@ served unsigned. Then:
 | the DNSKEY set | the KSK |
 | the NSEC chain: one NSEC for each name with a signed set and each cut, in RFC 4034 canonical order; NSEC, not NSEC3, since the names are on the chain anyway | the ZSK |
 | a delegation's NS and its glue | nothing: the child zone's |
+| the binding of a cut's name, `_bweb.<cut>` TXT (spec section 8, C5 rule 7) | nothing: the child zone's, which the renderer writes it in |
 | a delegation's DS | the ZSK |
 
 A name with a member rule answers what the renderer makes at each pass,
 which nobody can sign ahead: in a signed origin it must be the name of a
-cut, whose child zone its members' operators sign (spec section 6.1, "At
-a cut"). A member rule anywhere else exits 5 and signs nothing.
+cut, whose child zone the renderer writes and the operator's server signs
+(spec section 6.1, "At a cut"; [render.md](render.md) section 10.1). Its
+binding goes at `_bweb.<cut>`, in the origin's own leaves (`bdns bind
+-origin`); put the DS of the child's KSK at the cut. A member rule
+anywhere else exits 5 and signs nothing.
 
 **The keys.** At the first signing the DNSKEY set is ZSK generation 1 and
 the latest KSK on record (`bdns key ksk` first; with none, exit 2), kept

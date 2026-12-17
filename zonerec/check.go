@@ -143,7 +143,7 @@ func checkLeaves(leaves []*Leaf, merged, signed bool) error {
 	if len(cuts) > 0 {
 		for i, l := range leaves {
 			for j := range l.Name {
-				if !l.underCut(cuts[string(l.Name[j:].appendKey(nil))], j == 0, merged, signed) {
+				if !l.underCut(cuts[string(l.Name[j:].appendKey(nil))], j, merged, signed) {
 					continue
 				}
 				return fmt.Errorf("%w: leaf %d, %s type %d under %s", ErrCut, i, l.Name, l.Type, l.Name[j:])
@@ -164,10 +164,13 @@ func checkLeaves(leaves []*Leaf, merged, signed bool) error {
 }
 
 // underCut reports whether the NS leaves of one name, at or above l's,
-// refuse l. atCut is whether that name is l's own; merged is whether every
-// leaf is of one zone; signed is whether the leaves are a signed origin's,
-// where a member rule at the cut's own name is let through.
-func (l *Leaf) underCut(ns []*Leaf, atCut, merged, signed bool) bool {
+// refuse l. j is how many labels l's name has below that name (0: it is
+// l's own); merged is whether every leaf is of one zone; signed is whether
+// the leaves are a signed origin's, where a member rule at the cut's own
+// name, and the binding one label below it (_bweb.<cut> TXT), are let
+// through: the child zone's (spec section 6.1, "At a cut").
+func (l *Leaf) underCut(ns []*Leaf, j int, merged, signed bool) bool {
+	atCut := j == 0
 	cut, glue := false, false
 	for _, c := range ns {
 		if !merged && !scopesMeet(c.Scope, l.Scope) {
@@ -183,10 +186,20 @@ func (l *Leaf) underCut(ns []*Leaf, atCut, merged, signed bool) bool {
 		return false
 	case atCut && signed && l.Type == TypeMemberRule:
 		return false
+	case signed && l.IsCutBinding(j):
+		return false
 	case (l.Type == TypeA || l.Type == TypeAAAA) && glue:
 		return false
 	}
 	return true
+}
+
+// IsCutBinding reports whether l is the binding of the name j labels above
+// its own, a cut's name: a TXT leaf at _bweb.<cut>, j being 1. In a signed
+// origin C5 lets it through below the cut; it is the child zone's, read by
+// the renderer for the cut's members and never served in the parent.
+func (l *Leaf) IsCutBinding(j int) bool {
+	return j == 1 && l.Type == TypeTXT && len(l.Name) > 1 && l.Name[0] == LabelBinding
 }
 
 // check is the checks of spec section 8 over a state's leaves object:

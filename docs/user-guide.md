@@ -333,6 +333,23 @@ bdns: refused by check C5 (cut): zonerec: a leaf at or below a delegation: leaf 
 The child zone itself is another zone: its owner publishes it, with bdns
 or with any DNS server.
 
+In a signed zone, a name whose addresses are its members' (section 10)
+must be such a delegation, written in the origin's own leaves, with its
+binding beside it at `_bweb.<name>`:
+
+```console
+$ bdns set -origin example.com shop 300 NS ns.shop
+$ bdns set -origin example.com ns.shop 300 A 192.0.2.54
+$ bdns grant -origin example.com shop 02c6...
+$ bdns bind -origin example.com shop SITE
+$ bdns set -origin example.com shop 300 DS "<the DS of the child's key>"
+```
+
+The renderer writes the child zone `shop.example.com` with the members'
+records, and its DNS server signs it with keys of its own; the DS is the
+one that server gives for its key ([render.md](render.md) section 10.1).
+The binding is the child zone's: it is not served or signed in yours.
+
 The NS at the apex names the servers that answer your zone. The apex is
 delegated to them by the parent zone, at your registrar, as for any DNS
 zone. bdns does not do that step.
