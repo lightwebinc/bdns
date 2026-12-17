@@ -23,7 +23,7 @@ until 1.0, a minor release may change the configuration.
   object itself. Admission does not need the
   signatures object. Kind 1 in a record set state, and any other
   critical kind, still stop the chain (`zonerec.HostKnows`,
-  `State.HostStops`). The renderer does not know kind 1 yet.
+  `State.HostStops`).
 - The lookup question `sigs`: a signed origin state's signatures
   object, its pieces in order, as `leaves` answers the leaves object,
   which is unchanged. Ordered replay takes a signed state's signatures
@@ -45,6 +45,19 @@ until 1.0, a minor release may change the configuration.
 - Every state written to a signed origin's own leaves is signed.
 - `internal/zonesign` (the signer) and `internal/dnssectest` (a resolver's
   validation for tests, apart from the signer).
+- The renderer knows kind 1, `signed` (render.md section 10). A signed
+  origin renders only the record set state it covers (key 22): a later
+  record set state waits, never rendered unsigned. The renderer reads the
+  signatures object (`sigs`), holds it to the state, and verifies every
+  RRSIG over the sets it writes, the SOA and DNSKEY sets among them, and
+  the NSEC chain; any failure is the new reason `dnssec`, an object no
+  host answers whole `no-sigs`, and the zone stays as last rendered. The
+  object's SOA is written, the operator's `soa` ignored. The DNSKEY set,
+  RRSIGs and NSEC records are written as signed. New metric
+  `bdns_render_zone_signatures_expire_timestamp_seconds`.
+- Knot back end key `catalog_groups`: a signed zone's catalog member is in
+  group `bdns-presigned`, the Knot DNS template that signs nothing and
+  validates on load (render.md section 10).
 
 ### Changed
 

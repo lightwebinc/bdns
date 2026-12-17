@@ -30,6 +30,9 @@ type Zone struct {
 	// Leaves are what the origin answers, in key order, each fitting
 	// under Domain (Fit).
 	Leaves []*zonerec.Leaf
+	// DNSSEC is a signed zone's DNSSEC records and SOA, written as signed
+	// (VerifySigned); nil for a zone that is not signed.
+	DNSSEC *Signed
 }
 
 // Backend writes zones as one DNS server's configuration. Render and

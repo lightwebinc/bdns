@@ -64,6 +64,12 @@ func MasterFile(z *Zone) (file []byte, noNS bool) {
 	b.WriteString("; Written by bdns render from the zone's chains. Edits are overwritten.\n")
 	fmt.Fprintf(&b, "$ORIGIN %s.\n", z.Domain)
 	soa, noNS := SOAOf(z)
+	if z.DNSSEC != nil {
+		// A signed zone's SOA is its signatures object's (spec section 6.1).
+		a := z.DNSSEC.SOA
+		soa = SOAConfig{MName: strings.Join(a.MName, "."), RName: strings.Join(a.RName, "."), TTL: a.TTL,
+			Refresh: a.Refresh, Retry: a.Retry, Expire: a.Expire, Minimum: a.Minimum}
+	}
 	fmt.Fprintf(&b, "@ %d IN SOA %s. %s. %d %d %d %d %d\n", soa.TTL, soa.MName, soa.RName, z.Serial,
 		soa.Refresh, soa.Retry, soa.Expire, soa.Minimum)
 	origin := labelsOf(z.Domain)
@@ -74,6 +80,18 @@ func MasterFile(z *Zone) (file []byte, noNS bool) {
 				continue // Fit left such a leaf out already
 			}
 			fmt.Fprintf(&b, "%s %d IN %s %s\n", l.Name, l.TTL, typ, text)
+		}
+	}
+	if z.DNSSEC != nil {
+		// The DNSKEY set, the RRSIGs and the NSEC records exactly as signed,
+		// each name in full. VerifySigned read each from its wire bytes.
+		for _, rr := range z.DNSSEC.Records {
+			line, err := signedLine(rr)
+			if err != nil {
+				continue // cannot happen for records read from the wire
+			}
+			b.WriteString(line)
+			b.WriteByte('\n')
 		}
 	}
 	return b.Bytes(), noNS
@@ -112,6 +130,21 @@ func CatalogLabel(origin [32]byte) string { return zonerec.TopicLetters(origin) 
 // zones, by domain: its SOA and NS, which a catalog needs and nobody
 // reads, the version, and one PTR for each member.
 func CatalogFile(name string, serial uint32, members map[string][32]byte) []byte {
+	return CatalogGroups(name, serial, members, nil)
+}
+
+// The catalog groups (RFC 9432 section 4.4.2) a knot back end with
+// catalog_groups names its members with: Knot DNS takes the template of
+// the group's name (docs/render.md section 4).
+const (
+	// GroupPresigned is a signed origin's zone, written with the
+	// publisher's signatures: the server serves them and signs nothing.
+	GroupPresigned = "bdns-presigned"
+)
+
+// CatalogGroups is CatalogFile with a group property for each member that
+// groups names one for, by domain.
+func CatalogGroups(name string, serial uint32, members map[string][32]byte, groups map[string]string) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, ";%scatalog %s\n", marker, name)
 	b.WriteString("; Written by bdns render: the zones it wrote. Edits are overwritten.\n")
@@ -126,6 +159,9 @@ func CatalogFile(name string, serial uint32, members map[string][32]byte) []byte
 	sort.Strings(domains)
 	for _, d := range domains {
 		fmt.Fprintf(&b, "%s.zones 0 IN PTR %s.\n", CatalogLabel(members[d]), d)
+		if g := groups[d]; g != "" {
+			fmt.Fprintf(&b, "group.%s.zones 0 IN TXT \"%s\"\n", CatalogLabel(members[d]), g)
+		}
 	}
 	return b.Bytes()
 }
@@ -159,7 +195,10 @@ type Knot struct {
 	reloaded func(ok bool)
 
 	// members are the zones with a file, by domain: the catalog's content.
+	// groups are their catalog groups, by domain, with catalog_groups.
 	members map[string][32]byte
+	groups  map[string]string
+	grouped bool
 	// gone are the files of withdrawn zones, deleted at Flush once the
 	// catalog no longer lists them.
 	gone  []string
@@ -186,7 +225,8 @@ const (
 
 // NewKnot is a knot back end over c.
 func NewKnot(c BackendConfig, logf func(string, ...any)) *Knot {
-	k := &Knot{dir: c.Dir, logf: logf, run: runCommand, now: time.Now, timeout: reloadTimeout, members: map[string][32]byte{}, noNS: map[string]bool{}}
+	k := &Knot{dir: c.Dir, logf: logf, run: runCommand, now: time.Now, timeout: reloadTimeout, members: map[string][32]byte{}, noNS: map[string]bool{},
+		groups: map[string]string{}, grouped: c.CatalogGroups}
 	if c.Catalog {
 		k.catalog = c.CatalogZone
 	}
@@ -269,6 +309,23 @@ func (k *Knot) Reconcile(zones []ZoneConfig) error {
 			k.members[name] = want[name]
 		}
 	}
+	if k.grouped {
+		// The groups the catalog on disk names stay until a pass renders the
+		// zone again: a zone not rendered keeps its server's template.
+		old, _ := os.ReadFile(k.path(k.catalog))
+		byLabel := map[string]string{}
+		for name, id := range k.members {
+			byLabel[CatalogLabel(id)] = name
+		}
+		for _, line := range strings.Split(string(old), "\n") {
+			f := strings.Fields(line)
+			if len(f) == 5 && f[3] == "TXT" && strings.HasPrefix(f[0], "group.") && strings.HasSuffix(f[0], ".zones") {
+				if name, ok := byLabel[strings.TrimSuffix(strings.TrimPrefix(f[0], "group."), ".zones")]; ok {
+					k.groups[name] = strings.Trim(f[4], `"`)
+				}
+			}
+		}
+	}
 	for _, name := range stale {
 		k.gone = append(k.gone, name)
 		k.dirty = true
@@ -291,6 +348,16 @@ func (k *Knot) Render(z *Zone) error {
 		k.members[z.Domain] = z.Origin
 		changed = true
 	}
+	if k.grouped {
+		group := ""
+		if z.DNSSEC != nil {
+			group = GroupPresigned
+		}
+		if k.groups[z.Domain] != group {
+			k.groups[z.Domain] = group
+			changed = true
+		}
+	}
 	for i, g := range k.gone {
 		if g == z.Domain {
 			k.gone = append(k.gone[:i], k.gone[i+1:]...)
@@ -312,6 +379,7 @@ func (k *Knot) Remove(domain string) error {
 		return nil
 	}
 	delete(k.members, domain)
+	delete(k.groups, domain)
 	delete(k.noNS, domain)
 	if file && !contains(k.gone, domain) {
 		k.gone = append(k.gone, domain)
@@ -343,8 +411,8 @@ func (k *Knot) Flush(ctx context.Context) error {
 		path := k.path(k.catalog)
 		old, _ := os.ReadFile(path)
 		serial := catalogSerial(old)
-		if !bytes.Equal(old, CatalogFile(k.catalog, serial, k.members)) {
-			if _, err := writeFile(path, CatalogFile(k.catalog, serial+1, k.members), ";", "catalog "+k.catalog); err != nil {
+		if !bytes.Equal(old, CatalogGroups(k.catalog, serial, k.members, k.groups)) {
+			if _, err := writeFile(path, CatalogGroups(k.catalog, serial+1, k.members, k.groups), ";", "catalog "+k.catalog); err != nil {
 				return err
 			}
 			k.dirty = true

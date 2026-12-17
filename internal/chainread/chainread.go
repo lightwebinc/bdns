@@ -455,24 +455,9 @@ func (r *Reader) Opened(ctx context.Context, s *Seen) ([]*zonerec.Leaf, *CheckEr
 		return nil, nil, err
 	}
 	what := fmt.Sprintf("the leaves of seq %d", seq)
-	var object []byte
-	for i, o := range outs {
-		tx, err := transaction.NewTransactionFromBEEF(o.Beef)
-		if err != nil || int(o.OutputIndex) >= len(tx.Outputs) || tx.Outputs[o.OutputIndex].LockingScript == nil {
-			return nil, nil, verifyf("%s: piece %d does not parse", what, i)
-		}
-		rec, ok := pushdrop.FirstPush(*tx.Outputs[o.OutputIndex].LockingScript)
-		if !ok {
-			return nil, nil, verifyf("%s: piece %d is not a record", what, i)
-		}
-		p, err := zonerec.DecodePiece(rec)
-		if err != nil {
-			return nil, nil, verifyf("%s: piece %d (%s): %v", what, i, zonerec.Reason(err), err)
-		}
-		if p.Zone != r.Zone || p.Data != s.St.Data() || p.Size != s.St.Size() || p.Index != uint64(i) { //nolint:gosec // a slice index
-			return nil, nil, verifyf("%s: piece %d is not that piece of the state's object", what, i)
-		}
-		object = append(object, p.Bytes...)
+	object, err := joinPieces(outs, r.Zone, s.St.Data(), s.St.Size(), what)
+	if err != nil {
+		return nil, nil, err
 	}
 	l, err := s.St.Check(object)
 	var check *CheckError
@@ -487,6 +472,33 @@ func (r *Reader) Opened(ctx context.Context, s *Seen) ([]*zonerec.Leaf, *CheckEr
 	}
 	r.objects[key] = read{leaves: l, check: check}
 	return l, check, nil
+}
+
+// joinPieces joins the pieces a host answered for one object of zone, of
+// data and size, in index order. A piece that is not that piece of that
+// object is a VerifyError. It does not hold the bytes to data: the state's
+// own check does.
+func joinPieces(outs []lookup.Output, zone, data [32]byte, size uint64, what string) ([]byte, error) {
+	var object []byte
+	for i, o := range outs {
+		tx, err := transaction.NewTransactionFromBEEF(o.Beef)
+		if err != nil || int(o.OutputIndex) >= len(tx.Outputs) || tx.Outputs[o.OutputIndex].LockingScript == nil {
+			return nil, verifyf("%s: piece %d does not parse", what, i)
+		}
+		rec, ok := pushdrop.FirstPush(*tx.Outputs[o.OutputIndex].LockingScript)
+		if !ok {
+			return nil, verifyf("%s: piece %d is not a record", what, i)
+		}
+		p, err := zonerec.DecodePiece(rec)
+		if err != nil {
+			return nil, verifyf("%s: piece %d (%s): %v", what, i, zonerec.Reason(err), err)
+		}
+		if p.Zone != zone || p.Data != data || p.Size != size || p.Index != uint64(i) { //nolint:gosec // a slice index
+			return nil, verifyf("%s: piece %d is not that piece of the state's object", what, i)
+		}
+		object = append(object, p.Bytes...)
+	}
+	return object, nil
 }
 
 // Forget drops the leaves read for every object but those named: a reader
