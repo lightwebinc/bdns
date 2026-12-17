@@ -39,6 +39,8 @@ type KeySet struct {
 	// record (State.KSKs); KSK is the one that signs the DNSKEY set.
 	KSKs []uint64 `json:"ksks"`
 	KSK  uint64   `json:"ksk"`
+	// Roll is a key roll under way (roll.go).
+	Roll *Roll `json:"roll,omitempty"`
 }
 
 func (k *KeySet) check(records []*KSKRecord) error {
@@ -163,6 +165,9 @@ type signOpts struct {
 	// and publishes nothing, since carrying the old signature again would
 	// change nothing a resolver sees.
 	renew bool
+	// keys is the key set to sign with, in place of the home's: a roll's
+	// next step. The home takes it once a state signed with it is recorded.
+	keys *KeySet
 }
 
 // errCarriedDue is a renewal of the DNSKEY set's signature that the KSK
@@ -301,8 +306,12 @@ func (h *home) signDraft(ctx context.Context, d *draft, opts signOpts) error {
 
 	// The keys: the DNSKEY set, the ZSK that signs, and what signs the
 	// DNSKEY set.
-	ks, err := h.keySet()
-	if err != nil {
+	ks := opts.keys
+	if ks == nil {
+		if ks, err = h.keySet(); err != nil {
+			return err
+		}
+	} else if err := ks.check(h.st.KSKs); err != nil {
 		return err
 	}
 	ttl := h.cfg.Signing.dnskeyTTL()
