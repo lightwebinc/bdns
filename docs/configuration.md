@@ -279,7 +279,7 @@ the code.
 | | `-wait` | `0` | wait this long for the latest state to mine; without it the command exits 3 |
 | | `-guard` | `guard` in `config.json` | the guard key for a protected change |
 | `import` | `-domain` | the domain the home keeps | the domain the file is for |
-| `grant` | `-org`, `-hall` | none | a borg organization's identity key and its hall; they go together |
+| `grant` | `-org`, `-hall` | none | a borg organization's origin (72 hexadecimal digits) and its hall; they go together |
 | | `-drop` | off | take keys, or with `-org` the organization, off the grant; with neither, remove the member rule |
 | `bind` | `-ttl` | `300` | the binding's TTL in seconds |
 | | `-drop` | off | remove the binding |

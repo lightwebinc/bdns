@@ -87,13 +87,13 @@ func ruleName(r *zonerec.MemberRule) string {
 }
 
 const grantSynopsis = `grant [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME KEY...
-       grant [flags] -org KEY -hall HALL NAME [KEY...]
-       grant -drop [flags] [-org KEY] NAME [KEY...]
+       grant [flags] -org ORIGIN -hall HALL NAME [KEY...]
+       grant -drop [flags] [-org ORIGIN] NAME [KEY...]
 
 Grant NAME to writers: a member rule (spec section 4.1) whose members the
 renderer answers when a listed key wrote them. The keys are added to the
 grant NAME has. With -org and -hall the grant also admits every writer
-the borg organization of that key and hall grants the permission
+the borg organization [HALL, ORIGIN] grants the permission
 bdns/write/<zone>/<name> (both in full), replacing any organization the
 grant named. -drop takes keys off the grant, with -org the organization
 it names, or with neither removes NAME's member rule, grant or advert. A writer's
@@ -105,30 +105,30 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 	fs := c.flagSet("grant", grantSynopsis)
 	t := targetFlags(fs, true)
 	drop := fs.Bool("drop", false, "take the keys (or with -org the organization) off the grant, or with neither remove the member rule")
-	orgHex := fs.String("org", "", "a borg organization's identity key: admit the writers it grants the name's permission (with -drop: take it off)")
-	hall := fs.String("hall", "", "the hall the organization's chains live in (with -org)")
+	orgHex := fs.String("org", "", "a borg organization's origin, 72 hexadecimal digits: admit the writers it grants the name's permission (with -drop: take it off)")
+	hall := fs.String("hall", "", "the hall the organization's chain lives in (with -org)")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
 	}
 	var org []byte
 	if *orgHex != "" {
-		k, err := parseKeys([]string{*orgHex})
-		if err != nil {
-			return usagef("-org is a borg organization's identity key, 66 hexadecimal digits")
+		o, err := hex.DecodeString(*orgHex)
+		if err != nil || len(o) != zonerec.OriginLen {
+			return usagef("-org is a borg organization's origin, 72 hexadecimal digits (the outpoint its chain began on)")
 		}
-		org = k[0]
+		org = o
 	}
 	switch {
 	case *drop && *hall != "":
-		return usagef("grant -drop -org KEY takes no -hall")
+		return usagef("grant -drop -org ORIGIN takes no -hall")
 	case !*drop && (org == nil) != (*hall == ""):
 		return usagef("-org and -hall go together")
 	case !*drop && org != nil && borgrec.CheckHall(*hall) != nil:
 		return usagef("-hall %q is not a borg hall identifier (<name>_<suffix>, borg docs/spec.md section 10.1)", *hall)
 	}
 	if len(rest) < 1 || !*drop && org == nil && len(rest) < 2 {
-		return usagef("grant NAME KEY..., grant -org KEY -hall HALL NAME [KEY...], or grant -drop [-org KEY] NAME [KEY...]")
+		return usagef("grant NAME KEY..., grant -org ORIGIN -hall HALL NAME [KEY...], or grant -drop [-org ORIGIN] NAME [KEY...]")
 	}
 	keys, err := parseKeys(rest[1:])
 	if err != nil {
@@ -157,7 +157,7 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 			if cur == nil || cur.Rule != zonerec.RuleGrant {
 				return nil, false, fmt.Errorf("nothing to drop: %s has no grant here", at)
 			}
-			if org != nil && !bytes.Equal(cur.Org, org) {
+			if org != nil && !bytes.Equal(cur.Origin, org) {
 				return nil, false, fmt.Errorf("%s does not grant through the organization %s", at, hex.EncodeToString(org))
 			}
 			var left [][]byte
@@ -173,9 +173,9 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 			}
 			next = &zonerec.MemberRule{Rule: zonerec.RuleGrant, Keys: left}
 			if org == nil {
-				next.Org, next.Hall = cur.Org, cur.Hall
+				next.Origin, next.Hall = cur.Origin, cur.Hall
 			}
-			if len(left) == 0 && next.Org == nil {
+			if len(left) == 0 && next.Origin == nil {
 				next = nil
 				c.printf("%s: no key or organization is left, so its member rule is removed: it answers no member", at)
 			} else {
@@ -183,13 +183,13 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 			}
 		default:
 			all := append([][]byte(nil), keys...)
-			next = &zonerec.MemberRule{Rule: zonerec.RuleGrant, Org: org, Hall: *hall}
+			next = &zonerec.MemberRule{Rule: zonerec.RuleGrant, Origin: org, Hall: *hall}
 			if cur != nil && cur.Rule == zonerec.RuleGrant {
 				all = append(all, cur.Keys...)
 				if org == nil {
-					next.Org, next.Hall = cur.Org, cur.Hall
-				} else if cur.Org != nil && (!bytes.Equal(cur.Org, org) || cur.Hall != *hall) {
-					c.printf("%s: the organization %s in %s is replaced", at, hex.EncodeToString(cur.Org), cur.Hall)
+					next.Origin, next.Hall = cur.Origin, cur.Hall
+				} else if cur.Origin != nil && (!bytes.Equal(cur.Origin, org) || cur.Hall != *hall) {
+					c.printf("%s: the organization [%s, %s] is replaced", at, cur.Hall, hex.EncodeToString(cur.Origin))
 				}
 			} else if cur != nil {
 				c.printf("%s: its advert rule becomes a grant", at)
@@ -198,7 +198,7 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 			if len(next.Keys) > zonerec.MaxGrantKeys {
 				return nil, false, usagef("%s: a grant lists at most %d keys, and this is %d", at, zonerec.MaxGrantKeys, len(next.Keys))
 			}
-			if next.Org != nil {
+			if next.Origin != nil {
 				if _, err := zonerec.Permission(p.domain, name); err != nil {
 					return nil, false, usagef("%v", err)
 				}
@@ -211,10 +211,10 @@ func (c *cli) cmdGrant(ctx context.Context, args []string) error {
 
 // grantText says what a grant admits.
 func grantText(r *zonerec.MemberRule) string {
-	if r.Org == nil {
+	if r.Origin == nil {
 		return fmt.Sprintf("grant to %d key(s)", len(r.Keys))
 	}
-	return fmt.Sprintf("grant to %d key(s) and to the writers the organization %s in %s grants", len(r.Keys), hex.EncodeToString(r.Org), r.Hall)
+	return fmt.Sprintf("grant to %d key(s) and to the writers the organization [%s, %s] grants", len(r.Keys), r.Hall, hex.EncodeToString(r.Origin))
 }
 
 // fixedBeside refuses a member rule at a name that has fixed addresses (A,

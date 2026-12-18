@@ -481,7 +481,7 @@ func (r *Renderer) granted(ctx context.Context, domain string, ru rule, writer [
 	if ru.mr.Grants(writer) {
 		return ""
 	}
-	if ru.mr.Org == nil {
+	if ru.mr.Origin == nil {
 		return RefusedNotGranted
 	}
 	// One log key for each outcome at a name, not one for the name: two
@@ -497,13 +497,13 @@ func (r *Renderer) granted(ctx context.Context, domain string, ru rule, writer [
 		r.logOnce(key("reader"), fmt.Sprintf("zone %s: %s grants through a borg organization, and no organization reader is configured (members.org, chain): only its listed keys are answered", domain, ru.name))
 		return RefusedOrgUnread
 	}
-	ok, err := r.Org.Allows(ctx, ru.mr.Hall, ru.mr.Org, writer, perm)
+	ok, err := r.Org.Allows(ctx, ru.mr.Hall, ru.mr.Origin, writer, perm)
 	if ok && errors.Is(err, ErrOrgStale) {
-		r.logOnce(key("stale"), fmt.Sprintf("zone %s: %s: the organization %x in %s could not be read; writers it granted within last_good_seconds stay admitted: %v", domain, ru.name, ru.mr.Org, ru.mr.Hall, firstLine(err)))
+		r.logOnce(key("stale"), fmt.Sprintf("zone %s: %s: the organization [%s, %x] could not be read; writers it granted within last_good_seconds stay admitted: %v", domain, ru.name, ru.mr.Hall, ru.mr.Origin, firstLine(err)))
 		return ""
 	}
 	if err != nil {
-		r.logOnce(key("unread"), fmt.Sprintf("zone %s: %s: the organization %x in %s could not be read, so no member is admitted through it: %v", domain, ru.name, ru.mr.Org, ru.mr.Hall, firstLine(err)))
+		r.logOnce(key("unread"), fmt.Sprintf("zone %s: %s: the organization [%s, %x] could not be read, so no member is admitted through it: %v", domain, ru.name, ru.mr.Hall, ru.mr.Origin, firstLine(err)))
 		return RefusedOrgUnread
 	}
 	r.logOnce(key("stale"), "")

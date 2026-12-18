@@ -406,7 +406,7 @@ those first.
 | Command | Effect |
 | --- | --- |
 | `bdns grant shop KEY...` | members written by these keys may answer `shop` |
-| `bdns grant -org KEY -hall HALL shop` | also the writers a borg organization grants `bdns/write/<domain>/<name>` |
+| `bdns grant -org ORIGIN -hall HALL shop` | also the writers a borg organization grants `bdns/write/<domain>/<name>` |
 | `bdns grant -drop shop KEY...` | take keys off; with none left the rule is removed |
 | `bdns grant -drop shop` | remove the rule: `shop` answers no member |
 | `bdns bind shop SITE` | bind `shop` to a bweb site, 64 hexadecimal digits: `_bweb.shop TXT "v=bweb1 site=<SITE>"` |

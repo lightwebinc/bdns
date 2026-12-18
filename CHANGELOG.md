@@ -3,6 +3,35 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Changed
+
+- borg version 2. A grant naming a borg organization names it
+  `[hall, origin]`: member rule byte 4, the hall's length, the hall, the
+  organization's 36-byte origin, then the keys (spec section 4.1, golden
+  vector `member_rule_grant_org`). Byte 3, which named an organization by
+  its identity key, is retired and refused: a zone holding one must write
+  the grant again with `bdns grant -org ORIGIN -hall HALL`, where `-org`
+  is now the origin, 72 hexadecimal digits.
+- The renderer reads organizations with borg version 2's reader, one for
+  each hall (64 kept, the least recently used given up past that), every
+  host of `members.org.hosts` asked.
+  `members.org.hosts` must name two or more independent hosts: one host
+  could withhold a revoking token unseen. A spend answer carries its
+  spender and proof from `chain`, and every block an answer is as of is
+  checked against `headers`.
+
+### Upgrade
+
+- With `members.org.hosts` set, the configuration is refused unless
+  `headers` serves header fields (a bare URL, an overlay bridge's native
+  routes, does not: use `chaintracks:URL`, `arcade:URL` for bheaderd's
+  chaintracks, `bhs:URL` or `woc:<network>`) and `chain` answers spends
+  from a node (`asset:URL`, or `spend=asset:URL` in a list): each
+  "unspent" is read as of that node's best block. A zone with a byte-3
+  grant must write it again with `bdns grant -org ORIGIN -hall HALL`.
+
 ## 0.16.4 - 2026-12-17
 
 ### Changed

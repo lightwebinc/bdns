@@ -169,11 +169,13 @@ refused by C7.
 | Rule | Byte | Keys after the byte | A member at the name is admitted when |
 | --- | --- | --- | --- |
 | `grant` | 1 | 1 to 64 keys (section 1), 33 bytes each, distinct, ascending | its writer is one of the keys |
-| `grant`, naming an organization | 3 | a borg organization's identity key (33 bytes, section 1), the length of its hall in one byte, the hall identifier (borg docs/spec.md section 10.1, 12 to 42 bytes), then 0 to 64 keys as for byte 1 | its writer is one of the keys, or holds the permission below in the organization now (the renderer's read) |
+| `grant`, naming an organization | 4 | the length of a borg organization's hall in one byte, the hall identifier (borg docs/spec.md, 12 to 42 bytes), the organization's origin (36 bytes: the outpoint its chain began on, a txid in hash byte order then the index as four bytes little endian), then 0 to 64 keys as for byte 1 | its writer is one of the keys, or holds the permission below in the organization now (the renderer's read) |
 | `advert` | 2 | none | it is a live bweb serving advertisement for the site the name is bound to (the renderer's rule) |
 
-Both grant forms are the `grant` rule: byte 3 adds an organization to the
-keys. The permission a writer must hold is the borg permission
+Both grant forms are the `grant` rule: byte 4 adds an organization, named
+`[hall, origin]` as borg version 2 names one, to the keys. Byte 3, which
+named an organization by its identity key (borg version 1), is retired: a
+leaf with it is refused. The permission a writer must hold is the borg permission
 `bdns/write/<domain>/<name>` (borg docs/spec.md section 5A.2), where
 `<domain>` is the zone's domain and `<name>` the rule's owner name in
 full, both in lower case with no final dot; at the apex the two are the
