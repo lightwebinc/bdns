@@ -379,6 +379,11 @@ func TestMemberRuleOrg(t *testing.T) {
 	if _, err := (&MemberRule{Rule: RuleAdvert, Origin: origin, Hall: hall}).Leaf(Name{"www"}, nil); err == nil {
 		t.Fatal("an advert named an organization")
 	}
+	for _, o := range [][]byte{origin[:35], append(append([]byte(nil), origin...), 0)} {
+		if _, err := (&MemberRule{Rule: RuleGrant, Origin: o, Hall: hall}).Leaf(Name{"www"}, nil); !errors.Is(err, ErrMemberRule) {
+			t.Fatalf("an origin of %d bytes: %v", len(o), err)
+		}
+	}
 	raw := func(b []byte) *Leaf {
 		return &Leaf{Name: Name{"www"}, Type: TypeMemberRule, Data: []Data{{Raw(b)}}}
 	}

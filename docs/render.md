@@ -73,9 +73,9 @@ One JSON file. An unknown key is refused.
 | Key | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `hosts` | yes | | the overlay hosts whose lookup service (`ls_bdns`) is asked, in order: the first that answers a chain is read |
-| `headers` | yes | | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL`, `arcade:URL`, `wallet:URL`, or the URL of an overlay bridge. Use the source the host's own module checks against (`BDNS_HEADERS_URL`) |
+| `headers` | yes | | the header source every proof is checked against: `woc:main`, `woc:test`, `chaintracks:URL`, `bhs:URL`, `arcade:URL`, `wallet:URL`, or the URL of an overlay bridge. Use the source the host's own module checks against (`BDNS_HEADERS_URL`). With `members.org`, one that serves header fields: not an overlay bridge's URL (section 5.6) |
 | `network` | no | what the source implies | `main`, `test` or `regtest`: the proof-of-work floor of a source that serves header fields |
-| `chain` | no | none | a chain view (`woc:main`, `woc:test`, `asset:URL`) asked for the proof of a state the host answers without one, and for the transaction of a chain's anchor when a host keeps the first token mined and alone; each proof is checked against `headers`, each transaction against its txid. See section 2. Name it: without it, a chain whose first token a host took mined is not rendered (`verify`) |
+| `chain` | no | none | a chain view (`woc:main`, `woc:test`, `asset:URL`) asked for the proof of a state the host answers without one, and for the transaction of a chain's anchor when a host keeps the first token mined and alone; each proof is checked against `headers`, each transaction against its txid. See section 2. Name it: without it, a chain whose first token a host took mined is not rendered (`verify`). With `members.org`, its spends must come from a node: `asset:URL`, or `spend=asset:URL` in a list (section 5.6) |
 | `engine.url` | no | none | the overlay engine on the same host. Set, the renderer asks it to carry each zone's topics (section 3) |
 | `engine.ask_ttl_seconds` | no | 600 | an ask's lifetime, 10 to 604800; it is sent again at half of it |
 | `zones[].domain` | yes | | the zone's name. An origin does not carry its domain: the operator says it here |
@@ -675,11 +675,25 @@ A grant may name a borg organization (spec section 4.1): it then admits,
 beside its listed keys, every writer the organization grants
 `bdns/write/<domain>/<name>`. The renderer reads that itself, with borg's
 own decision procedure (borg `enforce.Decider`, borg docs/packages.md,
-one for each hall, at most 64): the organization's chain from every host
-of `members.org.hosts`, each answer checked against `headers`, and each
-grant held current by `chain` (a grant is current while its output is
-unspent, so `chain` must answer spends with the spender and its proof:
-`asset:URL` or `woc:...`). A renderer never takes another's word for it.
+one for each hall): the organization's chain from every host of
+`members.org.hosts`, each answer checked against `headers`, and each grant
+held current by `chain`. A renderer never takes another's word for it.
+
+Two sources must serve what the reader needs, and the configuration is
+refused otherwise:
+
+- `headers` serves header fields, so the reader can read a block's hash
+  by height: `chaintracks:URL`, `arcade:URL` (bheaderd's chaintracks),
+  `bhs:URL` or `woc:<network>`. A bare URL (an overlay bridge's native
+  routes) is refused.
+- `chain` answers spends from a node (`asset:URL`, or `spend=asset:URL` in
+  a list such as `woc:main,spend=asset:URL`): a grant is current while its
+  output is unspent, and each "unspent" is read as of that node's best
+  block. WhatsOnChain cannot report the block its spend answer is as of.
+
+A hall takes one of 64 reader slots once a read in it has completed; past
+64, the hall used least recently gives its slot up, and with it what its
+reader remembered.
 
 ```json
 "members": {

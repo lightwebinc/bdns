@@ -56,6 +56,9 @@ func (r *MemberRule) Leaf(name Name, scope []byte) (*Leaf, error) {
 		if r.Rule != RuleGrant || len(r.Hall) > 0xff {
 			return nil, fmt.Errorf("%w: only a grant names an organization", ErrMemberRule)
 		}
+		if len(r.Origin) != OriginLen {
+			return nil, fmt.Errorf("%w: an organization's origin is %d bytes, not %d", ErrMemberRule, OriginLen, len(r.Origin))
+		}
 		b = []byte{grantOrg, byte(len(r.Hall))}
 		b = append(b, r.Hall...)
 		b = append(b, r.Origin...)
@@ -64,10 +67,29 @@ func (r *MemberRule) Leaf(name Name, scope []byte) (*Leaf, error) {
 		b = append(b, k...)
 	}
 	l := &Leaf{Name: name, Type: TypeMemberRule, Data: []Data{{Raw(b)}}, Scope: scope}
-	if _, err := DecodeMemberRule(l); err != nil {
+	got, err := DecodeMemberRule(l)
+	if err != nil {
 		return nil, err
 	}
+	// The bytes read back as the rule written: nothing is dropped or
+	// reordered by the encoding.
+	if !got.equal(r) {
+		return nil, fmt.Errorf("%w: the rule does not read back as written", ErrMemberRule)
+	}
 	return l, nil
+}
+
+// equal reports whether two rules are the same rule.
+func (r *MemberRule) equal(o *MemberRule) bool {
+	if r.Rule != o.Rule || r.Hall != o.Hall || !bytes.Equal(r.Origin, o.Origin) || len(r.Keys) != len(o.Keys) {
+		return false
+	}
+	for i := range r.Keys {
+		if !bytes.Equal(r.Keys[i], o.Keys[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // DecodeMemberRule reads a member rule leaf, refusing (ErrMemberRule) one

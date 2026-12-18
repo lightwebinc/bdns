@@ -101,9 +101,9 @@ func TestMemberNameOrg(t *testing.T) {
 }
 
 // newOrgReader maps the configuration onto borg's Decider, one for each
-// hall: the bounds, the hosts, and no spend source without a chain view,
-// which denies. A short origin, a bad hall and a hall past MaxOrgHalls are
-// refused.
+// hall: the bounds and the hosts. Without a spend source every read fails,
+// and a hall whose read fails takes no slot. A short origin and a bad hall
+// are refused.
 func TestNewOrgReader(t *testing.T) {
 	c := &OrgConfig{Hosts: []string{"http://127.0.0.1:1", "http://127.0.0.2:1"}, AllowSeconds: 30, DenySeconds: 10, TimeoutSeconds: 5}
 	o := newOrgReader(c, 120*time.Second, nil, nil, time.Now)
@@ -113,8 +113,15 @@ func TestNewOrgReader(t *testing.T) {
 	if ok, err := o.Allows(context.Background(), hall, org, []byte{0x02, 1}, perm); ok || err == nil {
 		t.Fatalf("no spend source: %v %v", ok, err)
 	}
-	d := o.halls[hall]
-	if d == nil || d.AllowFor != 30*time.Second || d.DenyFor != 10*time.Second || d.StaleFor != 120*time.Second || len(d.Reader.Hosts) != 2 || d.Reader.Spends != nil || d.Reader.Headers != nil {
+	if len(o.halls) != 0 {
+		t.Fatalf("a failed read took a slot: %d", len(o.halls))
+	}
+	h, kept, err := o.decider(hall)
+	if err != nil || kept {
+		t.Fatalf("decider %v %v", kept, err)
+	}
+	d := h.d
+	if d.AllowFor != 30*time.Second || d.DenyFor != 10*time.Second || d.StaleFor != 120*time.Second || len(d.Reader.Hosts) != 2 || d.Reader.Spends != nil || d.Reader.Headers != nil {
 		t.Fatalf("%+v", d)
 	}
 	if ok, err := o.Allows(context.Background(), hall, org[:35], []byte{0x02, 1}, perm); ok || err == nil {
@@ -123,11 +130,52 @@ func TestNewOrgReader(t *testing.T) {
 	if ok, err := o.Allows(context.Background(), "Not a hall", org, []byte{0x02, 1}, perm); ok || err == nil {
 		t.Fatalf("bad hall: %v %v", ok, err)
 	}
-	for i := len(o.halls); i < MaxOrgHalls; i++ {
-		o.halls[fmt.Sprintf("h%d", i)] = d
+}
+
+// Past MaxOrgHalls the hall used least recently gives its slot up; a hall
+// used again is kept.
+func TestOrgHallsLRU(t *testing.T) {
+	c := &OrgConfig{Hosts: []string{"http://127.0.0.1:1", "http://127.0.0.2:1"}, AllowSeconds: 30, DenySeconds: 10, TimeoutSeconds: 5}
+	o := newOrgReader(c, 0, nil, nil, time.Now)
+	name := func(i int) string { return fmt.Sprintf("hall%c%c_vkqzmtrwxp", 'a'+i/26, 'a'+i%26) }
+	for i := range MaxOrgHalls {
+		h, _, err := o.decider(name(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.keep(name(i), h)
 	}
-	if _, err := o.Allows(context.Background(), "other_hall_vkqzmtrwxp", org, []byte{0x02, 1}, perm); !errors.Is(err, ErrOrgHalls) {
-		t.Fatalf("halls: %v", err)
+	// hall 0 is used again: hall 1 is now the least recent.
+	if _, kept, _ := o.decider(name(0)); !kept {
+		t.Fatal("hall 0 not kept")
+	}
+	h, _, err := o.decider(name(MaxOrgHalls))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.keep(name(MaxOrgHalls), h)
+	if len(o.halls) != MaxOrgHalls || o.halls[name(1)] != nil || o.halls[name(0)] == nil || o.halls[name(MaxOrgHalls)] == nil {
+		t.Fatalf("halls %d, 0 %v, 1 %v", len(o.halls), o.halls[name(0)] != nil, o.halls[name(1)] != nil)
+	}
+}
+
+// An organization is read with a header source that serves header fields
+// and a node's spend view; a native header source and WhatsOnChain's
+// spends are refused at the configuration check.
+func TestCheckOrgSources(t *testing.T) {
+	for name, tc := range map[string]struct {
+		headers, chain string
+		want           error
+	}{
+		"arcade and a node":  {"arcade:http://127.0.0.1:8090", "asset:http://127.0.0.1:1", nil},
+		"woc, node spends":   {"woc:main", "woc:main,spend=asset:http://127.0.0.1:1", nil},
+		"native headers":     {"http://127.0.0.1:8090", "asset:http://127.0.0.1:1", ErrNativeHeaders},
+		"woc spends":         {"woc:main", "woc:main", ErrSpendTip},
+		"a node, woc spends": {"woc:main", "asset:http://127.0.0.1:1,spend=woc:main", ErrSpendTip},
+	} {
+		if err := checkOrgSources(tc.headers, tc.chain); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

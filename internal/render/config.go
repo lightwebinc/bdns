@@ -399,8 +399,13 @@ func (c *Config) check() error {
 	if c.Workers < 1 || c.Workers > 256 || c.ZoneTimeoutSeconds < 1 || c.ZoneTimeoutSeconds > 3600 {
 		return errors.New("workers is from 1 to 256, and zone_timeout_seconds from 1 to 3600")
 	}
-	if len(c.Members.Org.Hosts) > 0 && c.Chain == "" {
-		return errors.New("members: org needs chain: a grant is current only while its output is unspent, and the chain view answers spends")
+	if len(c.Members.Org.Hosts) > 0 {
+		if c.Chain == "" {
+			return errors.New("members: org needs chain: a grant is current only while its output is unspent, and the chain view answers spends")
+		}
+		if err := checkOrgSources(c.Headers, c.Chain); err != nil {
+			return fmt.Errorf("members: org: %w", err)
+		}
 	}
 	if err := c.Members.check(); err != nil {
 		return err
