@@ -667,8 +667,8 @@ and signed, as the parent's own data.
 
 ```text
 bdns grant  [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME KEY...
-bdns grant  [flags] -org KEY -hall HALL NAME [KEY...]
-bdns grant  -drop [flags] [-org KEY] NAME [KEY...]
+bdns grant  [flags] -org ORIGIN -hall HALL NAME [KEY...]
+bdns grant  -drop [flags] [-org ORIGIN] NAME [KEY...]
 bdns advert [-zone ID | -origin ID] [-scope ORIGIN] [-wait D] [-guard KEY] NAME
 ```
 
@@ -681,9 +681,9 @@ sign nothing. Delete them first.
 | Command | Member rule at NAME |
 | --- | --- |
 | `grant NAME KEY...` | `grant`: the keys are added to the ones NAME grants. The renderer answers members whose writer is a listed key |
-| `grant -org KEY -hall HALL NAME [KEY...]` | `grant`, naming a borg organization: the renderer also answers members whose writer the organization grants `bdns/write/<zone>/<name>` (spec section 4.1). It replaces any organization the grant named; listed keys are added as above |
+| `grant -org ORIGIN -hall HALL NAME [KEY...]` | `grant`, naming the borg organization `[HALL, ORIGIN]`: the renderer also answers members whose writer the organization grants `bdns/write/<zone>/<name>` (spec section 4.1). It replaces any organization the grant named; listed keys are added as above |
 | `grant -drop NAME KEY...` | the keys are taken off the grant; with no key and no organization left, the rule is removed |
-| `grant -drop -org KEY NAME` | the organization is taken off the grant; with no key left, the rule is removed |
+| `grant -drop -org ORIGIN NAME` | the organization is taken off the grant; with no key left, the rule is removed |
 | `grant -drop NAME` | the rule is removed, `grant` or `advert`: NAME answers no member |
 | `advert NAME` | `advert`: the live bweb servers that advertise the site NAME is bound to |
 
@@ -691,8 +691,9 @@ With `-org`, the organization grants who may write a member: an admin
 of it grants a web host's writer key the permission, for one name
 (`bdns/write/example.com/www.example.com`) or every name of the zone
 (`bdns/write/example.com/*`), with borg's own commands, and revokes it
-the same way, with no new state of the zone. `-hall` is the hall the
-organization's chains live in. One organization, and one role in it, may
+the same way, with no new state of the zone. `-org` is the
+organization's origin, 72 hexadecimal digits (the outpoint its chain began
+on), and `-hall` the hall its chain lives in. One organization, and one role in it, may
 grant both a bdns name and the bweb site behind it (`bweb/write/<site>`
 and the like): the permissions differ by service.
 

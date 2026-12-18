@@ -53,7 +53,7 @@ func golden(t *testing.T) map[string]string {
 		// Version 2: the finding and challenge kinds, the member rule leaves,
 		// and states that name a guard. record_set and origin above name none
 		// and are version 1's bytes.
-		"finding": finding(), "challenge": challenge(), "member_rule_grant": grantTwo(t), "member_rule_advert": advertLeaf(t),
+		"finding": finding(), "challenge": challenge(), "member_rule_grant": grantTwo(t), "member_rule_grant_org": grantOrgLeaf(t), "member_rule_advert": advertLeaf(t),
 		"record_set_guarded": guardedSet(t), "origin_guarded": guardedOrigin(t),
 		"origin_signed": so, "origin_signed_sigs": sso,
 	} {

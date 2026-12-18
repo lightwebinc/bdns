@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,9 +59,9 @@ func TestMemberNameOrg(t *testing.T) {
 	www := zonerec.Name{"www"}
 	answer := []*zonerec.Leaf{txtLeaf(t, "_bweb.www", fmt.Sprintf(`"v=bweb1 site=%x"`, site))}
 	recs := &records{hosts: map[string]*zonerec.Host{}}
-	org := append([]byte{0x02}, make([]byte, 32)...)
+	org := bytes.Repeat([]byte{0x5a}, zonerec.OriginLen)
 	listed := []byte{0x02, 1}
-	mr := &zonerec.MemberRule{Rule: zonerec.RuleGrant, Keys: [][]byte{listed}, Org: org, Hall: "example_hall_vkqzmtrwxp"}
+	mr := &zonerec.MemberRule{Rule: zonerec.RuleGrant, Keys: [][]byte{listed}, Origin: org, Hall: "example_hall_vkqzmtrwxp"}
 	for i := byte(1); i <= 3; i++ {
 		writer, host := []byte{0x02, i}, []byte{0x03, i}
 		recs.members = append(recs.members, &zonerec.Kept{Names: host,
@@ -99,17 +100,34 @@ func TestMemberNameOrg(t *testing.T) {
 	}
 }
 
-// newOrgReader maps the configuration onto borg's Decider: the bounds, a
-// floor, and no spend source without a chain view, which denies.
+// newOrgReader maps the configuration onto borg's Decider, one for each
+// hall: the bounds, the hosts, and no spend source without a chain view,
+// which denies. A short origin, a bad hall and a hall past MaxOrgHalls are
+// refused.
 func TestNewOrgReader(t *testing.T) {
-	c := &OrgConfig{Hosts: []string{"http://127.0.0.1:1"}, AllowSeconds: 30, DenySeconds: 10, TimeoutSeconds: 5}
-	d := newOrgReader(c, 120*time.Second, nil, nil, time.Now)
-	if d.AllowFor != 30*time.Second || d.DenyFor != 10*time.Second || d.StaleFor != 120*time.Second || d.Reader.Floor == nil || d.Reader.Timeout != 5*time.Second {
+	c := &OrgConfig{Hosts: []string{"http://127.0.0.1:1", "http://127.0.0.2:1"}, AllowSeconds: 30, DenySeconds: 10, TimeoutSeconds: 5}
+	o := newOrgReader(c, 120*time.Second, nil, nil, time.Now)
+	const hall = "example_hall_vkqzmtrwxp"
+	org := bytes.Repeat([]byte{0x5a}, zonerec.OriginLen)
+	perm := "bdns/write/example.com/www.example.com"
+	if ok, err := o.Allows(context.Background(), hall, org, []byte{0x02, 1}, perm); ok || err == nil {
+		t.Fatalf("no spend source: %v %v", ok, err)
+	}
+	d := o.halls[hall]
+	if d == nil || d.AllowFor != 30*time.Second || d.DenyFor != 10*time.Second || d.StaleFor != 120*time.Second || len(d.Reader.Hosts) != 2 || d.Reader.Spends != nil || d.Reader.Headers != nil {
 		t.Fatalf("%+v", d)
 	}
-	org := append([]byte{0x02}, make([]byte, 32)...)
-	if ok, err := d.Allows(context.Background(), "example_hall_vkqzmtrwxp", org, []byte{0x02, 1}, "bdns/write/example.com/www.example.com"); ok || err == nil {
-		t.Fatalf("no spend source: %v %v", ok, err)
+	if ok, err := o.Allows(context.Background(), hall, org[:35], []byte{0x02, 1}, perm); ok || err == nil {
+		t.Fatalf("short origin: %v %v", ok, err)
+	}
+	if ok, err := o.Allows(context.Background(), "Not a hall", org, []byte{0x02, 1}, perm); ok || err == nil {
+		t.Fatalf("bad hall: %v %v", ok, err)
+	}
+	for i := len(o.halls); i < MaxOrgHalls; i++ {
+		o.halls[fmt.Sprintf("h%d", i)] = d
+	}
+	if _, err := o.Allows(context.Background(), "other_hall_vkqzmtrwxp", org, []byte{0x02, 1}, perm); !errors.Is(err, ErrOrgHalls) {
+		t.Fatalf("halls: %v", err)
 	}
 }
 
@@ -119,7 +137,9 @@ func TestOrgConfig(t *testing.T) {
 		ok  bool
 	}{
 		{OrgConfig{}, true},
-		{OrgConfig{Hosts: []string{"http://127.0.0.1:8080/"}}, true},
+		{OrgConfig{Hosts: []string{"http://127.0.0.1:8080/", "http://127.0.0.2:8080"}}, true},
+		{OrgConfig{Hosts: []string{"http://127.0.0.1:8080/"}}, false},
+		{OrgConfig{Hosts: []string{"http://127.0.0.1:8080/", "http://127.0.0.1:8080"}}, false},
 		{OrgConfig{AllowSeconds: 5}, false},
 		{OrgConfig{Hosts: []string{"ftp://x"}}, false},
 		{OrgConfig{Hosts: []string{"http://x"}, AllowSeconds: 61}, false},

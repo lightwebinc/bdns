@@ -44,6 +44,20 @@ func grantTwo(t testing.TB) *Leaf {
 	return l
 }
 
+// grantOrgLeaf is a grant naming a borg organization by [hall, origin],
+// with one key.
+func grantOrgLeaf(t testing.TB) *Leaf {
+	origin := make([]byte, OriginLen)
+	for i := range origin {
+		origin[i] = byte(i)
+	}
+	l, err := (&MemberRule{Rule: RuleGrant, Keys: [][]byte{key33(2)}, Hall: "example_hall_vkqzmtrwxp", Origin: origin}).Leaf(Name{"www"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
 func advertLeaf(t testing.TB) *Leaf {
 	l, err := (&MemberRule{Rule: RuleAdvert}).Leaf(Name{"site"}, b32(originID))
 	if err != nil {
@@ -341,49 +355,56 @@ func TestProtected(t *testing.T) {
 	}
 }
 
-// A grant naming an organization: round trips with no key and with keys,
-// and is refused with a bad key, a bad hall, a hall past the bytes, or keys
-// out of order; only a grant names one.
+// A grant naming an organization by [hall, origin]: round trips with no key
+// and with keys, and is refused with a bad hall, a hall past the bytes, a
+// short origin, or keys out of order; only a grant names one. The version 1
+// form (byte 3, an organization's identity key) is refused.
 func TestMemberRuleOrg(t *testing.T) {
-	org := key33(5)
+	origin := bytes.Repeat([]byte{0x5a}, OriginLen)
 	const hall = "example_hall_vkqzmtrwxp"
 	for _, keys := range [][][]byte{nil, {key33(4), key33(3)}} {
-		mr := &MemberRule{Rule: RuleGrant, Keys: keys, Org: org, Hall: hall}
+		mr := &MemberRule{Rule: RuleGrant, Keys: keys, Origin: origin, Hall: hall}
 		l, err := mr.Leaf(Name{"www"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got, err := DecodeMemberRule(l)
-		if err != nil || got.Rule != RuleGrant || !bytes.Equal(got.Org, org) || got.Hall != hall || len(got.Keys) != len(keys) {
+		if err != nil || got.Rule != RuleGrant || !bytes.Equal(got.Origin, origin) || got.Hall != hall || len(got.Keys) != len(keys) {
 			t.Fatalf("%v %+v", err, got)
 		}
 		if l.Data[0][0].Bytes[0] != grantOrg {
 			t.Fatalf("byte %d", l.Data[0][0].Bytes[0])
 		}
 	}
-	if _, err := (&MemberRule{Rule: RuleAdvert, Org: org, Hall: hall}).Leaf(Name{"www"}, nil); err == nil {
+	if _, err := (&MemberRule{Rule: RuleAdvert, Origin: origin, Hall: hall}).Leaf(Name{"www"}, nil); err == nil {
 		t.Fatal("an advert named an organization")
 	}
 	raw := func(b []byte) *Leaf {
 		return &Leaf{Name: Name{"www"}, Type: TypeMemberRule, Data: []Data{{Raw(b)}}}
 	}
-	body := func(org []byte, hall string, keys ...[]byte) []byte {
-		b := append([]byte{grantOrg}, org...)
-		b = append(b, byte(len(hall)))
+	body := func(hall string, origin []byte, keys ...[]byte) []byte {
+		b := []byte{grantOrg, byte(len(hall))}
 		b = append(b, hall...)
+		b = append(b, origin...)
 		for _, k := range keys {
 			b = append(b, k...)
 		}
 		return b
 	}
+	v1 := append([]byte{3}, key33(5)...)
+	v1 = append(v1, byte(len(hall)))
+	v1 = append(v1, hall...)
 	for name, b := range map[string][]byte{
-		"bad key":       body(append([]byte{0x05}, org[1:]...), hall),
-		"bad hall":      body(org, "Example_hall_vkqzmtrwxp"),
-		"short suffix":  body(org, "example_hall_vkq"),
-		"hall past end": append(append([]byte{grantOrg}, org...), 40, 'a'),
-		"no hall byte":  append([]byte{grantOrg}, org...),
-		"keys order":    body(org, hall, key33(3), key33(4)),
-		"partial key":   append(body(org, hall), key33(3)[:20]...),
+		"bad hall":         body("Example_hall_vkqzmtrwxp", origin),
+		"short suffix":     body("example_hall_vkq", origin),
+		"hall past end":    {grantOrg, 40, 'a'},
+		"no hall byte":     {grantOrg},
+		"short origin":     body(hall, origin[:35]),
+		"no origin":        body(hall, nil),
+		"keys order":       body(hall, origin, key33(3), key33(4)),
+		"partial key":      append(body(hall, origin), key33(3)[:20]...),
+		"version 1 form":   v1,
+		"origin past keys": append(body(hall, origin), 0x02),
 	} {
 		if _, err := DecodeMemberRule(raw(b)); !errors.Is(err, ErrMemberRule) {
 			t.Fatalf("%s: %v", name, err)

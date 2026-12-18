@@ -674,27 +674,28 @@ Measure both on the node.
 A grant may name a borg organization (spec section 4.1): it then admits,
 beside its listed keys, every writer the organization grants
 `bdns/write/<domain>/<name>`. The renderer reads that itself, with borg's
-own decision procedure (borg `enforce.Decider`, borg docs/packages.md): the organization's latest token from `members.org.hosts`, each
-answer checked against `headers`, and each grant held current by `chain`
-(a grant is current while its output is unspent, so `chain` must answer
-spends: `asset:URL` or `woc:...`). A renderer never takes another's word
-for it.
+own decision procedure (borg `enforce.Decider`, borg docs/packages.md,
+one for each hall, at most 64): the organization's chain from every host
+of `members.org.hosts`, each answer checked against `headers`, and each
+grant held current by `chain` (a grant is current while its output is
+unspent, so `chain` must answer spends with the spender and its proof:
+`asset:URL` or `woc:...`). A renderer never takes another's word for it.
 
 ```json
 "members": {
   "checker": "http://127.0.0.1:9180",
-  "org": { "hosts": ["https://overlay.example.net"] }
+  "org": { "hosts": ["https://overlay-a.example.net", "https://overlay-b.example.org"] }
 }
 ```
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `members.org.hosts` | none | overlay hosts that carry the organizations' halls (`ls_borg`), asked in order. Without them, a grant naming an organization answers its listed keys only (`org-unread` for the rest), and says so in the log once. Needs `chain` |
+| `members.org.hosts` | none | overlay hosts that carry the organizations' halls (`ls_borg`), two or more independent ones (one host could withhold a revoking token unseen), every one asked. Without them, a grant naming an organization answers its listed keys only (`org-unread` for the rest), and says so in the log once. Needs `chain` |
 | `members.org.allow_seconds` | half of `ttl_seconds` | how long an allow is reused, and how often an organization's latest token is read again while every writer asked about is allowed: 1 to `ttl_seconds` |
 | `members.org.deny_seconds` | 10, at most `allow_seconds` | how long a deny, or a failed read of an organization, is reused, and how often the latest token is read again while a writer is denied: it bounds the reads a writer the organization does not grant costs, and how long a writer just granted waits once the hosts hold the granting token |
 | `members.org.timeout_seconds` | 10 | the bound on one request to a host, 1 to 120 |
 
-An answer is reused only while the organization stands at the seq it was
+An answer is reused only while the organization stands at the tip it was
 read at: a new token of the organization reads every writer again. A
 revoked grant is answered at most `allow_seconds` past the hosts holding
 the token that revoked it, plus a record lifetime in resolvers. borg

@@ -18,6 +18,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/nodeapi"
+	"github.com/lightwebinc/borg/hostclient"
 
 	"github.com/lightwebinc/bdns/module"
 	"github.com/lightwebinc/bdns/zonerec"
@@ -106,8 +107,8 @@ type MembersConfig struct {
 
 // OrgConfig is where and how borg organizations are read.
 type OrgConfig struct {
-	// Hosts are overlay hosts that carry the organizations' halls, asked in
-	// order. Every answer is checked against the renderer's headers, and
+	// Hosts are overlay hosts that carry the organizations' halls, two or
+	// more independent ones, every one asked. Every answer is checked against the renderer's headers, and
 	// every grant held current by its chain view (config key chain, which
 	// must answer spends).
 	Hosts []string `json:"hosts,omitempty"`
@@ -137,6 +138,11 @@ func (o *OrgConfig) check(ttl int) error {
 			return fmt.Errorf("members: org: host %q is not an http or https URL", h)
 		}
 		o.Hosts[i] = strings.TrimRight(h, "/")
+	}
+	// Two or more independent hosts: one could withhold a revocation
+	// unseen (borg hostclient counts a host once by its normalized URL).
+	if _, err := hostclient.Clients(o.Hosts, hostclient.Options{}); err != nil {
+		return fmt.Errorf("members: org: %w", err)
 	}
 	if o.AllowSeconds == 0 {
 		o.AllowSeconds = max(ttl/2, 1)
