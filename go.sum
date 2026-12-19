@@ -14,12 +14,12 @@ github.com/klauspost/compress v1.20.1 h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLM
 github.com/klauspost/compress v1.20.1/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0SNc=
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
-github.com/lightwebinc/bcommon v0.53.0 h1:dfqAAnpfBpwmJg5zZum4fBdDeP146M4at3vrlBy29IU=
-github.com/lightwebinc/bcommon v0.53.0/go.mod h1:6FgGYih3aJpxOu5liHtDfz2hdJ4SgsQAiYHU4dZM4aU=
+github.com/lightwebinc/bcommon v0.54.0 h1:EWT41VN4Jwsi1MC9EOr9YSjbLGNgMOznSCqrHTj21PM=
+github.com/lightwebinc/bcommon v0.54.0/go.mod h1:6FgGYih3aJpxOu5liHtDfz2hdJ4SgsQAiYHU4dZM4aU=
 github.com/lightwebinc/bcommon/devkit v0.2.4 h1:1pRsmMwbhiQhHPPaCfphQMeAIaS3vKhzONHq8btKWzo=
 github.com/lightwebinc/bcommon/devkit v0.2.4/go.mod h1:O92fAJZBFS9+Xd+fP+fbuhP9Uo0TcL8p3yrd+8ONh9U=
-github.com/lightwebinc/borg v0.13.1-0.20261218015345-08c7d38ff613 h1:fG+SMMmT9f8b52yiJdanLhQ8hI9W0NKAzC63Dy6/PN8=
-github.com/lightwebinc/borg v0.13.1-0.20261218015345-08c7d38ff613/go.mod h1:zAPTFdLJvzywycHUtSBCscfRvGUIB/uIEQ5CDdDYai8=
+github.com/lightwebinc/borg v0.14.0 h1:JXEiPqH/HF1AT3EvV5IVlWyQz/uC6n95Q1S0VB6zheI=
+github.com/lightwebinc/borg v0.14.0/go.mod h1:Q9QBZKoEPjPlZDQoFdiWPNQKZU28KFTTv7Y1DsvHFWk=
 github.com/miekg/dns v1.1.74 h1:L8cDl5Wp6b/17P0GWzWj1kikjJZ1iGhoqSwcxpM1Vok=
 github.com/miekg/dns v1.1.74/go.mod h1:ZUqmJcMPWPy+rZbk6jrZnjjQKlVG6rWqurbnm1tD50w=
 github.com/mrz1836/go-whatsonchain v1.4.0 h1:dUIQB8F8gwim8fUjdjdq6eSJ/ii0XAFVG32KEEyIUMc=
