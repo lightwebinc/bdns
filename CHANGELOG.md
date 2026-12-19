@@ -3,10 +3,12 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.17.0 - 2026-12-19
 
 ### Changed
 
+- Pins borg v0.14.0 and bcommon v0.54.0, the first tagged releases of borg
+  version 2 (the borg pin was an untagged commit of its v2 branch).
 - borg version 2. A grant naming a borg organization names it
   `[hall, origin]`: member rule byte 4, the hall's length, the hall, the
   organization's 36-byte origin, then the keys (spec section 4.1, golden
