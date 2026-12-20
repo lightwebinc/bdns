@@ -9,7 +9,9 @@ until 1.0, a minor release may change the configuration.
 
 - The guard protects every label of bcommon's binding registry (`_bweb`,
   `_bdns`, `_overlay`, `_trust`, and any label added there), not only
-  `_bweb` (spec section 5.1; derived configuration, step C1). A change of
+  `_bweb` (spec section 5.1; derived configuration, step C1), and every
+  leaf at a wildcard name and every DNAME, which can answer for a binding
+  name below them. A change of
   any binding needs the guard's signature. The renderer and `bdns bind`
   read and write `_bweb` through bcommon's `binding` package, in the same
   one form as before.
@@ -27,7 +29,8 @@ until 1.0, a minor release may change the configuration.
   key so earlier records keep their bytes. `bdns host -tls` sets it from
   hashes or PEM files. At a cut of a signed origin a member that lists no
   key is not answered (`no-tls-key`), its servers are asked with their
-  pins (checker contract, `name`, `tls_port`, `pin`, the verdict's `tls`),
+  pins (checker contract, `name`, `tls_port`, `pin`, the verdict's `tls`;
+  no handshake passes only a server not yet answered at the name),
   and the child zone carries `_<port>._tcp.<name> TLSA 3 1 1` for the
   answered members' keys (derived configuration, step C2).
 
