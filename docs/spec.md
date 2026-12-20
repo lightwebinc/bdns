@@ -251,14 +251,15 @@ it.
 
 **Protected names.** A leaf is protected when it is:
 
-- at a name whose first label is `_bweb` (the binding, section 11), of any
-  type;
+- at a name whose first label is a registered binding label (`_bweb`,
+  `_bdns`, `_overlay`, `_trust`, and every label bcommon's binding
+  registry adds: section 11), of any type;
 - of type CAA (257);
 - a member rule (section 4.1);
 - of type NS (2), DS (43) or DNSKEY (48), at the apex or at any name
   below it;
 - of type TXT at a wildcard name, since a wildcard can answer for a
-  `_bweb` name that has no leaf of its own;
+  binding name that has no leaf of its own;
 - glue: a leaf that can answer for the address of a nameserver in the
   zone (below).
 
@@ -294,7 +295,11 @@ the glue an NS change leaves behind. An A leaf at a name no NS record
 names is not glue, and an NS that later names it is a protected change.
 A leaf's scope is not read: glue is matched by name alone.
 
-Version 3 protects these and no more. Release 0.16.1 protected every NS
+Version 3 protects these and no more. Release 0.18.0 protects every
+registered binding label; earlier releases protected `_bweb` alone, so a
+change of another binding without the guard's signature is admitted by
+them and refused from 0.18.0 (a host and a renderer upgrade together).
+Release 0.16.1 protected every NS
 and DS and glue but not DNSKEY, which no earlier release let stand as a
 leaf; releases 0.15.1 to 0.16.0 protected every NS and DS but not glue;
 version 2, and version 3 in release 0.15.0, protected NS at the apex
@@ -787,6 +792,7 @@ it serves. Version 1 admits none.
 | --- | --- |
 | The control proof | `_bdns.<domain> TXT "v=bdns1 zone=<z> key=<hex>"`: `<z>` is the origin's 28 letters, `<hex>` its genesis key in 66 lower-case hexadecimal digits |
 | The binding to a bweb site | `_bweb.<name> TXT "v=bweb1 site=<id>"` |
+| Any other binding | `_<label>.<name> TXT "v=<label><version> field=value ..."`, in the one form and with the labels of bcommon's binding registry (bcommon `docs/bindings.md`, package `binding`): `_overlay` and `_trust` are written into the domain's `/manifest.json` by the publisher's tool. bdns renders a binding as the text it is and protects it (section 5.1); it never reads a binding of another service at admission |
 | The authorities of a front-door name | `<name> CAA 0 issue "<ca>; accounturi=<account>; validationmethods=<method>,<method>"`, one for each distinct `ca`, `account` and `methods` of the admitted members' host records with a `ca`; `accounturi` is left out when `account` is empty, and `validationmethods` when `methods` is. With no such member: `<name> CAA 0 issue ";"` |
 | A challenge text | `_acme-challenge.<name> TXT "<text>"`, one for each text of each live challenge of an admitted member of `<name>` |
 

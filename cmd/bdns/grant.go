@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lightwebinc/bcommon/binding"
 	"github.com/lightwebinc/borg/borgrec"
 
 	"github.com/lightwebinc/bdns/internal/present"
@@ -351,12 +352,16 @@ func (c *cli) cmdBind(ctx context.Context, args []string) error {
 			out, changed := putLeaf(leaves, i, nil)
 			return out, changed, nil
 		}
-		l, err := present.Leaf(strings.Join(bound, "."), fmt.Sprint(*ttl), "TXT", []string{`"v=bweb1 site=` + site + `"`}, "")
+		text, err := binding.Format("bweb", 1, map[string]string{"site": site})
+		if err != nil {
+			return nil, false, usagef("%v", err)
+		}
+		l, err := present.Leaf(strings.Join(bound, "."), fmt.Sprint(*ttl), "TXT", []string{`"` + text + `"`}, "")
 		if err != nil {
 			return nil, false, usagef("%v", err)
 		}
 		l.Scope = p.scope
-		c.printf("%s TXT \"v=bweb1 site=%s\"", at, site)
+		c.printf("%s TXT \"%s\"", at, text)
 		out, changed := putLeaf(leaves, i, l)
 		return out, changed, nil
 	})

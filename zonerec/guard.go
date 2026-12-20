@@ -9,6 +9,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
+	"github.com/lightwebinc/bcommon/binding"
 	"github.com/lightwebinc/bcommon/chaintoken"
 	"github.com/lightwebinc/bcommon/pushdrop"
 )
@@ -21,9 +22,10 @@ const LabelBinding = "_bweb"
 
 // Protected reports whether a leaf is protected whatever the state it
 // stands in (docs/spec.md section 5.1): a binding (a name whose first label
-// is _bweb, of any type), a CAA leaf, a member rule leaf, an NS, DS or
+// is a label of bcommon's binding registry, _bweb among them, of any
+// type), a CAA leaf, a member rule leaf, an NS, DS or
 // DNSKEY leaf at any name, or a TXT leaf at a wildcard name, which can
-// answer for a _bweb name with no leaf of its own. NS and DS at a cut are a
+// answer for a binding name with no leaf of its own. NS and DS at a cut are a
 // child zone's delegation: in a signed origin a member rule stands there
 // (check C5, rule 6), so a thief of the owner's key alone, signing with the
 // ZSK the same wallet derives, would otherwise move a guarded name by
@@ -40,7 +42,7 @@ func Protected(l *Leaf) bool {
 	case l.Type == TypeTXT && len(l.Name) > 0 && l.Name[0] == wildcard:
 		return true
 	}
-	return len(l.Name) > 0 && l.Name[0] == LabelBinding
+	return len(l.Name) > 0 && binding.IsBindingName(l.Name[0])
 }
 
 // ProtectedIn is the rule of spec section 5.1 for a change from the leaves

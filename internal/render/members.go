@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/miekg/dns"
 
+	"github.com/lightwebinc/bcommon/binding"
 	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"
 	"github.com/lightwebinc/bdns/module"
@@ -119,11 +119,9 @@ func Written(answer []*zonerec.Leaf, domain string) (kept []*zonerec.Leaf, ruled
 	return kept, ruled, skipped
 }
 
-var bindingText = regexp.MustCompile(`^v=bweb1 site=([0-9a-f]{64})$`)
-
 // binding is the site _bweb.<name> binds, spec section 11: false when the
 // name has none, or its texts name no site or more than one.
-func binding(leaves []*zonerec.Leaf, name zonerec.Name) ([32]byte, bool) {
+func siteBinding(leaves []*zonerec.Leaf, name zonerec.Name) ([32]byte, bool) {
 	want := append(zonerec.Name{zonerec.LabelBinding}, name...)
 	var site [32]byte
 	found := false
@@ -132,11 +130,12 @@ func binding(leaves []*zonerec.Leaf, name zonerec.Name) ([32]byte, bool) {
 			continue
 		}
 		for _, d := range l.Data {
-			m := bindingText.FindStringSubmatch(txtString(d.Wire(nil)))
-			if m == nil {
+			// The one form of bcommon's binding registry: v=bweb1 site=<64 hex>.
+			bd, err := binding.Parse(txtString(d.Wire(nil)))
+			if err != nil || bd.Label != "bweb" || bd.Version != 1 {
 				continue
 			}
-			b, _ := hex.DecodeString(m[1])
+			b, _ := hex.DecodeString(bd.Get("site"))
 			id := [32]byte(b)
 			if found && id != site {
 				return [32]byte{}, false
@@ -520,7 +519,7 @@ func (r *Renderer) granted(ctx context.Context, domain string, ru rule, writer [
 func (r *Renderer) memberName(ctx context.Context, domain string, st *memberState, recs *records, answer []*zonerec.Leaf, ru rule, triggered, unjudged map[string]bool, now time.Time) *nameOutcome {
 	o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
 	cfg := &r.cfg.Members
-	site, ok := binding(answer, ru.name)
+	site, ok := siteBinding(answer, ru.name)
 	members := recs.membersAt(ru.name)
 	if !ok {
 		o.refused[RefusedNoBinding] += max(len(members), 1)

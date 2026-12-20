@@ -56,10 +56,10 @@ func TestBinding(t *testing.T) {
 	site := strings.Repeat("ab", 32)
 	other := strings.Repeat("cd", 32)
 	www := zonerec.Name{"www"}
-	if id, ok := binding([]*zonerec.Leaf{txtLeaf(t, "_bweb.www", `"v=bweb1 site=`+site+`"`)}, www); !ok || id[0] != 0xab {
+	if id, ok := siteBinding([]*zonerec.Leaf{txtLeaf(t, "_bweb.www", `"v=bweb1 site=`+site+`"`)}, www); !ok || id[0] != 0xab {
 		t.Fatalf("a binding: %x %v", id, ok)
 	}
-	if _, ok := binding([]*zonerec.Leaf{txtLeaf(t, "_bweb.www", `"v=bweb1 " "site=`+site+`"`)}, www); !ok {
+	if _, ok := siteBinding([]*zonerec.Leaf{txtLeaf(t, "_bweb.www", `"v=bweb1 " "site=`+site+`"`)}, www); !ok {
 		t.Fatal("a binding in two strings")
 	}
 	for _, leaves := range [][]*zonerec.Leaf{
@@ -68,7 +68,7 @@ func TestBinding(t *testing.T) {
 		{txtLeaf(t, "_bweb.www", `"v=bweb2 site=`+site+`"`)},
 		{txtLeaf(t, "_bweb.www", `"v=bweb1 site=`+site+`"`, `"v=bweb1 site=`+other+`"`)},
 	} {
-		if _, ok := binding(leaves, www); ok {
+		if _, ok := siteBinding(leaves, www); ok {
 			t.Fatalf("a binding from %v", leaves)
 		}
 	}

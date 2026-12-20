@@ -120,6 +120,12 @@ func TestProtectedWildcard(t *testing.T) {
 		{txt(zonerec.Name{"*"}, zonerec.TypeTXT), true},
 		{txt(zonerec.Name{"*", "www"}, zonerec.TypeTXT), true},
 		{txt(zonerec.Name{"_bweb", "www"}, zonerec.TypeTXT), true},
+		// Every label of bcommon's binding registry is protected, not only _bweb.
+		{txt(zonerec.Name{"_overlay"}, zonerec.TypeTXT), true},
+		{txt(zonerec.Name{"_trust", "www"}, zonerec.TypeTXT), true},
+		{txt(zonerec.Name{"_bdns", "shop"}, zonerec.TypeA), true},
+		{txt(zonerec.Name{"_mail", "www"}, zonerec.TypeTXT), false},
+		{txt(zonerec.Name{"www", "_overlay"}, zonerec.TypeTXT), false},
 		{txt(zonerec.Name{"www"}, zonerec.TypeTXT), false},
 		{txt(zonerec.Name{"*"}, zonerec.TypeA), false},
 	} {
