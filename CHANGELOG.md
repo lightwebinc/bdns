@@ -15,12 +15,11 @@ until 1.0, a minor release may change the configuration.
   any binding needs the guard's signature. The renderer and `bdns bind`
   read and write `_bweb` through bcommon's `binding` package, in the same
   one form as before.
-- Pins borg v0.15.0 (the custody key), bcommon v0.56.1 and bcommon devkit
+- Pins borg v0.15.0 (the custody key), bcommon (now v0.59.0) and bcommon devkit
   v0.3.0, the versions overlay-engine pins, so a release passes
   `pin-check` (tracker R170). No quickstart counts group members: no
   expected output changes.
-- Pins bcommon at a pseudo-version of its pull request 114 (package
-  `binding`), to be re-pinned to the tag that releases it.
+- Pins bcommon v0.59.0 (package `binding`).
 
 ### Upgrade
 
