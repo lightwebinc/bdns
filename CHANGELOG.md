@@ -31,6 +31,10 @@ until 1.0, a minor release may change the configuration.
   and the child zone carries `_<port>._tcp.<name> TLSA 3 1 1` for the
   answered members' keys (derived configuration, step C2).
 
+- `bdns prove` reads the state's leaves after a proof that holds and
+  applies checks C2 to C7 and the guard check, exiting 5 when one fails
+  (tracker R62); `-no-leaves` skips the read.
+
 ### Upgrade
 
 - A signed front door needs every member's host record to list its TLS

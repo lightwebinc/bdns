@@ -281,7 +281,7 @@ func TestCommands(t *testing.T) {
 	}
 
 	// Proofs, verified here; a kept proof verifies against a kept state.
-	if out := r.ok("prove", "www", "A"); !strings.Contains(out, "present  www A\n  www 600 A 192.0.2.1\n") || !strings.Contains(out, "verified against root") {
+	if out := r.ok("prove", "www", "A"); !strings.Contains(out, "present  www A\n  www 600 A 192.0.2.1\n") || !strings.Contains(out, "verified against root") || !strings.Contains(out, "leaves   read here: every check passes") {
 		t.Fatalf("prove www A:\n%s", out)
 	}
 	if out := r.ok("prove", "www"); !strings.Contains(out, "present  www\n") {

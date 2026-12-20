@@ -700,7 +700,7 @@ func (c *cli) cmdFollow(ctx context.Context, args []string) error {
 	}
 }
 
-const proveSynopsis = `prove [-zone ID | -origin ID] [-scope ORIGIN] [-host URL] [-out FILE] [-state-out FILE] NAME [TYPE]
+const proveSynopsis = `prove [-zone ID | -origin ID] [-scope ORIGIN] [-host URL] [-out FILE] [-state-out FILE] [-no-leaves] NAME [TYPE]
        bdns prove -verify FILE -state FILE
 
 Ask a host for a proof that the record set of a name and type is in the
@@ -708,7 +708,10 @@ latest state, or is not (with no type: every record set of the name), and
 verify it here against the root and count of the state, itself verified
 as bdns show verifies it. -out keeps the proof's bytes and -state-out the
 state token's BEEF; -verify checks a kept proof against a kept state.
-Exits 6 when the proof does not hold.`
+A proof that holds is not enough: the state's leaves are read and held to
+checks C2 to C7 and the guard check, as a renderer holds them, and a state
+that fails one exits 5 (-no-leaves skips that read). Exits 6 when the
+proof does not hold.`
 
 func (c *cli) cmdProve(ctx context.Context, args []string) error {
 	fs := c.readFlagSet("prove", proveSynopsis)
@@ -717,6 +720,7 @@ func (c *cli) cmdProve(ctx context.Context, args []string) error {
 	stateOut := fs.String("state-out", "", "write the state token's BEEF to this file")
 	verify := fs.String("verify", "", "check the proof in this file")
 	stateIn := fs.String("state", "", "with -verify: the state token's BEEF")
+	noLeaves := fs.Bool("no-leaves", false, "do not read the state's leaves to apply the checks")
 	rest, err := fs.parse(args)
 	if err != nil {
 		return err
@@ -852,6 +856,26 @@ func (c *cli) cmdProve(ctx context.Context, args []string) error {
 	c.printf("state    %s seq %d, token %s, %s", q.Zone, tip.St.Seq(), tip.Tx.TxID(), mined)
 	if err := c.verdict(raw, tip.St, &zonerec.Proof{Whole: q.Type == 0, Name: name, Type: q.Type, Scope: scopeID}); err != nil {
 		return err
+	}
+	// A host that proves against a state vouches for nothing beyond the
+	// root: the leaves are read here and held to the checks a renderer
+	// applies, so a state no renderer writes is not reported as answered.
+	if !*noLeaves {
+		_, check, err := opened(ctx, r, tip)
+		if err != nil {
+			return err
+		}
+		if check != nil {
+			return checkFailed(check, fmt.Sprintf("the proof holds against the chain's latest state, which is not rendered: %s proves against it all the same", r.Host))
+		}
+		guard, err := guarded(ctx, r, len(r.Chain)-1)
+		if err != nil {
+			return err
+		}
+		if guard != nil {
+			return failf(exitCheck, "%v: the proof holds against the chain's latest state, which is not rendered", guard)
+		}
+		c.printf("leaves   read here: every check passes")
 	}
 	if *out != "" {
 		if err := os.WriteFile(*out, raw, 0o600); err != nil {

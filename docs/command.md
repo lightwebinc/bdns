@@ -912,7 +912,7 @@ Streams the chain's changes as JSON lines. See [follow.md](follow.md).
 ### prove
 
 ```text
-bdns prove [-zone ID | -origin ID] [-scope ORIGIN] [-host URL] [-out FILE] [-state-out FILE] NAME [TYPE]
+bdns prove [-zone ID | -origin ID] [-scope ORIGIN] [-host URL] [-out FILE] [-state-out FILE] [-no-leaves] NAME [TYPE]
 bdns prove -verify FILE -state FILE
 ```
 
@@ -924,8 +924,10 @@ the question asked. Prints `present` with the records, or `absent`, and
 exits with code 6 when the proof does not hold. When the latest state
 fails one of checks C2 to C7, or the guard check, a host gives no proof against it: `prove`
 reads its leaves, prints the check, and exits with code 5. A proof a host
-does give is held to the state's root; `prove` does not read the leaves
-to apply the checks then.
+does give is held to the state's root, and then `prove` reads the state's
+leaves too and applies the same checks: a state that fails one exits 5
+although the proof holds, since no renderer writes it. `-no-leaves` skips
+that read (the proof alone, as before 0.18.0).
 
 `-scope` names an origin by its identifier or by the domain the home
 keeps for it, as `set -scope` does.
