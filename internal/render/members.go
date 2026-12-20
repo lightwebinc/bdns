@@ -675,7 +675,16 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 			}
 			var pin *tlsCheck
 			if len(batch[0].pins) > 0 {
-				pin = &tlsCheck{port: int(batch[0].hostRec.Port), pins: batch[0].pins}
+				pin = &tlsCheck{port: int(batch[0].hostRec.Port), pins: batch[0].pins, established: map[netip.Addr]bool{}}
+				// The last good set holds servers answered at the name,
+				// signed or not: each must now show a listed key.
+				if g := st.good[nk]; g != nil {
+					for _, sv := range batch {
+						if g.keys[sv.key()] {
+							pin.established[sv.addr] = true
+						}
+					}
+				}
 			}
 			start := time.Now()
 			a, err := r.checker.check(ctx, site, full, addrs, cfg.ChallengePort, q.fresh, pin)
