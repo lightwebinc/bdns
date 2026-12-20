@@ -207,6 +207,9 @@ const MaxPins = 4
 type tlsCheck struct {
 	port int
 	pins [][32]byte
+	// established are the addresses of servers answered at the name in the
+	// last good set: for them no handshake is a failure.
+	established map[netip.Addr]bool
 }
 
 // ask is one question to the checker: servers that share their pins.
@@ -228,8 +231,11 @@ func (t *tlsCheck) add(q url.Values) {
 // hold applies the TLS part of the contract to a's verdicts: a passing
 // verdict without the tls field came from a checker that does not know
 // pins, and fails; one whose handshake showed a key that is not a pin
-// fails. No handshake ("") is not a failure: a new member holds no
-// certificate for the name before it is answered (section 5.4).
+// fails. No handshake ("") is accepted only for a server not yet
+// answered at the name: a new member holds no certificate for the name
+// before it is answered (section 5.4). Once answered, in the signed or
+// the unsigned form of the name, it must complete a handshake with a
+// listed key, so a member cannot list a key it does not hold.
 func (t *tlsCheck) hold(a *CheckAnswer) {
 	if t == nil || a == nil {
 		return
@@ -243,6 +249,9 @@ func (t *tlsCheck) hold(a *CheckAnswer) {
 		case v.TLS == nil:
 			v.Pass, v.Reason = false, "tls key: the checker does not check pins"
 		case *v.TLS == "":
+			if addr, err := netip.ParseAddr(v.Address); err != nil || t.established[addr.Unmap()] {
+				v.Pass, v.Reason = false, "tls key: no handshake from a server already answered"
+			}
 		default:
 			ok := false
 			for _, p := range t.pins {

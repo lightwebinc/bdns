@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -115,6 +116,25 @@ func TestSignedFrontDoorTLS(t *testing.T) {
 			t.Fatalf("TLSA %q not wanted: %v", x, tlsa)
 		}
 	}
+	// A lifetime on, host 2 was answered: no handshake now fails it.
+	clock = clock.Add(61 * time.Second)
+	o = r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: shop, mr: mr}, true, map[string]bool{}, map[string]bool{}, clock)
+	if len(o.answered) != 1 || o.refused[RefusedChallenge] != 2 {
+		t.Fatalf("established: answered %d, refused %v", len(o.answered), o.refused)
+	}
+	// A name answered unsigned that becomes signed: its servers must show a key.
+	st2 := &memberState{good: map[string]*lastGood{}, adverts: map[string]*advertSet{}}
+	clock = clock.Add(2 * time.Hour)
+	if o = r.memberName(context.Background(), "example.com", st2, recs, answer, rule{name: shop, mr: mr}, false, map[string]bool{}, map[string]bool{}, clock); len(o.answered) != 4 {
+		t.Fatalf("unsigned first: answered %d", len(o.answered))
+	}
+	clock = clock.Add(time.Second)
+	o = r.memberName(context.Background(), "example.com", st2, recs, answer, rule{name: shop, mr: mr}, true, map[string]bool{}, map[string]bool{}, clock)
+	for _, sv := range o.answered {
+		if sv.addr.String() == "198.51.100.2" {
+			t.Fatal("a server answered unsigned passed the signed name with no handshake")
+		}
+	}
 	// An unsigned name: no pins asked, no TLSA, no key required.
 	asked = nil
 	o = r.memberName(context.Background(), "example.com", &memberState{good: map[string]*lastGood{}, adverts: map[string]*advertSet{}},
@@ -137,6 +157,19 @@ func TestTLSHoldUnlisted(t *testing.T) {
 	a := &CheckAnswer{Servers: []Verdict{{Pass: true, TLS: &other}, {Pass: true, TLS: &listed}}}
 	(&tlsCheck{pins: [][32]byte{k}}).hold(a)
 	if a.Servers[0].Pass || !strings.HasPrefix(a.Servers[0].Reason, "tls key") || !a.Servers[1].Pass {
+		t.Fatalf("%+v", a.Servers)
+	}
+}
+
+// No handshake passes a server not yet answered, and fails one in the
+// last good set: a member answered at the unsigned name, or answered
+// before, must show a listed key.
+func TestTLSHoldEstablished(t *testing.T) {
+	k := sha256.Sum256([]byte("a"))
+	none := ""
+	a := &CheckAnswer{Servers: []Verdict{{Address: "198.51.100.1", Pass: true, TLS: &none}, {Address: "198.51.100.2", Pass: true, TLS: &none}}}
+	(&tlsCheck{pins: [][32]byte{k}, established: map[netip.Addr]bool{netip.MustParseAddr("198.51.100.2"): true}}).hold(a)
+	if !a.Servers[0].Pass || a.Servers[1].Pass || !strings.HasPrefix(a.Servers[1].Reason, "tls key") {
 		t.Fatalf("%+v", a.Servers)
 	}
 }

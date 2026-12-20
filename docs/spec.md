@@ -259,8 +259,10 @@ it.
 - a member rule (section 4.1);
 - of type NS (2), DS (43) or DNSKEY (48), at the apex or at any name
   below it;
-- of type TXT at a wildcard name, since a wildcard can answer for a
-  binding name that has no leaf of its own;
+- at a wildcard name, of any type, and of type DNAME (39) at any name:
+  a wildcard can answer for a binding name that has no leaf of its own
+  (a TXT directly, a CNAME by sending the reader elsewhere), and a DNAME
+  answers for every name below it;
 - glue: a leaf that can answer for the address of a nameserver in the
   zone (below).
 
@@ -297,7 +299,8 @@ names is not glue, and an NS that later names it is a protected change.
 A leaf's scope is not read: glue is matched by name alone.
 
 Version 3 protects these and no more. Release 0.18.0 protects every
-registered binding label; earlier releases protected `_bweb` alone, so a
+registered binding label, every wildcard leaf and every DNAME (earlier
+releases: a TXT at a wildcard, and a DNAME only as glue); earlier releases protected `_bweb` alone, so a
 change of another binding without the guard's signature is admitted by
 them and refused from 0.18.0 (a host and a renderer upgrade together).
 Release 0.16.1 protected every NS
