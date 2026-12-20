@@ -21,6 +21,7 @@ import (
 	"github.com/lightwebinc/bcommon/binding"
 	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"
+	"github.com/lightwebinc/bdns/internal/watch"
 	"github.com/lightwebinc/bdns/module"
 	"github.com/lightwebinc/bdns/zonerec"
 )
@@ -369,6 +370,9 @@ type nameOutcome struct {
 	// site is the site the name is bound to, when it is.
 	site  [32]byte
 	bound bool
+	// hosts are a grant name's admitted members' host records: what the
+	// certificate watcher allows for the name.
+	hosts []*zonerec.Host
 }
 
 // memberPass is what the members phase made of one zone.
@@ -472,6 +476,9 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 				l.Name.Equal(acme) && l.Type == zonerec.TypeTXT
 		})
 		add = append(add, leaves...)
+	}
+	if r.watch != nil && !mp.stale {
+		r.watch.SetPolicy(z.cfg.Domain, watchPolicy(z.cfg.Domain, mp.names))
 	}
 	kept := make([]*zonerec.Leaf, 0, len(v.zone.Leaves)+len(add))
 	for _, l := range v.zone.Leaves {
@@ -596,6 +603,7 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 				continue
 			}
 			o.admitted++
+			o.hosts = append(o.hosts, h)
 			// An IPv4-mapped address is its IPv4 address: one server, asked
 			// about and written as IPv4.
 			mine := map[netip.Addr]bool{}
@@ -1164,4 +1172,33 @@ func (r *Renderer) pruneHealth() {
 	if len(r.logged) > 1<<16 {
 		clear(r.logged)
 	}
+}
+
+// watchPolicy is what admission allows for each grant name of a zone: the
+// TLS keys and authorities of its admitted members' host records. A name
+// that admits no member allows no key and no authority, as its CAA
+// forbids issuance.
+func watchPolicy(domain string, names []*nameOutcome) watch.Policy {
+	p := watch.Policy{}
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+	for _, o := range names {
+		if !o.grant {
+			continue
+		}
+		full := domain
+		if len(o.name) > 0 {
+			full = strings.ToLower(strings.Join(o.name, ".")) + "." + domain
+		}
+		a := watch.Allowed{Keys: map[[32]byte]bool{}, CAs: map[string]bool{}}
+		for _, h := range o.hosts {
+			for _, k := range h.TLS {
+				a.Keys[k] = true
+			}
+			if h.CA != "" {
+				a.CAs[h.CA] = true
+			}
+		}
+		p[full] = a
+	}
+	return p
 }

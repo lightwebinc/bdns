@@ -391,6 +391,20 @@ section 5).
 | `catalog_groups` | `knot` | `false` | set without `catalog`: refused. Names each signed zone's catalog group, `bdns-presigned`, and each child zone's, `bdns-child` ([render.md](render.md) section 10). Without it a child zone is refused (`backend`): Knot DNS would serve it unsigned |
 | `hostsdir` | `dnsmasq` | none; required | not an absolute path, or another back end's directory: refused. On a `knot` back end: refused |
 
+### 3.4a watch
+
+Optional: the certificate watcher ([render.md](render.md) section 5.7).
+
+| Key | Default | Rule | When it is wrong |
+| --- | --- | --- | --- |
+| `logs` | none; required | RFC 6962 logs, each an object: `url`, the log's base URL up to `/ct/v1` (`https://ct.example.net/2026/`), and `public_key`, optional, the log's key as PEM or base64 DER (ECDSA or RSA), with which a tree head whose signature does not verify is not used | none; a URL that is not `https`, or has a query; a key that is neither PEM nor base64 DER of an ECDSA or RSA key: refused |
+| `state_file` | none; required | where each log's next entry is kept across restarts | absent: refused |
+| `issuers` | none | a CAA domain (a host record's `ca`) mapped to the issuer names its certificates carry, organization or common name, compared without case: `{"ca.example.org": ["Example CA"]}` | an authority mapped to no name: refused. An authority not mapped allows nothing: its certificates are reported |
+| `poll_seconds` | `60` | how often each log is asked for its new entries | outside 1 to 86400: refused |
+| `batch` | `256` | the most entries one `get-entries` asks for | outside 1 to 1000: refused |
+| `max_batches` | `64` | the most batches one log is read in a round | outside 1 to 10000: refused |
+| `from_start` | `false` | a log new to the state file is read from entry 0; else from its size when first seen | |
+
 ### 3.5 The refusal list
 
 `refuse_file` names the operator's deny list: what this renderer will not

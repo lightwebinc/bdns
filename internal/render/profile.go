@@ -59,6 +59,8 @@ func NewProfiler(c *Config) (*Renderer, error) {
 	}
 	r.backends = []Backend{&capture{zones: map[string]*Zone{}}}
 	r.admitOnly, r.facts = true, map[string]*MemberFacts{}
+	// A profiler follows no log: the watcher is the renderer's.
+	r.watch = nil
 	return r, nil
 }
 

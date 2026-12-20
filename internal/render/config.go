@@ -20,6 +20,7 @@ import (
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/borg/hostclient"
 
+	"github.com/lightwebinc/bdns/internal/watch"
 	"github.com/lightwebinc/bdns/module"
 	"github.com/lightwebinc/bdns/zonerec"
 )
@@ -64,6 +65,9 @@ type Config struct {
 	// Members is how names with a member rule are answered (docs/render.md
 	// section 5). Optional: without a checker, such a name answers no member.
 	Members MembersConfig `json:"members,omitzero"`
+	// Watch follows Certificate Transparency for the zones' grant names
+	// (docs/render.md section 11). Optional.
+	Watch *watch.Config `json:"watch,omitempty"`
 }
 
 // MembersConfig is how the renderer answers a name with a member rule.
@@ -419,6 +423,11 @@ func (c *Config) check() error {
 	}
 	if err := c.Members.check(); err != nil {
 		return err
+	}
+	if c.Watch != nil {
+		if err := c.Watch.Check(); err != nil {
+			return err
+		}
 	}
 	if len(c.Zones) == 0 {
 		return errors.New("zones names at least one zone")

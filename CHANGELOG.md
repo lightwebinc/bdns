@@ -47,9 +47,19 @@ until 1.0, a minor release may change the configuration.
   across services, and signs nothing. They read a renderer's
   configuration; members count as the records admit them, before local
   health. The checker contract gains `GET /v1/observe` (render.md section
-  5.4), which bweb 0.20.0's checker answers The probe skips addresses that are not
-  global unicast unless `-allow-private` is given, asks only well-formed
-  paths, and names cookies without their values.
+  5.4), which bweb 0.20.0's checker answers. The probe skips addresses
+  that are not global unicast unless `-allow-private` is given, asks only
+  well-formed paths, and names cookies without their values.
+
+- The certificate watcher (derived configuration step C6, requirement
+  B19, tracker R62): with a `watch` block the renderer follows
+  Certificate Transparency logs (RFC 6962) and reports each certificate
+  or precertificate for a grant name whose key no admitted member's host
+  record lists, or whose issuer is not one of their authorities
+  (render.md section 5.7; `bdns_watch_findings_total`). It reports and
+  changes no answer. Logs are read over `https` with no redirect; a log's
+  optional `public_key` verifies each signed tree head; a tree head that
+  shrinks, and an entry that does not parse, are reported and counted.
 
 ### Upgrade
 

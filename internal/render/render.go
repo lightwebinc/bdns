@@ -22,6 +22,7 @@ import (
 
 	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"
+	"github.com/lightwebinc/bdns/internal/watch"
 	"github.com/lightwebinc/bdns/zonerec"
 )
 
@@ -75,6 +76,8 @@ type Renderer struct {
 	// checker is the local checker (members.go), nil when none is
 	// configured.
 	checker *checker
+	// watch is the certificate watcher, nil without a watch block.
+	watch *watch.Watcher
 	// Org reads borg organizations for a grant that names one; nil when
 	// none is configured (members.org). Set before Run to ask another.
 	Org OrgAsker
@@ -156,6 +159,40 @@ func New(c *Config) (*Renderer, error) {
 		r.txRaw = view.TxRaw
 		if len(c.Members.Org.Hosts) > 0 {
 			r.Org = newOrgReader(&c.Members.Org, time.Duration(*c.Members.LastGoodSeconds)*time.Second, hc, view, func() time.Time { return r.Now() })
+		}
+	}
+	if c.Watch != nil {
+		var logs []watch.Log
+		for _, lc := range c.Watch.Logs {
+			l, err := watch.NewRFC6962(lc.URL, lc.PublicKey, time.Minute, nil)
+			if err != nil {
+				return nil, err
+			}
+			logs = append(logs, l)
+		}
+		if r.watch, err = watch.New(*c.Watch, logs); err != nil {
+			return nil, err
+		}
+		r.watch.Report = func(f watch.Finding) {
+			r.logf("watch: %s", f)
+			r.Metrics.watchFinding(f.Zone, f.Name, f.Reason)
+		}
+		r.watch.Position = func(log string, next uint64) { r.Metrics.watchPosition(log, next) }
+		r.watch.ParseError = func(log string, index uint64, err error) {
+			r.Metrics.watchParseError(log)
+			r.logf("watch: log %s entry %d: a certificate entry that does not parse: %v", log, index, err)
+		}
+		r.watch.Shrunk = func(log string, size, before uint64) {
+			r.Metrics.watchShrunk(log)
+			r.logf("watch: log %s: its tree head shows %d entries, fewer than %d seen before; the position stays", log, size, before)
+		}
+		r.watch.BadSTH = func(log string, err error) {
+			r.Metrics.watchBadSTH(log)
+			r.logf("watch: log %s: %v; the tree head is not used", log, err)
+		}
+		r.watch.Error = func(log string, err error) {
+			r.Metrics.watchError(log)
+			r.logOnce("watch "+log, fmt.Sprintf("watch: log %s: %v", log, err))
 		}
 	}
 	if r.refuse, err = OpenRefusals(c.RefuseFile); err != nil {
@@ -266,6 +303,9 @@ func (r *Renderer) Run(ctx context.Context) error {
 			_ = srv.Shutdown(sctx)
 		}()
 		r.logf("metrics and health on %s", ln.Addr())
+	}
+	if r.watch != nil {
+		go r.followLogs(ctx)
 	}
 	every := time.Duration(r.cfg.PollMS) * time.Millisecond
 	for {
@@ -1121,4 +1161,20 @@ func firstLine(err error) string {
 	}
 	s, _, _ := strings.Cut(err.Error(), "\n")
 	return s
+}
+
+// followLogs runs the certificate watcher's rounds until ctx ends. The
+// first waits a poll so the first pass has set each zone's policy.
+func (r *Renderer) followLogs(ctx context.Context) {
+	every := time.Duration(r.cfg.Watch.PollSeconds) * time.Second
+	for {
+		t := time.NewTimer(every)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		r.watch.Round(ctx)
+	}
 }
