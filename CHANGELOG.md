@@ -9,7 +9,9 @@ until 1.0, a minor release may change the configuration.
 
 - The guard protects every label of bcommon's binding registry (`_bweb`,
   `_bdns`, `_overlay`, `_trust`, and any label added there), not only
-  `_bweb` (spec section 5.1; derived configuration, step C1). A change of
+  `_bweb` (spec section 5.1; derived configuration, step C1), and every
+  leaf at a wildcard name and every DNAME, which can answer for a binding
+  name below them. A change of
   any binding needs the guard's signature. The renderer and `bdns bind`
   read and write `_bweb` through bcommon's `binding` package, in the same
   one form as before.

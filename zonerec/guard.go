@@ -24,7 +24,7 @@ const LabelBinding = "_bweb"
 // stands in (docs/spec.md section 5.1): a binding (a name whose first label
 // is a label of bcommon's binding registry, _bweb among them, of any
 // type), a CAA leaf, a member rule leaf, an NS, DS or
-// DNSKEY leaf at any name, or a TXT leaf at a wildcard name, which can
+// DNSKEY leaf at any name, any DNAME leaf, or any leaf at a wildcard name, which can
 // answer for a binding name with no leaf of its own. NS and DS at a cut are a
 // child zone's delegation: in a signed origin a member rule stands there
 // (check C5, rule 6), so a thief of the owner's key alone, signing with the
@@ -39,7 +39,13 @@ func Protected(l *Leaf) bool {
 		return true
 	case l.Type == TypeNS, l.Type == TypeDS, l.Type == TypeDNSKEY:
 		return true
-	case l.Type == TypeTXT && len(l.Name) > 0 && l.Name[0] == wildcard:
+	case len(l.Name) > 0 && l.Name[0] == wildcard:
+		// A wildcard of any type can answer for a binding name with no
+		// leaf of its own: a TXT directly, a CNAME by sending the reader
+		// elsewhere.
+		return true
+	case l.Type == TypeDNAME:
+		// A DNAME answers for every name below it, binding names among them.
 		return true
 	}
 	return len(l.Name) > 0 && binding.IsBindingName(l.Name[0])
