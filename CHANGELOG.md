@@ -20,8 +20,23 @@ until 1.0, a minor release may change the configuration.
 - Pins bcommon at a pseudo-version of its pull request 114 (package
   `binding`), to be re-pinned to the tag that releases it.
 
+### Added
+
+- Host record key 10 (spec section 10, version 4): 1 to 4 SHA-256 hashes
+  of the TLS keys the host may present, optional, added above the last
+  key so earlier records keep their bytes. `bdns host -tls` sets it from
+  hashes or PEM files. At a cut of a signed origin a member that lists no
+  key is not answered (`no-tls-key`), its servers are asked with their
+  pins (checker contract, `name`, `tls_port`, `pin`, the verdict's `tls`),
+  and the child zone carries `_<port>._tcp.<name> TLSA 3 1 1` for the
+  answered members' keys (derived configuration, step C2).
+
 ### Upgrade
 
+- A signed front door needs every member's host record to list its TLS
+  key (`bdns host -tls`) and a checker that knows pins (bweb 0.20.0): a
+  member without a key, or a checker that leaves `tls` out, answers no
+  member there.
 - Hosts and renderers upgrade together: a host of 0.17.0 admits a change
   of an `_overlay` or `_trust` binding without the guard's signature,
   which this release refuses.

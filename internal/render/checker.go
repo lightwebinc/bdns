@@ -40,6 +40,10 @@ type Verdict struct {
 	// Unjudged is an address the checker cannot judge now: it keeps its
 	// last verdict, as for a 503, and is not a failure.
 	Unjudged bool `json:"unjudged,omitempty"`
+	// TLS is the hash of the TLS key the server presented, asked with
+	// pins: "" when no handshake was made. A checker that does not know
+	// pins leaves it out, and the renderer fails the verdict.
+	TLS *string `json:"tls,omitempty"`
 
 	// received is when the renderer received the answer that carried it.
 	received time.Time
@@ -88,16 +92,22 @@ func newChecker(c *MembersConfig, now func() time.Time) *checker {
 // a verdict: the answer holds the others, with an ErrUnjudged error, and
 // is nil when no request was judged. Any other error (404, 400) is the
 // whole question's.
-func (c *checker) check(ctx context.Context, site [32]byte, addrs []netip.Addr, port int, fresh bool) (*CheckAnswer, error) {
+func (c *checker) check(ctx context.Context, site [32]byte, name string, addrs []netip.Addr, port int, fresh bool, pin *tlsCheck) (*CheckAnswer, error) {
 	merged := &CheckAnswer{Site: hex.EncodeToString(site[:])}
 	var unjudged error
 	answered := false
 	for first := true; first || len(addrs) > 0; first = false {
 		n := min(len(addrs), MaxCheckAddrs)
 		q := url.Values{"site": {merged.Site}, "port": {strconv.Itoa(port)}}
+		if name != "" {
+			// The name answered: a site record of version 2 holds its names
+			// as hashes only, so the checker needs it for Host and SNI.
+			q.Set("name", name)
+		}
 		for _, a := range addrs[:n] {
 			q.Add("addr", a.String())
 		}
+		pin.add(q)
 		addrs = addrs[n:]
 		a, err := c.ask(ctx, CheckPath, q, fresh)
 		switch {
@@ -172,4 +182,64 @@ func (c *checker) ask(ctx context.Context, path string, q url.Values, fresh bool
 		a.Servers[i].received = at
 	}
 	return &a, nil
+}
+
+// MaxPins is the most TLS key hashes one /v1/check names: a host record's
+// key 10 holds at most four.
+const MaxPins = 4
+
+// tlsCheck is the TLS part of a question about a signed front door's
+// servers (docs/render.md section 5.4): the host record's port, and the
+// hashes of the keys the host lists.
+type tlsCheck struct {
+	port int
+	pins [][32]byte
+}
+
+// ask is one question to the checker: servers that share their pins.
+type ask struct {
+	servers []*server
+	fresh   bool
+}
+
+func (t *tlsCheck) add(q url.Values) {
+	if t == nil {
+		return
+	}
+	q.Set("tls_port", strconv.Itoa(t.port))
+	for _, p := range t.pins {
+		q.Add("pin", hex.EncodeToString(p[:]))
+	}
+}
+
+// hold applies the TLS part of the contract to a's verdicts: a passing
+// verdict without the tls field came from a checker that does not know
+// pins, and fails; one whose handshake showed a key that is not a pin
+// fails. No handshake ("") is not a failure: a new member holds no
+// certificate for the name before it is answered (section 5.4).
+func (t *tlsCheck) hold(a *CheckAnswer) {
+	if t == nil || a == nil {
+		return
+	}
+	for i := range a.Servers {
+		v := &a.Servers[i]
+		if !v.Pass {
+			continue
+		}
+		switch {
+		case v.TLS == nil:
+			v.Pass, v.Reason = false, "tls key: the checker does not check pins"
+		case *v.TLS == "":
+		default:
+			ok := false
+			for _, p := range t.pins {
+				if *v.TLS == hex.EncodeToString(p[:]) {
+					ok = true
+				}
+			}
+			if !ok {
+				v.Pass, v.Reason = false, "tls key: the server presented a key its host record does not list"
+			}
+		}
+	}
 }

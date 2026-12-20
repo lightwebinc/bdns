@@ -456,7 +456,10 @@ goes into its child zone (section 10.1), not the signed zone.
    `advert`, the members are the site's live serving advertisements, as
    the checker reads and verifies them; each address an advertisement's
    host name resolves to is a server of its own, with a verdict of its
-   own. Member records at an `advert` name are not read.
+   own. Member records at an `advert` name are not read. At a cut of a
+   signed origin (section 10), a member whose host record lists no TLS
+   key (spec section 10, key 10) is not answered (`no-tls-key`), and
+   each server is asked with its host's pins (section 5.4).
 4. **The site** is the checker's: its record, its bucket, its host name
    and its documents (section 5.4). A site the checker does not know
    gives no verdict (`no-site`): a name not answered before answers no
@@ -501,6 +504,7 @@ goes into its child zone (section 10.1), not the signed zone.
 | `<name> CAA 0 issue "<ca>; accounturi=<account>; validationmethods=<methods>"` | each answered member's host record with a `ca`, deduplicated; `accounturi` and `validationmethods` left out when empty. With none: `<name> CAA 0 issue ";"`, which forbids issuance | `grant` names |
 | `<name> HTTPS 1 . alpn=<protocols> port=<port> ipv4hint=... ipv6hint=...` | one record for each port and protocols of the answered members' host records, with those servers' addresses as hints; `port` left out at 443, `alpn` when there are no protocols | `grant` names |
 | `_acme-challenge.<name> TXT` | each text of each live challenge whose writer is an answered member at the name | `grant` names |
+| `_<port>._tcp.<name> TLSA 3 1 1 <hash>` | each distinct TLS key hash (host record key 10) of the answered members, at their host record's port | `grant` names at a cut of a signed origin, in the child zone |
 | `_bweb.<name> TXT` | the owner's binding leaf, as it stands | every bound name |
 
 At a `grant` name the renderer's CAA, HTTPS and `_acme-challenge` TXT
@@ -569,8 +573,10 @@ host name as `Host`.
 `members.checker_token_file` every question carries
 `Authorization: Bearer <token>`.
 
-**`GET /v1/check?site=<64 hex>&addr=<ip>&addr=<ip>...&port=<n>[&fresh=1]`**,
-for a grant name. The renderer sends the admitted members' addresses that
+**`GET /v1/check?site=<64 hex>&name=<name>&addr=<ip>&addr=<ip>...&port=<n>[&fresh=1]`**,
+for a grant name. `name` is the grant name in full, which the checker
+sends in `Host` and names in TLS: a site record of bweb's version 2 holds
+its names as hashes only. The renderer sends the admitted members' addresses that
 passed the public-address rule (section 5.1), and `port` is
 `challenge_port`. One request names at most 16
 addresses (the checker's `max_addrs`): the renderer asks a longer
@@ -580,6 +586,19 @@ verdicts stand. The checker challenges each exact address at
 `http://<address>:<port>` and keeps each verdict up to 60 s, per site,
 address and port; `fresh=1` asks for a new challenge whatever it holds
 (a finding, or a verdict half a lifetime old with `fresh_recheck`).
+
+**The TLS key, at a signed front door.** For a grant name at a cut of a
+signed origin the renderer adds `tls_port=<the host
+record's port>` and one `pin=<64 hex>` for each hash of the host record's
+key 10 (at most 4), and asks one host's pins and port at a time. For each
+address the checker then tries a TLS handshake at
+`<address>:<tls_port>` with SNI `name`, verifying no chain, and answers
+`"tls": "<64 hex>"`, the SHA-256 of the leaf certificate's
+SubjectPublicKeyInfo, or `"tls": ""` when no handshake completed. The
+renderer fails a passing verdict that has no `tls` member (a checker that
+does not know pins) or whose `tls` is not a pin. No handshake is not a
+failure: a new member holds no certificate for the name before it is
+answered (below), and a client that checks `TLSA` holds the key itself.
 
 **`GET /v1/advertised?site=<64 hex>[&fresh=1]`**, for an advert name. One
 entry for each live, verified advertisement of the site and each address
@@ -612,6 +631,7 @@ Both answer `200` with:
 | `samples`, `passed` | reads made, reads that held |
 | `reason` | why a failed one failed, the first failure; why an unjudged one could not be judged |
 | `unjudged` | optional, `true`: the checker cannot judge this address now (with `pass` false and a `reason`). Not a failure |
+| `tls` | present when the question named a `pin`: the presented key's SPKI SHA-256 in hex, or `""` when no handshake completed |
 
 | Status | Meaning | The renderer |
 | --- | --- | --- |
@@ -887,7 +907,7 @@ runtime's and the process's own.
 | `bdns_render_dnsmasq_not_representable` | `zone` | record sets a hosts file cannot hold |
 | `bdns_render_pass_seconds` | | one pass over every zone |
 | `bdns_render_members` | `zone`, `name`, `state` | members of a member name at the last pass: `admitted` (the rule admits it and it has a host record, or a live advertisement), `answered` (one of its addresses is answered) |
-| `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `org-unread`, `no-host`, `no-binding`, `no-site`, `no-checker`, `denied`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
+| `bdns_render_members_refused` | `zone`, `name`, `reason` | members not answered at the last pass, by reason: `not-granted`, `org-unread`, `no-host`, `no-binding`, `no-site`, `no-checker`, `denied`, `no-tls-key`; and addresses, by `address`, `challenge`, `unjudged` (section 5.1) |
 | `bdns_render_challenges_total` | `zone`, `result` | verdicts the local checker answered: `passed`, `failed`; and `error`, a question or an address it could not judge (no answer, an answer that is not verdicts such as a 503 or a 404, an entry marked `unjudged`) |
 | `bdns_render_challenge_seconds` | `result` | the time of the checker's answer, observed once for each verdict it carried and once for a question that failed |
 | `bdns_render_last_good_total` | `zone` | passes in which a name answered its last good set |

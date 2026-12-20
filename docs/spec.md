@@ -36,7 +36,8 @@ re-encodes to its own bytes, and an earlier reader reads a later record as
 its own, preserving and ignoring the new keys (rule 6). Version 2 adds the
 record set state's keys 13 and 14 and the origin state's keys 17 and 18
 this way (section 5.1): version 1 states are on a chain already. Version 3
-adds the origin state's keys 19 to 22 the same way (section 6.1). The member
+adds the origin state's keys 19 to 22 the same way (section 6.1), and
+version 4 the host record's key 10 (section 10). The member
 body (section 9) and the host record's key 9 (section 10) are amendments,
 not additions: no host has admitted either record, so none is kept
 anywhere.
@@ -769,7 +770,7 @@ site's record, its advertisements and its bucket.
 
 ## 10. Host record
 
-Magic `bdh` 0x01. Last key 9. A host record rides a carrier on the topic of
+Magic `bdh` 0x01. Last key 10 (key 10 optional, added by version 4). A host record rides a carrier on the topic of
 a zone one of whose members names its host (section 12.7), not a topic of
 its own: it names no zone, and a host offers the same record on every zone
 it serves. Version 1 admits none.
@@ -785,6 +786,17 @@ it serves. Version 1 admits none.
 | 7 | location | text | an IATA metro code, three upper-case letters, or empty |
 | 8 | expiry | time | not believed after this; when admitted, at most 1 day past the host's clock |
 | 9 | methods | array of text | 0 to 8 ACME validation methods (RFC 8657), such as `dns-01`, each 1 to 32 bytes of lower-case letters, digits and hyphens, beginning and ending with a letter or digit, distinct, ascending; empty when `ca` is empty (label `methods`) |
+| 10 | tls | array of byte strings, optional | 1 to 4 SHA-256 hashes of the DER SubjectPublicKeyInfo of a TLS key the host may present, 32 bytes each, distinct, ascending (label `tls`). Absent when the host lists none: an empty array is refused, so a record has one encoding. Up to four, so the next key is listed before it is used |
+
+**A TLS key at a signed front door.** At a `grant` name that is a cut of a
+signed origin (its members are the child zone's, section 8), a member
+whose host record lists no TLS key is not answered (`no-tls-key`): a
+client that checks the rendered `TLSA` would fail against it, and so
+would the name for every such client. At any other name key 10 renders
+nothing; bdns's own clients may still read it. A roll: list the next key,
+wait two lifetimes of the address set (RFC 7671 section 8.1), deploy it,
+drop the old one. A renewal keeps the key (Caddy `reuse_private_keys`),
+or every renewal is a roll.
 
 ## 11. Texts in DNS
 
@@ -795,6 +807,7 @@ it serves. Version 1 admits none.
 | Any other binding | `_<label>.<name> TXT "v=<label><version> field=value ..."`, in the one form and with the labels of bcommon's binding registry (bcommon `docs/bindings.md`, package `binding`): `_overlay` and `_trust` are written into the domain's `/manifest.json` by the publisher's tool. bdns renders a binding as the text it is and protects it (section 5.1); it never reads a binding of another service at admission |
 | The authorities of a front-door name | `<name> CAA 0 issue "<ca>; accounturi=<account>; validationmethods=<method>,<method>"`, one for each distinct `ca`, `account` and `methods` of the admitted members' host records with a `ca`; `accounturi` is left out when `account` is empty, and `validationmethods` when `methods` is. With no such member: `<name> CAA 0 issue ";"` |
 | A challenge text | `_acme-challenge.<name> TXT "<text>"`, one for each text of each live challenge of an admitted member of `<name>` |
+| The TLS keys of a signed front door | `_<port>._tcp.<name> TLSA 3 1 1 <hash>`, in the child zone at the cut, one for each distinct key 10 hash of each answered member's host record, at that record's `port`, with the address set's lifetime. `3 1 1` is DANE-EE, SPKI, SHA-256, the form RFC 7671 section 5.1 recommends |
 
 ## 12. Admission
 

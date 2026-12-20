@@ -1185,7 +1185,7 @@ most 1,000 outputs.
 
 ```text
 bdns host [-addr IP,...] [-port N] [-alpn LIST] [-ca DOMAIN] [-account URI]
-          [-methods LIST] [-location IATA] [-force]
+          [-methods LIST] [-location IATA] [-tls LIST] [-force]
 bdns host -drop
 ```
 
@@ -1195,6 +1195,19 @@ certificate authority's CAA domain, the account URI there, the ACME
 validation methods (RFC 8657) and an IATA metro code. The first needs
 `-addr`; later ones change only the fields their flags name. The record
 is held to the spec's rules before it is kept.
+
+`-tls` lists the TLS keys the server may present, at most four, each the
+SHA-256 of the key's SubjectPublicKeyInfo in 64 hexadecimal digits or a
+PEM file (certificate, public key or private key) whose key is hashed;
+`-tls ""` lists none. At a signed front door a member that lists none is
+not answered, and the renderer writes `TLSA 3 1 1` from them (spec
+section 10). To roll a key, list the next beside the current one, wait
+two lifetimes of the address set, deploy it, then list it alone. The
+hash of a key in a file:
+
+```text
+openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | sha256sum
+```
 
 A host record goes on the topic of a zone whose member names its host,
 after the member: a host refuses it before (`unnamed`). So `host` writes

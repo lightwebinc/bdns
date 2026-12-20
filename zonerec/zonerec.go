@@ -94,6 +94,7 @@ var (
 	ErrCA        = errors.New("zonerec: not a certificate authority's domain")
 	ErrAccount   = errors.New("zonerec: an account with no certificate authority, or not of URI characters without \";\"")
 	ErrLocation  = errors.New("zonerec: not an IATA metro code")
+	ErrTLS       = errors.New("zonerec: TLS key hashes are present but not 1 to 4 32-byte strings, distinct and ascending")
 	ErrProof     = errors.New("zonerec: the proof does not hold")
 	ErrPresent   = errors.New("zonerec: the key is present")
 )
@@ -121,7 +122,7 @@ var reasons = []struct {
 	{ErrLabel, "label"}, {ErrName, "name"}, {ErrPart, "part"}, {ErrData, "data"}, {ErrLeaf, "leaf"},
 	{ErrScope, "scope"}, {ErrOrder, "order"}, {ErrDuplicate, "duplicate"}, {ErrKey, "key"},
 	{ErrGenesis, "genesis"}, {ErrID, "id"}, {ErrExtension, "extension"}, {ErrMember, "member"},
-	{ErrFinding, "finding"}, {ErrChallenge, "challenge"}, {ErrMethods, "methods"},
+	{ErrFinding, "finding"}, {ErrChallenge, "challenge"}, {ErrMethods, "methods"}, {ErrTLS, "tls"},
 	{ErrAddress, "address"}, {ErrProtocol, "protocol"}, {ErrCA, "ca"}, {ErrAccount, "account"},
 	{ErrLocation, "location"}, {ErrProof, "proof"}, {ErrPresent, "present"},
 	{ErrMismatch, "mismatch"}, {ErrRendererType, "renderer-type"}, {ErrCNAME, "cname"}, {ErrCut, "cut"},

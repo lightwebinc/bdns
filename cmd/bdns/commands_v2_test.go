@@ -104,7 +104,8 @@ func TestGrantToAnswer(t *testing.T) {
 	hostHome := filepath.Join(t.TempDir(), "host")
 	r.init(hostHome)
 	r.fundIn(hostHome, "-attach", "16", "-host", "4")
-	out := r.in(hostHome, "host", "-addr", "127.0.0.2", "-port", "8443", "-alpn", "h2,http/1.1", "-ca", "ca.example.org", "-methods", "dns-01")
+	out := r.in(hostHome, "host", "-addr", "127.0.0.2", "-port", "8443", "-alpn", "h2,http/1.1", "-ca", "ca.example.org", "-methods", "dns-01",
+		"-tls", strings.Repeat("ab", 32))
 	m := regexp.MustCompile(`writer   (0[23][0-9a-f]{64})`).FindStringSubmatch(out)
 	if m == nil || !strings.Contains(out, "no member of this home names this host yet") {
 		t.Fatalf("host: %s", out)

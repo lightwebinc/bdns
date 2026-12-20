@@ -90,12 +90,12 @@ func TestChecker(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := &checker{base: srv.URL, token: "tok", client: srv.Client()}
-	a, err := c.check(context.Background(), site, []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::1")}, 80, true)
+	a, err := c.check(context.Background(), site, "www.example.com", []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::1")}, 80, true, nil)
 	if err != nil || len(a.Servers) != 1 || !a.Servers[0].Pass {
 		t.Fatalf("%v %+v", err, a)
 	}
 	hexSite := "ab" + strings.Repeat("00", 31)
-	if want := "/v1/check?addr=192.0.2.10&addr=2001%3Adb8%3A%3A1&fresh=1&port=80&site=" + hexSite + " Bearer tok"; got[0] != want {
+	if want := "/v1/check?addr=192.0.2.10&addr=2001%3Adb8%3A%3A1&fresh=1&name=www.example.com&port=80&site=" + hexSite + " Bearer tok"; got[0] != want {
 		t.Fatalf("asked %s\nwant  %s", got[0], want)
 	}
 	if _, err := c.advertised(context.Background(), site, false); err != nil || got[1] != "/v1/advertised?site="+hexSite+" Bearer tok" {
@@ -103,16 +103,16 @@ func TestChecker(t *testing.T) {
 	}
 	for st, want := range map[int]error{http.StatusServiceUnavailable: ErrUnjudged, http.StatusNotFound: ErrUnknownSite} {
 		status = st
-		if _, err := c.check(context.Background(), site, nil, 80, false); !errors.Is(err, want) {
+		if _, err := c.check(context.Background(), site, "www.example.com", nil, 80, false, nil); !errors.Is(err, want) {
 			t.Fatalf("%d: %v", st, err)
 		}
 	}
 	status = http.StatusBadRequest
-	if _, err := c.check(context.Background(), site, nil, 80, false); err == nil || errors.Is(err, ErrUnjudged) {
+	if _, err := c.check(context.Background(), site, "www.example.com", nil, 80, false, nil); err == nil || errors.Is(err, ErrUnjudged) {
 		t.Fatalf("400: %v", err)
 	}
 	srv.Close()
-	if _, err := c.check(context.Background(), site, nil, 80, false); !errors.Is(err, ErrUnjudged) {
+	if _, err := c.check(context.Background(), site, "www.example.com", nil, 80, false, nil); !errors.Is(err, ErrUnjudged) {
 		t.Fatalf("no checker: %v", err)
 	}
 }
@@ -215,7 +215,7 @@ func TestCheckerSplits(t *testing.T) {
 	for i := range 20 {
 		addrs = append(addrs, netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)}))
 	}
-	a, err := c.check(context.Background(), site, addrs, 80, false)
+	a, err := c.check(context.Background(), site, "www.example.com", addrs, 80, false, nil)
 	if err != nil || len(asked) != 2 || len(asked[0]) != 16 || len(asked[1]) != 4 || len(a.Servers) != 20 {
 		t.Fatalf("%v: asked %v, %d verdicts", err, asked, len(a.Servers))
 	}
@@ -223,12 +223,12 @@ func TestCheckerSplits(t *testing.T) {
 		t.Fatalf("stamped %v and %v", a.Servers[0].received, a.Servers[19].received)
 	}
 	asked, busy = nil, 1
-	a, err = c.check(context.Background(), site, addrs, 80, false)
+	a, err = c.check(context.Background(), site, "www.example.com", addrs, 80, false, nil)
 	if !errors.Is(err, ErrUnjudged) || a == nil || len(a.Servers) != 16 {
 		t.Fatalf("one request busy: %v %+v", err, a)
 	}
 	asked, busy = nil, 0
-	if a, err = c.check(context.Background(), site, addrs[:3], 80, false); !errors.Is(err, ErrUnjudged) || a != nil {
+	if a, err = c.check(context.Background(), site, "www.example.com", addrs[:3], 80, false, nil); !errors.Is(err, ErrUnjudged) || a != nil {
 		t.Fatalf("all busy: %v %+v", err, a)
 	}
 }
@@ -292,7 +292,7 @@ func TestMemberNameChecker(t *testing.T) {
 	}
 	st := &memberState{good: map[string]*lastGood{}, adverts: map[string]*advertSet{}}
 	grant := func() *nameOutcome {
-		return r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: mr}, map[string]bool{}, map[string]bool{}, clock)
+		return r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: mr}, false, map[string]bool{}, map[string]bool{}, clock)
 	}
 	o := grant()
 	if len(asked) != 2 || len(asked[0]) != 16 || len(asked[1]) != 5 {
@@ -325,7 +325,7 @@ func TestMemberNameChecker(t *testing.T) {
 	// An advert name: www's URL at one address listed three times, two of
 	// them mapped, and at a second address; another URL at the first.
 	adv := &zonerec.MemberRule{Rule: zonerec.RuleAdvert}
-	o = r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: adv}, map[string]bool{}, map[string]bool{}, clock)
+	o = r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: adv}, false, map[string]bool{}, map[string]bool{}, clock)
 	if len(o.answered) != 3 || o.admitted != 2 {
 		t.Fatalf("advert: answered %d, admitted %d", len(o.answered), o.admitted)
 	}
@@ -344,7 +344,7 @@ func TestMemberNameChecker(t *testing.T) {
 		}
 		asked = nil
 		for _, ru := range []rule{{name: www, mr: mr}, {name: www, mr: adv}} {
-			o = r.memberName(context.Background(), "example.com", st, recs, answer, ru, map[string]bool{}, map[string]bool{}, clock)
+			o = r.memberName(context.Background(), "example.com", st, recs, answer, ru, false, map[string]bool{}, map[string]bool{}, clock)
 			if len(o.answered) != 0 || o.refused[RefusedDenied] == 0 || len(asked) != 0 {
 				t.Fatalf("%s: answered %d, refused %v, asked %d", line, len(o.answered), o.refused, len(asked))
 			}
@@ -411,7 +411,7 @@ func TestFreshRecheck(t *testing.T) {
 	pass := func(at time.Duration) []ask {
 		clock = time.Unix(10000, 0).Add(at)
 		asks = nil
-		r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: mr}, map[string]bool{}, map[string]bool{}, clock)
+		r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: mr}, false, map[string]bool{}, map[string]bool{}, clock)
 		return asks
 	}
 	if got := pass(0); len(got) != 1 || got[0] != (ask{"198.51.100.1 198.51.100.2", false}) {

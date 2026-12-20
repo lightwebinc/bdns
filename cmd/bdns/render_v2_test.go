@@ -495,7 +495,7 @@ func TestRenderMembers(t *testing.T) {
 		t.Fatalf("a finding ran %v challenges, want 1", got-passed)
 	}
 	// Each renderer asked for a fresh challenge of A's address alone.
-	if q := fc.asked()[before:]; len(q) != 2 || q[0] != q[1] || q[0] != "/v1/check?addr=127.0.0.2&fresh=1&port=8080&site="+hex.EncodeToString(siteID[:]) {
+	if q := fc.asked()[before:]; len(q) != 2 || q[0] != q[1] || q[0] != "/v1/check?addr=127.0.0.2&fresh=1&name=www.example.com&port=8080&site="+hex.EncodeToString(siteID[:]) {
 		t.Fatalf("a finding asked %v", q)
 	}
 	if got := answered(a.zone("example.com")); len(got) != 2 {

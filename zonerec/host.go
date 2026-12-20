@@ -23,7 +23,16 @@ const (
 	HKLocation  = 7 // an IATA metro code, three upper-case letters, or ""
 	HKExpiry    = 8 // Unix seconds after which it is not believed
 	HKMethods   = 9 // 0 to 8 ACME validation methods (RFC 8657), distinct, ascending; none when there is no authority
-	HKLast      = HKMethods
+	// HKTLS is optional, added in version 4 of the spec (section 10): 1 to
+	// 4 SHA-256 hashes of the SubjectPublicKeyInfo of a TLS key the host may
+	// present, distinct, ascending. Absent when the host lists none, so a
+	// record written before it re-encodes to its own bytes.
+	HKTLS  = 10
+	HKLast = HKTLS
+
+	// MaxTLS is the most TLS key hashes a host record lists: the key in
+	// use, and the next ones listed before they are used.
+	MaxTLS = 4
 
 	MaxMethods = 8
 	MaxMethod  = 32
@@ -40,7 +49,9 @@ type Host struct {
 	Location  string
 	Expiry    uint64
 	Methods   []string
-	Extra     cbor.Map
+	// TLS is the hashes of the TLS keys the host may present (key 10).
+	TLS   [][32]byte
+	Extra cbor.Map
 }
 
 var (
@@ -80,6 +91,14 @@ func ValidDomain(d string) bool {
 }
 
 func (h *Host) fields() cbor.Map {
+	m := h.fields9()
+	if len(h.TLS) > 0 {
+		m = append(m, cbor.Pair{Key: uint64(HKTLS), Val: record.Values32(h.TLS)})
+	}
+	return m
+}
+
+func (h *Host) fields9() cbor.Map {
 	addrs := make([]cbor.Value, len(h.Addresses))
 	for i, a := range h.Addresses {
 		addrs[i] = append([]byte{}, a...)
@@ -217,5 +236,20 @@ func DecodeHost(raw []byte) (*Host, error) {
 	if len(h.Methods) != 0 && h.CA == "" {
 		return nil, fieldErr(ErrMethods, HKMethods)
 	}
+	if f.Has(HKTLS) {
+		if h.TLS, err = f.List32(HKTLS, MaxTLS); err != nil || len(h.TLS) == 0 {
+			return nil, fieldErr(ErrTLS, HKTLS)
+		}
+	}
 	return h, nil
+}
+
+// HasTLS reports whether the host lists the TLS key hash k.
+func (h *Host) HasTLS(k [32]byte) bool {
+	for _, t := range h.TLS {
+		if t == k {
+			return true
+		}
+	}
+	return false
 }

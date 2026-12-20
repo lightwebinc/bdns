@@ -70,7 +70,7 @@ func TestMemberNameOrg(t *testing.T) {
 	}
 	st := &memberState{good: map[string]*lastGood{}, adverts: map[string]*advertSet{}}
 	pass := func() *nameOutcome {
-		return r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: mr}, map[string]bool{}, map[string]bool{}, clock)
+		return r.memberName(context.Background(), "example.com", st, recs, answer, rule{name: www, mr: mr}, false, map[string]bool{}, map[string]bool{}, clock)
 	}
 	fo := &fakeOrg{grants: map[string]bool{string([]byte{0x02, 2}): true}}
 	r.Org = fo
