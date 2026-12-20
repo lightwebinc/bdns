@@ -909,6 +909,66 @@ bdns follow [-zone ID | -origin ID] [-host URL] [-from SEQ] [-interval D] [-once
 
 Streams the chain's changes as JSON lines. See [follow.md](follow.md).
 
+### profile, probe, explain
+
+```text
+bdns profile -config FILE [-path P]... [-json] NAME
+bdns probe -config FILE [-ns HOST:PORT]... [-port N] [-roots FILE] [-path P]... [-json] NAME
+bdns explain -config FILE [-json] URL
+```
+
+They read the zones a renderer's configuration names (`bdns render`'s
+file; back ends are not needed and nothing is written) and take no
+`-home`. `profile` prints NAME's profile ([profile.md](profile.md)) and its
+digest; `-json` prints the canonical document alone. `probe` computes the
+profile, then asks each nameserver (`-ns`, default the zone's apex NS
+names with their glue) for every record set, connects to each answered
+address at `-port` (443) and holds its TLS key to the host records'
+hashes, fetches the profile's paths (`-path`, default `/` and
+`/manifest.json`) and reads `/manifest.json` against the bindings. It
+prints each difference and exits 1 when there is one; it publishes
+nothing. `explain` names, for what a reader sees at URL, the record behind
+it: the zone and its states, the binding, each admitted member with its
+member record, their TLS keys and authorities, members refused and why,
+and from the checker the path's status, redirect and headers with the site
+token that decides them.
+
+```text
+$ bdns explain -config render.json https://www.example.com/docs/
+name      www.example.com                          zone example.com, origin state <outpoint>
+binding   _bweb                                    site <id>, record set state <outpoint>
+member    192.0.2.10                               member record <outpoint>, host <key>, writer <key>
+tls key   sha256 <hash>                            host record key 10, host <key>
+authority ca.example, account <uri>                host record keys 5, 6, 9, host <key>
+object    /docs/ 200 "<etag>"                      site token <outpoint>
+redirect  none
+header    cache-control: no-cache                  site record, site token <outpoint>
+```
+
+### plan
+
+```text
+bdns plan [-json] [-config FILE] COMMAND ARGS...
+```
+
+Runs a write command (`set`, `delete`, `import`, `grant`, `advert`,
+`bind`, `cut`, `guard set`, `guard drop`; any other is refused) as far as the leaves it would write and prints the difference
+from the latest state instead of signing it: each record set added (`+`),
+removed (`-`) or changed (`~`), which of them the guard protects, and the
+checks across services (spec section 11): a site a `_bweb` binding names
+is known to the local checker and its record answers the name, and a
+name's `/manifest.json` agrees with its `_overlay` and `_trust` bindings.
+`-config` names the renderer configuration whose checker is asked; without
+it those checks are not made and the plan says so. Nothing is signed, paid
+or sent. `-json` prints the machine form alone.
+
+```text
+$ bdns plan -config render.json set -home ~/.bdns www2 300 A 192.0.2.9
+plan     example.com: 1 change(s), nothing signed
++ dns www2.example.com A: ttl 300: 192.0.2.9
+check    site www.example.com: ok: site <id> answers the name, token <outpoint>
+```
+
 ### prove
 
 ```text

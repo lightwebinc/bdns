@@ -35,6 +35,17 @@ until 1.0, a minor release may change the configuration.
   applies checks C2 to C7 and the guard check, exiting 5 when one fails
   (tracker R62); `-no-leaves` skips the read.
 
+- The profile and the commands that read it (derived configuration,
+  step C5; [docs/profile.md](docs/profile.md)): `bdns profile` computes
+  what a reader should observe at a name, as one canonical document with a
+  digest; `bdns probe` compares what the name's nameservers and servers
+  answer with it; `bdns explain` names the record behind each part;
+  `bdns plan COMMAND` shows what a write would change, with the checks
+  across services, and signs nothing. They read a renderer's
+  configuration; members count as the records admit them, before local
+  health. The checker contract gains `GET /v1/observe` (render.md section
+  5.4), which bweb 0.20.0's checker answers.
+
 ### Upgrade
 
 - A signed front door needs every member's host record to list its TLS

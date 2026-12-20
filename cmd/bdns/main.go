@@ -70,12 +70,16 @@ const usage = `bdns <command> [flags]
   follow    stream changes as JSON lines
   prove     a proof that a name is there, or is not, verified
   render    follow zones and write a DNS server's configuration (a daemon)
+  profile   what a reader should observe at a name, computed (docs/profile.md)
+  probe     compare what a name's servers answer with its profile
+  explain   for a URL, the record behind each thing a reader sees
+  plan      run a write command as far as its difference; sign nothing
   key       show, ksk: the home's DNSSEC keys (DNSKEY and DS)
   sign      sign what an origin answers: a signed origin state (DNSSEC)
   roll      zsk, ksk, status: roll a DNSSEC key in three timed steps
   version   print the version
 
-Every command but render takes -home DIR (default $BDNS_HOME, else
+Every command but render, profile, probe and explain takes -home DIR (default $BDNS_HOME, else
 ~/.bdns), -take-lease and -host-id ID (default $BDNS_HOST_ID; the home's
 lease, docs/command.md) and -h for its own flags. docs/command.md has the whole of it;
 docs/render.md has render.`
@@ -93,6 +97,8 @@ type cli struct {
 	// lease is taken (homelock).
 	takeLease bool
 	hostID    string
+	// plan is bdns plan: a write prints its difference and signs nothing.
+	plan *planMode
 	// warned is when each repeated warning was last given (warnEvery).
 	warned map[string]time.Time
 }
@@ -200,6 +206,14 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.cmdProve(ctx, args[1:])
 	case "render":
 		return c.cmdRender(ctx, args[1:])
+	case "profile":
+		return c.cmdProfile(ctx, args[1:])
+	case "probe":
+		return c.cmdProbe(ctx, args[1:])
+	case "explain":
+		return c.cmdExplain(ctx, args[1:])
+	case "plan":
+		return c.cmdPlan(ctx, args[1:])
 	case "key":
 		return c.cmdKey(ctx, args[1:])
 	case "sign":

@@ -315,7 +315,13 @@ const DefaultCatalogZone = "bdns.catalog.invalid"
 
 // LoadConfig reads and checks a configuration file. A member the file
 // names that this version does not know is an error.
-func LoadConfig(path string) (*Config, error) {
+func LoadConfig(path string) (*Config, error) { return loadConfig(path, false) }
+
+// LoadProfileConfig reads a configuration for a profiler (bdns profile,
+// probe, explain): the renderer's own file, or one with no back ends.
+func LoadProfileConfig(path string) (*Config, error) { return loadConfig(path, true) }
+
+func loadConfig(path string, profiler bool) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -325,6 +331,10 @@ func LoadConfig(path string) (*Config, error) {
 	var c Config
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if profiler && len(c.Backends) == 0 {
+		// Nothing is written: a stand-in back end passes the check.
+		c.Backends = []BackendConfig{{Kind: "dnsmasq", HostsDir: os.TempDir()}}
 	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)

@@ -21,10 +21,12 @@ import (
 // `bweb check`. bdns imports no bweb code: the challenge, the site's
 // record, its advertisements and the reference store are the checker's.
 
-// CheckPath and AdvertisedPath are the checker's two questions.
+// CheckPath and AdvertisedPath are the checker's questions for the
+// renderer; ObservePath is the profile's (docs/profile.md).
 const (
 	CheckPath      = "/v1/check"
 	AdvertisedPath = "/v1/advertised"
+	ObservePath    = "/v1/observe"
 )
 
 // Verdict is one server's verdict, as the checker answers it.
@@ -135,36 +137,9 @@ func (c *checker) advertised(ctx context.Context, site [32]byte, fresh bool) (*C
 }
 
 func (c *checker) ask(ctx context.Context, path string, q url.Values, fresh bool) (*CheckAnswer, error) {
-	if fresh {
-		q.Set("fresh", "1")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path+"?"+q.Encode(), nil)
+	body, err := c.get(ctx, path, q, fresh, maxCheckAnswer)
 	if err != nil {
 		return nil, err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	res, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnjudged, err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxCheckAnswer+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnjudged, err)
-	}
-	switch res.StatusCode {
-	case http.StatusOK:
-	case http.StatusServiceUnavailable:
-		return nil, fmt.Errorf("%w: %q", ErrUnjudged, firstLine(errors.New(strings.TrimSpace(string(body)))))
-	case http.StatusNotFound:
-		return nil, ErrUnknownSite
-	default:
-		return nil, fmt.Errorf("the checker answered %q: %q", res.Status, firstLine(errors.New(strings.TrimSpace(string(body)))))
-	}
-	if len(body) > maxCheckAnswer {
-		return nil, errors.New("the checker's answer is over 1 MiB")
 	}
 	var a CheckAnswer
 	if err := json.Unmarshal(body, &a); err != nil {
@@ -182,6 +157,43 @@ func (c *checker) ask(ctx context.Context, path string, q url.Values, fresh bool
 		a.Servers[i].received = at
 	}
 	return &a, nil
+}
+
+// get asks the checker one question and returns a 200's body, at most
+// limit bytes.
+func (c *checker) get(ctx context.Context, path string, q url.Values, fresh bool, limit int) ([]byte, error) {
+	if fresh {
+		q.Set("fresh", "1")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	res, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnjudged, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnjudged, err)
+	}
+	switch res.StatusCode {
+	case http.StatusOK:
+	case http.StatusServiceUnavailable:
+		return nil, fmt.Errorf("%w: %q", ErrUnjudged, firstLine(errors.New(strings.TrimSpace(string(body)))))
+	case http.StatusNotFound:
+		return nil, ErrUnknownSite
+	default:
+		return nil, fmt.Errorf("the checker answered %q: %q", res.Status, firstLine(errors.New(strings.TrimSpace(string(body)))))
+	}
+	if len(body) > limit {
+		return nil, fmt.Errorf("the checker's answer is over %d bytes", limit)
+	}
+	return body, nil
 }
 
 // MaxPins is the most TLS key hashes one /v1/check names: a host record's
@@ -242,4 +254,65 @@ func (t *tlsCheck) hold(a *CheckAnswer) {
 			}
 		}
 	}
+}
+
+// MaxObservePaths is the most paths one /v1/observe names.
+const MaxObservePaths = 16
+
+// maxObserveAnswer bounds an observe answer: it carries the manifest.
+const maxObserveAnswer = 4 << 20
+
+// Observed is the checker's answer to /v1/observe: what a reader should
+// observe of a site at a name, computed from its record and the store
+// (docs/render.md section 5.4).
+type Observed struct {
+	Site     string        `json:"site"`
+	Name     string        `json:"name"`
+	State    string        `json:"state"`
+	URLs     []ObservedURL `json:"urls"`
+	Manifest string        `json:"manifest"`
+}
+
+// ObservedURL is one path's expected answer.
+type ObservedURL struct {
+	Path     string            `json:"path"`
+	Status   int               `json:"status"`
+	ETag     string            `json:"etag"`
+	Headers  map[string]string `json:"headers"`
+	Location string            `json:"location"`
+}
+
+// Observer asks a checker the profile's question.
+type Observer struct{ c *checker }
+
+// NewObserver is an observer of the checker c names, nil when none.
+func NewObserver(c *Config) *Observer {
+	if c.Members.Checker == "" {
+		return nil
+	}
+	return &Observer{c: newChecker(&c.Members, nil)}
+}
+
+// Observe asks what a reader should observe for site at name, at paths
+// (none: the checker's defaults, / and /manifest.json).
+func (o *Observer) Observe(ctx context.Context, site, name string, paths []string) (*Observed, error) {
+	if len(paths) > MaxObservePaths {
+		return nil, fmt.Errorf("at most %d paths", MaxObservePaths)
+	}
+	q := url.Values{"site": {site}, "name": {name}}
+	for _, p := range paths {
+		q.Add("path", p)
+	}
+	body, err := o.c.get(ctx, ObservePath, q, true, maxObserveAnswer)
+	if err != nil {
+		return nil, err
+	}
+	var a Observed
+	if err := json.Unmarshal(body, &a); err != nil {
+		return nil, fmt.Errorf("the checker's answer: %w", err)
+	}
+	if a.Site != site || a.Name != name {
+		return nil, fmt.Errorf("the checker answered for site %q at %q", a.Site, a.Name)
+	}
+	return &a, nil
 }

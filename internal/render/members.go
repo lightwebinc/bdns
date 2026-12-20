@@ -209,6 +209,9 @@ type server struct {
 	// member, the advertisement's URL for an advert member.
 	url     string
 	hostRec *zonerec.Host
+	// carrier is a grant member's member record's outpoint, for a
+	// profile's explanation.
+	carrier string
 	// pins is a signed front door's server's TLS key hashes, its host
 	// record's key 10, which the checker holds the key it presents to.
 	pins [][32]byte
@@ -363,6 +366,9 @@ type nameOutcome struct {
 	// signed is a name that is a cut of a signed origin: its members are
 	// the child zone's, each must list a TLS key, and TLSA is written.
 	signed bool
+	// site is the site the name is bound to, when it is.
+	site  [32]byte
+	bound bool
 }
 
 // memberPass is what the members phase made of one zone.
@@ -445,6 +451,9 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 			o = r.memberName(ctx, z.cfg.Domain, st, recs, v.answer, ru, c != nil, triggered, unjudged, now)
 		}
 		mp.names = append(mp.names, o)
+		if r.admitOnly {
+			r.keepFacts(z.cfg.Domain, o)
+		}
 		name := ru.name
 		acme := append(zonerec.Name{"_acme-challenge"}, name...)
 		leaves := r.memberLeaves(o, recs, ttl, now)
@@ -541,6 +550,7 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 	o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2, signed: signed}
 	cfg := &r.cfg.Members
 	site, ok := siteBinding(answer, ru.name)
+	o.site, o.bound = site, ok
 	members := recs.membersAt(ru.name)
 	if !ok {
 		o.refused[RefusedNoBinding] += max(len(members), 1)
@@ -557,7 +567,7 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 		o.refused[RefusedDenied] += max(len(members), 1)
 		return o
 	}
-	if r.checker == nil {
+	if r.checker == nil && (!r.admitOnly || !o.grant) {
 		o.refused[RefusedNoChecker] += max(len(members), 1)
 		return o
 	}
@@ -604,9 +614,15 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 				if signed {
 					pins = h.TLS
 				}
-				servers = append(servers, &server{member: m.Writer(), host: m.Names, addr: addr, hostRec: h, pins: pins,
+				servers = append(servers, &server{member: m.Writer(), host: m.Names, addr: addr, hostRec: h, pins: pins, carrier: m.Outpoint.String(),
 					url: "http://" + netip.AddrPortFrom(addr, uint16(cfg.ChallengePort)).String()}) //nolint:gosec // 1 to 65535
 			}
+		}
+		if r.admitOnly {
+			// The profile (docs/profile.md): what the records admit,
+			// before local health. Nothing is challenged.
+			o.answered = servers
+			return o
 		}
 		// Ask for every server that is due: never judged, judged a lifetime
 		// ago, or named by a new finding, which asks for a fresh challenge.
@@ -754,6 +770,12 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 			servers, o.admitted = set.servers, set.urls
 			o.refused[RefusedAddress] += set.refused
 		}
+	}
+	if r.admitOnly {
+		// An advert name's profile: every advertised server the
+		// public-address rule lets through, whatever its verdict.
+		o.answered = servers
+		return o
 	}
 	var answered []*server
 	for _, sv := range servers {

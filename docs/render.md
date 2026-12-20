@@ -641,6 +641,33 @@ Both answer `200` with:
 | 404 | the checker does not know the site, or the site's record holds no proof that verifies | counts `no-site`. An advert name answers no member. A grant name's servers get no verdict, as for a 503: one never judged is not answered, and one that passed keeps its last verdict, three lifetimes at most, then the `last_good_seconds` bound of section 5.1 |
 | 503, or no answer | the checker cannot judge now (its store, its headers, a site still arriving) | keeps each last verdict, three lifetimes at most; the `last_good_seconds` bound of section 5.1 applies |
 
+**`GET /v1/observe?site=<64 hex>&name=<name>[&path=<p>]...[&fresh=1]`**,
+for the profile ([profile.md](profile.md)), asked by `bdns profile`,
+`probe`, `explain` and `plan`, never by the renderer. What a reader should
+observe of the site at the name, computed by the checker's own serving
+code from the site's record and the store; it never fetches a server. At
+most 16 paths, each starting with `/`, with no query or fragment; none
+asks for `/` and `/manifest.json`. `200` answers:
+
+```json
+{"site": "<64 hex>", "name": "www.example.com", "state": "<txid>.<vout>",
+ "urls": [{"path": "/", "status": 200, "etag": "\"<hex>\"",
+           "headers": {"cache-control": "no-cache", "content-type": "text/html"}, "location": ""}],
+ "manifest": "<base64 of /manifest.json, or empty>"}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `state` | the site token read |
+| `status`, `etag` | the path's status and ETag; a missing key is the site's 404 |
+| `headers` | exactly the headers the site's record decides (its header rules and `Content-Type`), names in lower case |
+| `location` | a redirect rule's target, else empty |
+| `manifest` | the bytes of `/manifest.json` when it is answered 200 and asked for |
+
+`404` is a site the checker does not know, `400` a name the site's record
+does not answer to, `503` a checker that cannot judge now. The answer is
+bounded to 4 MiB as read.
+
 **A site still arriving.** The checker asks the engine for a site's topic
 at its first question about it, and its record may take a while to
 arrive: for its first 30 s, an unknown site answers `503`, then `404`. A

@@ -88,6 +88,12 @@ type Renderer struct {
 	// childOwner is the configured zone each child zone written is of, by
 	// the child's domain: one zone's child is never another's.
 	childOwner map[string]string
+	// admitOnly is a profiler's renderer (NewProfiler): a member name
+	// answers every server its records admit, unchallenged, and member
+	// facts are kept for the profile.
+	admitOnly bool
+	// facts are a profiler's member facts by full name (profile.go).
+	facts map[string]*MemberFacts
 }
 
 // zone is one configured zone and what the last pass made of it.
@@ -120,6 +126,9 @@ type zone struct {
 	// childrenSeeded is whether the back ends' files of them were read in.
 	children       map[string]bool
 	childrenSeeded bool
+	// tokens names the origin and record set tokens last rendered, for a
+	// profiler.
+	tokens string
 }
 
 // New is a renderer over c, with a back end for each c names and the
@@ -979,6 +988,7 @@ func (r *Renderer) apply(z *zone, v *verdict) {
 	case "":
 		ot, st := v.origin.tip, v.paired
 		state = ot.Tx.TxID().String() + " " + st.Tx.TxID().String()
+		z.tokens = tokensOf(v)
 		if v.members != nil {
 			// What the members answer changes without a new state.
 			state += " " + v.members.digest

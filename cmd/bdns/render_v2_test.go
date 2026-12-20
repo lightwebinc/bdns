@@ -167,6 +167,9 @@ type fakeChecker struct {
 	down bool
 	ads  []fakeAd
 	asks []string
+	// observe answers /v1/observe, its name taken from the question; nil
+	// answers 404.
+	observe *render.Observed
 }
 
 func newFakeChecker(t *testing.T, site [32]byte, port int) (*fakeChecker, string) {
@@ -215,6 +218,16 @@ func (c *fakeChecker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			v.Passed, v.Reason = 1, "/a.txt: the bytes are not the object's"
 		}
 		return v
+	}
+	if r.URL.Path == render.ObservePath {
+		if c.observe == nil {
+			http.NotFound(w, r)
+			return
+		}
+		o := *c.observe
+		o.Site, o.Name = c.site, q.Get("name")
+		_ = json.NewEncoder(w).Encode(o)
+		return
 	}
 	a := render.CheckAnswer{Site: c.site, Servers: []render.Verdict{}}
 	switch r.URL.Path {
