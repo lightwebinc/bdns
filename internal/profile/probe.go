@@ -36,6 +36,33 @@ type Prober struct {
 	Roots *x509.CertPool
 	// Timeout bounds each question (default 10 s).
 	Timeout time.Duration
+	// AllowPrivate probes addresses that are not global unicast (loopback,
+	// private, link-local, shared); by default they are skipped, so a
+	// record cannot point the probe into its own network.
+	AllowPrivate bool
+}
+
+// Global reports whether a is a global unicast address: not loopback,
+// private, link-local, multicast, unspecified or shared (100.64.0.0/10).
+func Global(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !shared.Contains(a)
+}
+
+var shared = netip.MustParsePrefix("100.64.0.0/10")
+
+// ValidPath reports whether s is a path a probe may ask for: it starts
+// with /, and holds no backslash, query, fragment or control character.
+func ValidPath(s string) error {
+	if !strings.HasPrefix(s, "/") {
+		return fmt.Errorf("path %q does not start with /", s)
+	}
+	for _, r := range s {
+		if r == '\\' || r == '?' || r == '#' || r < 0x20 || r == 0x7f {
+			return fmt.Errorf("path %q has %q", s, r)
+		}
+	}
+	return nil
 }
 
 // Finding is one difference the probe saw.
@@ -53,9 +80,9 @@ func (pr *Prober) timeout() time.Duration {
 	return 10 * time.Second
 }
 
-// Probe observes p's name and returns every difference from p. It never
-// writes anything.
-func (pr *Prober) Probe(ctx context.Context, p *Profile) []Finding {
+// Probe observes p's name and returns every difference from p, and the
+// answered addresses it skipped as not global. It never writes anything.
+func (pr *Prober) Probe(ctx context.Context, p *Profile) (found []Finding, skipped []netip.Addr) {
 	var out []Finding
 	answered := map[netip.Addr]bool{}
 	member := p.TLS != nil
@@ -96,17 +123,21 @@ func (pr *Prober) Probe(ctx context.Context, p *Profile) []Finding {
 	}
 	slices.SortFunc(addrs, func(a, b netip.Addr) int { return a.Compare(b) })
 	for _, a := range addrs {
+		if !pr.AllowPrivate && !Global(a) {
+			skipped = append(skipped, a)
+			continue
+		}
 		out = append(out, pr.server(ctx, p, a)...)
 	}
-	return out
+	return out, skipped
 }
 
 // ask asks ns for set's name and type, without recursion.
 func (pr *Prober) ask(ctx context.Context, ns string, set RRSet) (RRSet, error) {
 	t, ok := dns.StringToType[set.Type]
 	if !ok {
-		if n, err := strconv.Atoi(strings.TrimPrefix(set.Type, "TYPE")); err == nil {
-			t = uint16(n) //nolint:gosec // a type number
+		if n, err := strconv.ParseUint(strings.TrimPrefix(set.Type, "TYPE"), 10, 16); err == nil && strings.HasPrefix(set.Type, "TYPE") {
+			t = uint16(n)
 		} else {
 			return RRSet{}, fmt.Errorf("type %s", set.Type)
 		}
@@ -256,6 +287,10 @@ func (pr *Prober) server(ctx context.Context, p *Profile, a netip.Addr) []Findin
 		return out
 	}
 	for _, u := range p.HTTP.URLs {
+		if err := ValidPath(u.Path); err != nil {
+			out = append(out, Finding{Part: "http", Where: where, Now: "not asked: " + err.Error()})
+			continue
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+p.Name+u.Path, nil)
 		if err != nil {
 			continue
@@ -311,7 +346,13 @@ func compareURL(where string, u URL, res *http.Response) []Finding {
 		out = append(out, Finding{Part: "http", Where: w + " location", Was: u.Location, Now: got})
 	}
 	if c := res.Header.Values("Set-Cookie"); len(c) > 0 {
-		out = append(out, Finding{Part: "http", Where: w + " set-cookie", Now: strings.Join(c, "; ")})
+		// The cookie names only: a value may be a secret.
+		names := make([]string, 0, len(c))
+		for _, v := range c {
+			n, _, _ := strings.Cut(v, "=")
+			names = append(names, strings.TrimSpace(n))
+		}
+		out = append(out, Finding{Part: "http", Where: w + " set-cookie", Now: strings.Join(names, ", ")})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Where < out[j].Where })
 	return out

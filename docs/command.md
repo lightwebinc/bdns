@@ -913,7 +913,7 @@ Streams the chain's changes as JSON lines. See [follow.md](follow.md).
 
 ```text
 bdns profile -config FILE [-path P]... [-json] NAME
-bdns probe -config FILE [-ns HOST:PORT]... [-port N] [-roots FILE] [-path P]... [-json] NAME
+bdns probe -config FILE [-ns HOST:PORT]... [-port N] [-roots FILE] [-allow-private] [-path P]... [-json] NAME
 bdns explain -config FILE [-json] URL
 ```
 
@@ -925,9 +925,14 @@ profile, then asks each nameserver (`-ns`, default the zone's apex NS
 names with their glue) for every record set, connects to each answered
 address at `-port` (443) and holds its TLS key to the host records'
 hashes, fetches the profile's paths (`-path`, default `/` and
-`/manifest.json`) and reads `/manifest.json` against the bindings. It
-prints each difference and exits 1 when there is one; it publishes
-nothing. `explain` names, for what a reader sees at URL, the record behind
+`/manifest.json`) and reads `/manifest.json` against the bindings. An
+address that is not global unicast (loopback, private, link-local,
+shared), answered or a zone nameserver's, is skipped with a note unless
+`-allow-private` is given, so a record cannot point the probe into the
+prober's own network. A path starts with `/` and holds no backslash,
+query, fragment or control character, from `-path` or from the checker.
+It prints each difference and exits 1 when there is one; for `Set-Cookie`
+it prints the cookie names, never their values. It publishes nothing. `explain` names, for what a reader sees at URL, the record behind
 it: the zone and its states, the binding, each admitted member with its
 member record, their TLS keys and authorities, members refused and why,
 and from the checker the path's status, redirect and headers with the site

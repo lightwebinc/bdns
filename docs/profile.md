@@ -56,7 +56,8 @@ of the state.
 | A record set at a name with no member rule | exactly the profile's records and TTL, from every nameserver |
 | A, AAAA, CAA, HTTPS, TLSA at a member name; `_acme-challenge` | a subset of the profile's (HTTPS compared without its address hints); CAA `0 issue ";"` is always allowed: it forbids issuance |
 | TLS | each address a nameserver answered: when its host record lists keys, the presented key's SPKI SHA-256 is one of them, no authority trusted; otherwise the certificate verifies against the roots |
-| HTTP | each sampled path: the status, the ETag, every header the site's record decides, the redirect, and no `Set-Cookie` |
+| HTTP | each sampled path: the status, the ETag, every header the site's record decides, the redirect, and no `Set-Cookie` (a finding names the cookies, never their values) |
+| Addresses | only global unicast addresses are probed unless the prober allows others; a skipped address is noted, not a finding |
 | Manifest | `/manifest.json`'s SHA-256 equals the stored object's, and its `metanet.overlays` and `metanet.trust` equal what the bindings call for |
 
 A probe is the prober's word. A server can tell a prober from a reader

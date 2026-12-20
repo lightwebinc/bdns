@@ -44,7 +44,9 @@ until 1.0, a minor release may change the configuration.
   across services, and signs nothing. They read a renderer's
   configuration; members count as the records admit them, before local
   health. The checker contract gains `GET /v1/observe` (render.md section
-  5.4), which bweb 0.20.0's checker answers.
+  5.4), which bweb 0.20.0's checker answers The probe skips addresses that are not
+  global unicast unless `-allow-private` is given, asks only well-formed
+  paths, and names cookies without their values.
 
 ### Upgrade
 

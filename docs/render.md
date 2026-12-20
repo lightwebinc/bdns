@@ -666,7 +666,8 @@ asks for `/` and `/manifest.json`. `200` answers:
 
 `404` is a site the checker does not know, `400` a name the site's record
 does not answer to, `503` a checker that cannot judge now. The answer is
-bounded to 4 MiB as read.
+bounded to 4 MiB as read, and while it is decoded to 16 `urls` of at most
+64 `headers` each; an answer past a bound is refused.
 
 **A site still arriving.** The checker asks the engine for a site's topic
 at its first question about it, and its record may take a while to

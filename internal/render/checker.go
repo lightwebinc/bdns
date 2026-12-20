@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -307,12 +308,96 @@ func (o *Observer) Observe(ctx context.Context, site, name string, paths []strin
 	if err != nil {
 		return nil, err
 	}
-	var a Observed
-	if err := json.Unmarshal(body, &a); err != nil {
+	var w wireObserved
+	if err := json.Unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("the checker's answer: %w", err)
+	}
+	a := Observed{Site: w.Site, Name: w.Name, State: w.State, Manifest: w.Manifest}
+	for _, u := range w.URLs {
+		a.URLs = append(a.URLs, ObservedURL{Path: u.Path, Status: u.Status, ETag: u.ETag, Headers: u.Headers, Location: u.Location})
 	}
 	if a.Site != site || a.Name != name {
 		return nil, fmt.Errorf("the checker answered for site %q at %q", a.Site, a.Name)
 	}
 	return &a, nil
+}
+
+// maxObserveHeaders bounds the headers one observed path lists.
+const maxObserveHeaders = 64
+
+// wireObserved is Observed as decoded from a checker, its lists bounded
+// while they are decoded: an answer names at most MaxObservePaths paths,
+// each with at most maxObserveHeaders headers.
+type wireObserved struct {
+	Site     string      `json:"site"`
+	Name     string      `json:"name"`
+	State    string      `json:"state"`
+	URLs     boundedURLs `json:"urls"`
+	Manifest string      `json:"manifest"`
+}
+
+type wireURL struct {
+	Path     string         `json:"path"`
+	Status   int            `json:"status"`
+	ETag     string         `json:"etag"`
+	Headers  boundedHeaders `json:"headers"`
+	Location string         `json:"location"`
+}
+
+type boundedURLs []wireURL
+
+func (b *boundedURLs) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok == nil {
+		return err
+	}
+	if tok != json.Delim('[') {
+		return errors.New("urls is not a list")
+	}
+	for dec.More() {
+		if len(*b) == MaxObservePaths {
+			return fmt.Errorf("more than %d urls", MaxObservePaths)
+		}
+		var u wireURL
+		if err := dec.Decode(&u); err != nil {
+			return err
+		}
+		*b = append(*b, u)
+	}
+	return nil
+}
+
+type boundedHeaders map[string]string
+
+func (h *boundedHeaders) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok == nil {
+		return err
+	}
+	if tok != json.Delim('{') {
+		return errors.New("headers is not an object")
+	}
+	m := boundedHeaders{}
+	for dec.More() {
+		if len(m) == maxObserveHeaders {
+			return fmt.Errorf("more than %d headers", maxObserveHeaders)
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		k, ok := tok.(string)
+		if !ok {
+			return errors.New("a header name is not a string")
+		}
+		var v string
+		if err := dec.Decode(&v); err != nil {
+			return err
+		}
+		m[k] = v
+	}
+	*h = m
+	return nil
 }

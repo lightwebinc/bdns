@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -38,8 +39,8 @@ type paths []string
 
 func (p *paths) String() string { return strings.Join(*p, ",") }
 func (p *paths) Set(s string) error {
-	if !strings.HasPrefix(s, "/") || strings.ContainsAny(s, "?#") {
-		return fmt.Errorf("a path starts with / and has no query or fragment: %q", s)
+	if err := profile.ValidPath(s); err != nil {
+		return err
 	}
 	*p = append(*p, s)
 	return nil
@@ -259,6 +260,7 @@ func (c *cli) cmdProbe(ctx context.Context, args []string) error {
 	fs.Var(&ns, "ns", "a nameserver to ask, host:port (repeatable)")
 	port := fs.Int("port", 443, "the HTTPS port")
 	roots := fs.String("roots", "", "a PEM file of authorities for a server whose key is not pinned (default: the system's)")
+	private := fs.Bool("allow-private", false, "probe addresses that are not global unicast (loopback, private, link-local)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -276,9 +278,17 @@ func (c *cli) cmdProbe(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	prb := &profile.Prober{Nameservers: ns, HTTPSPort: *port}
+	prb := &profile.Prober{Nameservers: ns, HTTPSPort: *port, AllowPrivate: *private}
 	if len(ns) == 0 {
-		prb.Nameservers = nameservers(pr.run, p.Zone)
+		// The zone's own nameservers, global ones only unless allowed:
+		// a record must not point the probe into its own network.
+		for _, n := range nameservers(pr.run, p.Zone) {
+			if a, err := netip.ParseAddrPort(n); err == nil && !*private && !profile.Global(a.Addr()) {
+				c.notef("bdns: nameserver %s skipped: not a global address (-allow-private)", n)
+				continue
+			}
+			prb.Nameservers = append(prb.Nameservers, n)
+		}
 	}
 	if *roots != "" {
 		pem, err := os.ReadFile(*roots)
@@ -291,7 +301,10 @@ func (c *cli) cmdProbe(ctx context.Context, args []string) error {
 		}
 		prb.Roots = pool
 	}
-	found := prb.Probe(ctx, p)
+	found, skipped := prb.Probe(ctx, p)
+	for _, a := range skipped {
+		c.notef("bdns: %s skipped: not a global address (-allow-private)", a)
+	}
 	digest, _ := p.Digest()
 	if *js {
 		raw, err := json.Marshal(struct {
@@ -390,6 +403,14 @@ func (c *cli) cmdExplain(ctx context.Context, args []string) error {
 	path := u.EscapedPath()
 	if path == "" {
 		path = "/"
+	}
+	if err := profile.ValidPath(path); err != nil {
+		return usagef("explain: %v", err)
+	}
+	if u.Path != "" {
+		if err := profile.ValidPath(u.Path); err != nil {
+			return usagef("explain: %v", err)
+		}
 	}
 	pr, err := c.profiler(ctx, *cfg)
 	if err != nil {
@@ -651,6 +672,7 @@ func setsOf(leaves []*zonerec.Leaf, domain string) []profile.RRSet {
 func crossChecks(ctx context.Context, obs *render.Observer, leaves []*zonerec.Leaf, domain string) []Explained {
 	sites := map[string]string{}
 	manifests := map[string][]*binding.Binding{}
+	var bad []Explained
 	for _, l := range leaves {
 		if l.Type != zonerec.TypeTXT || len(l.Name) == 0 || !binding.IsBindingName(l.Name[0]) {
 			continue
@@ -659,6 +681,7 @@ func crossChecks(ctx context.Context, obs *render.Observer, leaves []*zonerec.Le
 		for _, t := range txtTexts(l, domain) {
 			b, err := binding.Parse(t)
 			if err != nil {
+				bad = append(bad, Explained{"binding", name, "does not parse: " + err.Error()})
 				continue
 			}
 			switch b.Label {
@@ -669,7 +692,7 @@ func crossChecks(ctx context.Context, obs *render.Observer, leaves []*zonerec.Le
 			}
 		}
 	}
-	var out []Explained
+	out := bad
 	names := make([]string, 0, len(sites))
 	for n := range sites {
 		names = append(names, n)

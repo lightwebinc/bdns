@@ -7,10 +7,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -148,16 +150,24 @@ func TestProbe(t *testing.T) {
 		TLS: &TLS{Servers: []Server{{Address: "127.0.0.1", Port: 443, SHA256: []string{pin}}}},
 		HTTP: &HTTP{URLs: []URL{{Path: "/", Status: 200, ETag: `"e1"`,
 			Headers: map[string]string{"content-type": "text/html", "cache-control": "no-cache"}}}}}
+	// By default a loopback address is skipped, never asked.
 	pr := &Prober{Nameservers: []string{ns}, HTTPSPort: port}
-	if f := pr.Probe(context.Background(), p); len(f) != 0 {
+	if f, skipped := pr.Probe(context.Background(), p); len(f) != 0 || len(skipped) != 1 || skipped[0].String() != "127.0.0.1" {
+		t.Fatalf("a private address: %v, skipped %v", f, skipped)
+	}
+	pr.AllowPrivate = true
+	if f, skipped := pr.Probe(context.Background(), p); len(f) != 0 || len(skipped) != 0 {
 		t.Fatalf("an honest server: %v", f)
 	}
 	mu.Lock()
-	extra["Cache-Control"], extra["Set-Cookie"], etag = "max-age=9", "a=1", `"stale"`
+	extra["Cache-Control"], extra["Set-Cookie"], etag = "max-age=9", "session=secret-value", `"stale"`
 	mu.Unlock()
-	f := pr.Probe(context.Background(), p)
+	f, _ := pr.Probe(context.Background(), p)
 	got := map[string]bool{}
 	for _, x := range f {
+		if strings.Contains(x.String(), "secret-value") {
+			t.Fatalf("a cookie value printed: %v", x)
+		}
 		got[x.Where[strings.LastIndex(x.Where, " ")+1:]] = true
 	}
 	if len(f) != 3 || !got["etag"] || !got["cache-control"] || !got["set-cookie"] {
@@ -165,7 +175,7 @@ func TestProbe(t *testing.T) {
 	}
 	// An unlisted key: the handshake is refused here.
 	p.TLS.Servers[0].SHA256 = []string{strings.Repeat("00", 32)}
-	f = pr.Probe(context.Background(), p)
+	f, _ = pr.Probe(context.Background(), p)
 	if len(f) != 1 || f[0].Part != "tls" {
 		t.Fatalf("an unlisted key: %v", f)
 	}
@@ -175,8 +185,47 @@ func TestProbe(t *testing.T) {
 	mu.Lock()
 	extra, etag = map[string]string{}, `"e1"`
 	mu.Unlock()
-	f = pr.Probe(context.Background(), p)
+	f, _ = pr.Probe(context.Background(), p)
 	if len(f) != 1 || f[0].Part != "dns" {
 		t.Fatalf("an address not admitted: %v", f)
+	}
+	// A path from the checker that is not a path is never asked.
+	p.DNS[0].Data = []string{"127.0.0.1"}
+	p.HTTP.URLs[0].Path = "@evil.example/"
+	f, _ = pr.Probe(context.Background(), p)
+	if len(f) != 1 || !strings.Contains(f[0].Now, "not asked") {
+		t.Fatalf("a bad path: %v", f)
+	}
+}
+
+func TestValidPath(t *testing.T) {
+	for _, s := range []string{"/", "/docs/", "/a%20b"} {
+		if err := ValidPath(s); err != nil {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	for _, s := range []string{"", "docs", "@x/", "/a\\b", "/a\nb", "/a\x7fb", "/a?b", "/a#b"} {
+		if ValidPath(s) == nil {
+			t.Errorf("%q passed", s)
+		}
+	}
+}
+
+func TestGlobal(t *testing.T) {
+	for s, want := range map[string]bool{"192.0.2.1": true, "2001:db8::1": true, "127.0.0.1": false,
+		"10.1.2.3": false, "169.254.1.1": false, "100.64.0.1": false, "::1": false, "fe80::1": false,
+		"::ffff:10.0.0.1": false, "0.0.0.0": false} {
+		if got := Global(netip.MustParseAddr(s)); got != want {
+			t.Errorf("%s: %v", s, got)
+		}
+	}
+}
+
+func TestAskType(t *testing.T) {
+	pr := &Prober{Timeout: time.Second}
+	for _, typ := range []string{"TYPE65536", "TYPE99999999", "65", "TYPEx"} {
+		if _, err := pr.ask(context.Background(), "127.0.0.1:1", RRSet{Name: "a.example", Type: typ}); err == nil || !strings.HasPrefix(err.Error(), "type ") {
+			t.Errorf("%s: %v", typ, err)
+		}
 	}
 }

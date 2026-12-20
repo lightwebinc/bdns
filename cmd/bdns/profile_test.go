@@ -164,4 +164,18 @@ func TestProfileCommands(t *testing.T) {
 	if !found {
 		t.Fatalf("plan bind checks %+v", rep.Checks)
 	}
+
+	// A binding that does not parse is a check line, not silence.
+	pl, errw, code = r.bare("plan", "-config", n.cfg, "set", "-home", r.home, "_bweb.bad", "300", "TXT", `"v=bweb1 site=zz"`)
+	if code != 0 || !strings.Contains(pl, "check    binding bad.example.com: does not parse") {
+		t.Fatalf("plan bad binding: %d %s%s", code, pl, errw)
+	}
+
+	// explain asks for a path only.
+	if _, _, code := r.bare("explain", "-config", n.cfg, "https://www.example.com/a%01b"); code != exitUsage {
+		t.Fatalf("explain control character: %d", code)
+	}
+	if _, _, code := r.bare("probe", "-config", n.cfg, "-path", `/a\b`, "www.example.com"); code != exitUsage {
+		t.Fatalf("probe backslash path: %d", code)
+	}
 }
