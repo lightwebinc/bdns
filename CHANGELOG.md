@@ -35,6 +35,14 @@ until 1.0, a minor release may change the configuration.
   applies checks C2 to C7 and the guard check, exiting 5 when one fails
   (tracker R62); `-no-leaves` skips the read.
 
+- The certificate watcher (derived configuration step C6, requirement
+  B19, tracker R62): with a `watch` block the renderer follows
+  Certificate Transparency logs (RFC 6962) and reports each certificate
+  or precertificate for a grant name whose key no admitted member's host
+  record lists, or whose issuer is not one of their authorities
+  (render.md section 5.7; `bdns_watch_findings_total`). It reports and
+  changes no answer.
+
 ### Upgrade
 
 - A signed front door needs every member's host record to list its TLS

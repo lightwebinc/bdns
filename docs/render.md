@@ -749,6 +749,49 @@ denied at once, not kept. Past it, the name answers its listed keys only. The
 renderer remembers the latest organization token it verified while it
 runs, and a host set that answers an older one is refused.
 
+### 5.7 The certificate watcher
+
+With a `watch` block ([configuration.md](configuration.md) section 3.4a)
+the renderer follows Certificate Transparency logs (RFC 6962) and reports
+each certificate, or precertificate, for a `grant` name that admission
+does not allow. At each pass it hands the watcher, for every grant name
+in full, the admitted members' host records: their TLS key hashes (key
+10) and their authorities (`ca`). A logged certificate whose names cover
+the grant name (the name itself, or a wildcard one label above it) is
+reported:
+
+| Reason | When |
+| --- | --- |
+| `key` | the name's admitted members list TLS keys, and none is the certificate's (SHA-256 of its SubjectPublicKeyInfo) |
+| `issuer` | the certificate's issuer is not one of their authorities, matched through `issuers`; a name that admits no member allows none, as its `CAA 0 issue ";"` says |
+
+A logged certificate shows its issuer, names and key, never the account
+that asked for it: without pinned keys the watcher can compare issuers
+and nothing more. At a signed front door every member lists its keys
+(spec section 10), so every certificate for the name carries a listed key
+or is reported. An unsigned name whose members list no key is held to its
+issuers alone.
+
+Each finding is one log line (`watch: zone ... certificate for ...`) and
+`bdns_watch_findings_total`. A certificate and its precertificate, or one
+certificate in two logs, is reported once while the watcher remembers
+it (4,096 at most). A log is read from where `state_file` says, up to
+`max_batches` batches of `batch` entries a round; a log the file does
+not name is read from its size when first seen (or from 0 with
+`from_start`), so a new watcher does not walk a log's history. A log that
+fails is logged once and read again next round.
+
+**Which logs.** The watcher reads the logs its operator names and no
+others: there is no built-in list. Name the logs the authorities in the
+zone's host records submit to (an authority's documentation lists them,
+and browsers' log lists say which are current), at least two run by
+different operators. The watcher compares what is logged; it does not
+check a log's signed tree head or its inclusion proofs.
+
+The watcher reports; it changes no answer. A finding is the operator's
+to act on (the owner removes the member, a host rolls its key). Publishing
+findings as records or as notices is not done in this version.
+
 ## 6. The dnsmasq back end
 
 ```json
@@ -896,6 +939,9 @@ runtime's and the process's own.
 | `bdns_render_zone_leaves` | `zone` | record sets written at the state last rendered |
 | `bdns_render_zone_leaves_skipped` | `zone` | record sets left out: a name would pass 255 bytes, or the data is not data of its type |
 | `bdns_render_zone_unmined` | `zone` | 1 while a state rendered is not known mined |
+| `bdns_watch_findings_total` | `zone`, `name`, `reason` | certificates the watcher reported, by reason: `key`, `issuer` (section 5.7) |
+| `bdns_watch_log_next_entry` | `log` | the next entry the watcher reads of a log |
+| `bdns_watch_log_errors_total` | `log` | rounds in which a log could not be read |
 | `bdns_render_zone_signatures_expire_timestamp_seconds` | `zone` | a signed zone: the earliest expiration of the RRSIGs last rendered, in Unix seconds; 0 for a zone not signed (section 10) |
 | `bdns_render_zone_lapsed_passed_over` | `zone` | 1 while a later state is passed over, unmined and past its `lapse` |
 | `bdns_render_polls_total` | `zone`, `result` | passes over a zone: `error` when the zone was `unreachable` (section 2), else `ok` |
