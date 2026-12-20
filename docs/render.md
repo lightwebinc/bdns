@@ -596,9 +596,14 @@ address the checker then tries a TLS handshake at
 `"tls": "<64 hex>"`, the SHA-256 of the leaf certificate's
 SubjectPublicKeyInfo, or `"tls": ""` when no handshake completed. The
 renderer fails a passing verdict that has no `tls` member (a checker that
-does not know pins) or whose `tls` is not a pin. No handshake is not a
-failure: a new member holds no certificate for the name before it is
-answered (below), and a client that checks `TLSA` holds the key itself.
+does not know pins) or whose `tls` is not a pin. No handshake is accepted
+only for a server not yet answered at the name: a new member holds no
+certificate for the name before it is answered (below). A server in the
+name's last good set, answered at the signed name or before it was
+signed, fails without a completed handshake showing a listed key, so a
+member cannot list a key it does not hold and black-hole the name's
+`TLSA` clients, and a name moves from unsigned to signed only with
+handshakes.
 
 **`GET /v1/advertised?site=<64 hex>[&fresh=1]`**, for an advert name. One
 entry for each live, verified advertisement of the site and each address

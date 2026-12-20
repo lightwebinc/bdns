@@ -29,7 +29,8 @@ until 1.0, a minor release may change the configuration.
   key so earlier records keep their bytes. `bdns host -tls` sets it from
   hashes or PEM files. At a cut of a signed origin a member that lists no
   key is not answered (`no-tls-key`), its servers are asked with their
-  pins (checker contract, `name`, `tls_port`, `pin`, the verdict's `tls`),
+  pins (checker contract, `name`, `tls_port`, `pin`, the verdict's `tls`;
+  no handshake passes only a server not yet answered at the name),
   and the child zone carries `_<port>._tcp.<name> TLSA 3 1 1` for the
   answered members' keys (derived configuration, step C2).
 
