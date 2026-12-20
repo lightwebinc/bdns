@@ -607,8 +607,9 @@ handshakes.
 
 `tls_port` is the member's own port from its host record: the checker
 dials a port the member chose, on an address the member chose, limited
-only by the public-address rule and `AllowRanges`. Operators keep
-`AllowRanges` to the public ranges they expect members in.
+only by the public-address rule and `members.allow_ranges`, which lets
+more through. Operators keep `allow_ranges` to the ranges they expect
+members in.
 
 **`GET /v1/advertised?site=<64 hex>[&fresh=1]`**, for an advert name. One
 entry for each live, verified advertisement of the site and each address
