@@ -71,6 +71,9 @@ type Metrics struct {
 	watchFindings *prometheus.CounterVec // zone, name, reason
 	watchNext     *prometheus.GaugeVec   // log
 	watchErrors   *prometheus.CounterVec // log
+	watchParse    *prometheus.CounterVec // log
+	watchShrink   *prometheus.CounterVec // log
+	watchSTH      *prometheus.CounterVec // log
 }
 
 // NewMetrics are metrics for one renderer, with the Go runtime's and the
@@ -127,7 +130,28 @@ func NewMetrics(version string) *Metrics {
 	m.watchFindings = counter("bdns_watch_findings_total", "Certificates logged for a grant name that the watcher reported, by reason: key (no admitted member's host record lists its key), issuer (not an authority the admitted members allow).", "zone", "name", "reason")
 	m.watchNext = gauge("bdns_watch_log_next_entry", "The next entry the watcher reads of a Certificate Transparency log.", "log")
 	m.watchErrors = counter("bdns_watch_log_errors_total", "Rounds in which a Certificate Transparency log could not be read.", "log")
+	m.watchParse = counter("bdns_watch_parse_errors_total", "Certificate entries of a log that do not parse, passed over.", "log")
+	m.watchShrink = counter("bdns_watch_log_shrunk_total", "Rounds in which a log's tree head showed fewer entries than seen before; the position is not moved back.", "log")
+	m.watchSTH = counter("bdns_watch_sth_bad_total", "Signed tree heads whose signature did not verify under the log's key, not used.", "log")
 	return m
+}
+
+func (m *Metrics) watchParseError(log string) {
+	if m != nil {
+		m.watchParse.WithLabelValues(log).Inc()
+	}
+}
+
+func (m *Metrics) watchShrunk(log string) {
+	if m != nil {
+		m.watchShrink.WithLabelValues(log).Inc()
+	}
+}
+
+func (m *Metrics) watchBadSTH(log string) {
+	if m != nil {
+		m.watchSTH.WithLabelValues(log).Inc()
+	}
 }
 
 func (m *Metrics) watchFinding(zone, name, reason string) {

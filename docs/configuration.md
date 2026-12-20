@@ -397,7 +397,7 @@ Optional: the certificate watcher ([render.md](render.md) section 5.7).
 
 | Key | Default | Rule | When it is wrong |
 | --- | --- | --- | --- |
-| `logs` | none; required | RFC 6962 logs, each its base URL up to `/ct/v1` (`https://ct.example.net/2026/`) | none, or not an `http` or `https` URL with no query: refused |
+| `logs` | none; required | RFC 6962 logs, each an object: `url`, the log's base URL up to `/ct/v1` (`https://ct.example.net/2026/`), and `public_key`, optional, the log's key as PEM or base64 DER (ECDSA or RSA), with which a tree head whose signature does not verify is not used | none; a URL that is not `https`, or has a query; a key that is neither PEM nor base64 DER of an ECDSA or RSA key: refused |
 | `state_file` | none; required | where each log's next entry is kept across restarts | absent: refused |
 | `issuers` | none | a CAA domain (a host record's `ca`) mapped to the issuer names its certificates carry, organization or common name, compared without case: `{"ca.example.org": ["Example CA"]}` | an authority mapped to no name: refused. An authority not mapped allows nothing: its certificates are reported |
 | `poll_seconds` | `60` | how often each log is asked for its new entries | outside 1 to 86400: refused |

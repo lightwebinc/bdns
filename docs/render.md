@@ -781,12 +781,25 @@ not name is read from its size when first seen (or from 0 with
 `from_start`), so a new watcher does not walk a log's history. A log that
 fails is logged once and read again next round.
 
+**What a log must hold to.** A log is asked over `https` only and no
+redirect is followed. With a `public_key`, each signed tree head's
+signature (SHA-256 with ECDSA or RSA over RFC 6962 section 3.5's tree
+head structure) is verified, and one that does not verify is not used
+(`bdns_watch_sth_bad_total`, a log line). A tree head smaller than one
+the log showed before, or than the position kept, is reported
+(`bdns_watch_log_shrunk_total`, a log line) and the position is not
+moved back: a log only grows. A certificate entry that does not parse is
+passed over and counted (`bdns_watch_parse_errors_total`, a log line with
+its index).
+
 **Which logs.** The watcher reads the logs its operator names and no
 others: there is no built-in list. Name the logs the authorities in the
 zone's host records submit to (an authority's documentation lists them,
 and browsers' log lists say which are current), at least two run by
-different operators. The watcher compares what is logged; it does not
-check a log's signed tree head or its inclusion proofs.
+different operators, each with its `public_key`. The watcher does not
+check the entries it reads against the tree head (inclusion and
+consistency proofs): a log that serves entries outside its tree is not
+caught here.
 
 The watcher reports; it changes no answer. A finding is the operator's
 to act on (the owner removes the member, a host rolls its key). Publishing
@@ -942,6 +955,9 @@ runtime's and the process's own.
 | `bdns_watch_findings_total` | `zone`, `name`, `reason` | certificates the watcher reported, by reason: `key`, `issuer` (section 5.7) |
 | `bdns_watch_log_next_entry` | `log` | the next entry the watcher reads of a log |
 | `bdns_watch_log_errors_total` | `log` | rounds in which a log could not be read |
+| `bdns_watch_parse_errors_total` | `log` | certificate entries that did not parse, passed over |
+| `bdns_watch_log_shrunk_total` | `log` | rounds in which a log's tree head showed fewer entries than seen before |
+| `bdns_watch_sth_bad_total` | `log` | tree heads whose signature did not verify under the log's `public_key`, not used |
 | `bdns_render_zone_signatures_expire_timestamp_seconds` | `zone` | a signed zone: the earliest expiration of the RRSIGs last rendered, in Unix seconds; 0 for a zone not signed (section 10) |
 | `bdns_render_zone_lapsed_passed_over` | `zone` | 1 while a later state is passed over, unmined and past its `lapse` |
 | `bdns_render_polls_total` | `zone`, `result` | passes over a zone: `error` when the zone was `unreachable` (section 2), else `ok` |

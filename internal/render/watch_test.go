@@ -28,7 +28,7 @@ func TestWatchPolicy(t *testing.T) {
 }
 
 func TestWatchConfig(t *testing.T) {
-	if err := (&watch.Config{Logs: []string{"https://ct.example.net/log"}, StateFile: "/x", Issuers: map[string][]string{"ca.example.org": nil}}).Check(); err == nil {
+	if err := (&watch.Config{Logs: []watch.LogConfig{{URL: "https://ct.example.net/log"}}, StateFile: "/x", Issuers: map[string][]string{"ca.example.org": nil}}).Check(); err == nil {
 		t.Fatal("an authority with no issuer names")
 	}
 }

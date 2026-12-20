@@ -418,11 +418,6 @@ func (c *Config) check() error {
 		if err := c.Watch.Check(); err != nil {
 			return err
 		}
-		for _, l := range c.Watch.Logs {
-			if _, err := watch.NewRFC6962(l, 0); err != nil {
-				return fmt.Errorf("watch: %w", err)
-			}
-		}
 	}
 	if len(c.Zones) == 0 {
 		return errors.New("zones names at least one zone")

@@ -41,7 +41,9 @@ until 1.0, a minor release may change the configuration.
   or precertificate for a grant name whose key no admitted member's host
   record lists, or whose issuer is not one of their authorities
   (render.md section 5.7; `bdns_watch_findings_total`). It reports and
-  changes no answer.
+  changes no answer. Logs are read over `https` with no redirect; a log's
+  optional `public_key` verifies each signed tree head; a tree head that
+  shrinks, and an entry that does not parse, are reported and counted.
 
 ### Upgrade
 

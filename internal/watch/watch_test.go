@@ -2,15 +2,20 @@ package watch
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -88,6 +93,13 @@ func leaf(der []byte, pre bool) (string, string) {
 type fakeLog struct {
 	mu      sync.Mutex
 	entries [][2]string
+	// sizeOverride, when set, is the tree size get-sth shows.
+	sizeOverride *int
+	// key signs the tree head; badSig spoils the signature.
+	key    *ecdsa.PrivateKey
+	badSig bool
+	// redirect answers every request with a redirect.
+	redirect bool
 }
 
 func (f *fakeLog) add(der []byte, pre bool) {
@@ -100,9 +112,28 @@ func (f *fakeLog) add(der []byte, pre bool) {
 func (f *fakeLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.redirect {
+		http.Redirect(w, r, "https://elsewhere.example/", http.StatusFound)
+		return
+	}
 	switch r.URL.Path {
 	case "/log/ct/v1/get-sth":
-		_ = json.NewEncoder(w).Encode(map[string]any{"tree_size": len(f.entries)})
+		size := len(f.entries)
+		if f.sizeOverride != nil {
+			size = *f.sizeOverride
+		}
+		root := make([]byte, 32)
+		sth := map[string]any{"tree_size": size, "timestamp": 1000, "sha256_root_hash": base64.StdEncoding.EncodeToString(root)}
+		if f.key != nil {
+			d := sha256.Sum256(TreeHeadInput(1000, uint64(size), root)) //nolint:gosec // a test size
+			sig, _ := ecdsa.SignASN1(rand.Reader, f.key, d[:])
+			if f.badSig {
+				sig[len(sig)-1] ^= 1
+			}
+			ds := append([]byte{4, 3, byte(len(sig) >> 8), byte(len(sig))}, sig...)
+			sth["tree_head_signature"] = base64.StdEncoding.EncodeToString(ds)
+		}
+		_ = json.NewEncoder(w).Encode(sth)
 	case "/log/ct/v1/get-entries":
 		start, _ := strconv.Atoi(r.URL.Query().Get("start"))
 		end, _ := strconv.Atoi(r.URL.Query().Get("end"))
@@ -132,9 +163,11 @@ func spki(t *testing.T, k *ecdsa.PrivateKey) [32]byte {
 // a restart and a new log starts at its size.
 func TestWatcher(t *testing.T) {
 	lab, other := newCA(t, "Lab CA"), newCA(t, "Other CA")
-	fl := &fakeLog{}
-	srv := httptest.NewServer(fl)
+	logKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader) // a CT log's key, as logs use: not ours to choose
+	fl := &fakeLog{key: logKey}
+	srv := httptest.NewTLSServer(fl)
 	defer srv.Close()
+	pub, _ := x509.MarshalPKIXPublicKey(&logKey.PublicKey)
 
 	// One entry before the watcher first sees the log: not read.
 	early, _ := other.issue(t, false, "shop.example.com")
@@ -147,12 +180,12 @@ func TestWatcher(t *testing.T) {
 	elsewhere, _ := other.issue(t, false, "www.example.org")
 	deep, _ := other.issue(t, false, "*.a.shop.example.com")
 
-	cfg := Config{Logs: []string{srv.URL + "/log"}, StateFile: filepath.Join(t.TempDir(), "watch.json"),
+	cfg := Config{Logs: []LogConfig{{URL: srv.URL + "/log", PublicKey: base64.StdEncoding.EncodeToString(pub)}}, StateFile: filepath.Join(t.TempDir(), "watch.json"),
 		Issuers: map[string][]string{"ca.lab.example": {"Lab CA"}}}
 	if err := cfg.Check(); err != nil {
 		t.Fatal(err)
 	}
-	cl, err := NewRFC6962(cfg.Logs[0], 5*time.Second)
+	cl, err := NewRFC6962(cfg.Logs[0].URL, cfg.Logs[0].PublicKey, 5*time.Second, srv.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,10 +264,150 @@ func TestParseEntryRefuses(t *testing.T) {
 	if _, _, err := ParseEntry(append(l, 0, 0, 9, 1), nil); err == nil {
 		t.Fatal("cut short")
 	}
-	if _, err := NewRFC6962("ftp://x", time.Second); err == nil {
-		t.Fatal("ftp")
+	for _, u := range []string{"ftp://x", "http://ct.example.net/log", "https://ct.example.net/log?x=1"} {
+		if _, err := NewRFC6962(u, "", time.Second, nil); err == nil {
+			t.Fatalf("%s taken", u)
+		}
 	}
-	if err := (&Config{Logs: []string{"https://x"}}).Check(); err == nil {
+	if err := (&Config{Logs: []LogConfig{{URL: "https://x"}}}).Check(); err == nil {
 		t.Fatal("no state file")
+	}
+	if err := (&Config{Logs: []LogConfig{{URL: "http://x"}}, StateFile: "/s"}).Check(); err == nil {
+		t.Fatal("http log")
+	}
+	if err := (&Config{Logs: []LogConfig{{URL: "https://x", PublicKey: "not a key"}}, StateFile: "/s"}).Check(); err == nil {
+		t.Fatal("bad key")
+	}
+}
+
+// newTestWatcher is a watcher over one fake log, with every report kept.
+type kept struct {
+	findings []Finding
+	parse    []uint64
+	shrunk   [][2]uint64
+	bad      []error
+	errs     []error
+}
+
+func newTestWatcher(t *testing.T, fl *fakeLog, key string) (*Watcher, *kept, *httptest.Server) {
+	t.Helper()
+	srv := httptest.NewTLSServer(fl)
+	t.Cleanup(srv.Close)
+	cfg := Config{Logs: []LogConfig{{URL: srv.URL + "/log", PublicKey: key}}, StateFile: filepath.Join(t.TempDir(), "w.json"), FromStart: true}
+	if err := cfg.Check(); err != nil {
+		t.Fatal(err)
+	}
+	cl, err := NewRFC6962(cfg.Logs[0].URL, key, 5*time.Second, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := New(cfg, []Log{cl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &kept{}
+	w.Report = func(f Finding) { k.findings = append(k.findings, f) }
+	w.ParseError = func(_ string, i uint64, _ error) { k.parse = append(k.parse, i) }
+	w.Shrunk = func(_ string, size, before uint64) { k.shrunk = append(k.shrunk, [2]uint64{size, before}) }
+	w.BadSTH = func(_ string, err error) { k.bad = append(k.bad, err) }
+	w.Error = func(_ string, err error) { k.errs = append(k.errs, err) }
+	return w, k, srv
+}
+
+// A certificate entry that does not parse is counted and passed over; a
+// leaf that is no certificate entry is passed over silently.
+func TestParseErrorsCounted(t *testing.T) {
+	lab := newCA(t, "Lab CA")
+	good, _ := lab.issue(t, false, "shop.example.com")
+	fl := &fakeLog{}
+	fl.add(good, false)
+	l := make([]byte, 12)
+	broken := base64.StdEncoding.EncodeToString(append(l, 0, 0, 9, 1))
+	other := base64.StdEncoding.EncodeToString([]byte{0, 1, 2})
+	fl.entries = append(fl.entries, [2]string{broken, ""}, [2]string{other, ""}, [2]string{"!!", ""})
+	w, k, _ := newTestWatcher(t, fl, "")
+	w.Round(context.Background())
+	if len(k.parse) != 2 || k.parse[0] != 1 || k.parse[1] != 3 || len(k.errs) != 0 || w.pos[w.logs[0].Name()] != 4 {
+		t.Fatalf("parse %v errs %v pos %d", k.parse, k.errs, w.pos[w.logs[0].Name()])
+	}
+}
+
+// A tree head smaller than one seen before is reported and the position
+// stays; growth again reads on.
+func TestShrinkReported(t *testing.T) {
+	lab := newCA(t, "Lab CA")
+	fl := &fakeLog{}
+	for range 3 {
+		d, _ := lab.issue(t, false, "a.example.com")
+		fl.add(d, false)
+	}
+	w, k, _ := newTestWatcher(t, fl, "")
+	w.Round(context.Background())
+	one := 1
+	fl.sizeOverride = &one
+	w.Round(context.Background())
+	if len(k.shrunk) != 1 || k.shrunk[0] != [2]uint64{1, 3} || w.pos[w.logs[0].Name()] != 3 {
+		t.Fatalf("shrunk %v pos %d", k.shrunk, w.pos[w.logs[0].Name()])
+	}
+	fl.sizeOverride = nil
+	w.Round(context.Background())
+	if len(k.shrunk) != 1 || len(k.errs) != 0 {
+		t.Fatalf("after: %v %v", k.shrunk, k.errs)
+	}
+}
+
+// A redirect is not followed: the round fails.
+func TestRedirectRefused(t *testing.T) {
+	fl := &fakeLog{redirect: true}
+	w, k, _ := newTestWatcher(t, fl, "")
+	w.Round(context.Background())
+	if len(k.errs) != 1 || w.pos[w.logs[0].Name()] != 0 {
+		t.Fatalf("errs %v", k.errs)
+	}
+}
+
+// With a key, a tree head whose signature does not verify is not used and
+// is reported; under another key too; with the right one it is read.
+func TestSTHSignature(t *testing.T) {
+	lab := newCA(t, "Lab CA")
+	logKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pemOf := func(k *ecdsa.PrivateKey) string {
+		der, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
+		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	}
+	d, _ := lab.issue(t, false, "a.example.com")
+	fl := &fakeLog{key: logKey, badSig: true}
+	fl.add(d, false)
+	w, k, _ := newTestWatcher(t, fl, pemOf(logKey))
+	w.Round(context.Background())
+	if len(k.bad) != 1 || !errors.Is(k.bad[0], ErrBadSTH) || w.pos[w.logs[0].Name()] != 0 {
+		t.Fatalf("bad signature: %v pos %d", k.bad, w.pos[w.logs[0].Name()])
+	}
+	fl.badSig = false
+	w.Round(context.Background())
+	if len(k.bad) != 1 || w.pos[w.logs[0].Name()] != 1 {
+		t.Fatalf("good signature: %v pos %d", k.bad, w.pos[w.logs[0].Name()])
+	}
+	w2, k2, _ := newTestWatcher(t, fl, pemOf(otherKey))
+	w2.Round(context.Background())
+	if len(k2.bad) != 1 {
+		t.Fatalf("another key: %v", k2.bad)
+	}
+	// An RSA signature verifies under an RSA key; a SHA-1 one never does.
+	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
+	root := make([]byte, 32)
+	dg := sha256.Sum256(TreeHeadInput(5, 7, root))
+	sig, _ := rsa.SignPKCS1v15(rand.Reader, rk, crypto.SHA256, dg[:])
+	ds := append([]byte{4, 1, byte(len(sig) >> 8), byte(len(sig))}, sig...)
+	if err := VerifySTH(&rk.PublicKey, 5, 7, root, ds); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifySTH(&rk.PublicKey, 5, 8, root, ds); !errors.Is(err, ErrBadSTH) {
+		t.Fatal("another size verified")
+	}
+	ds[0] = 2
+	if err := VerifySTH(&rk.PublicKey, 5, 7, root, ds); !errors.Is(err, ErrBadSTH) {
+		t.Fatal("SHA-1")
 	}
 }

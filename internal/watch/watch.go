@@ -163,10 +163,19 @@ func Check(zones map[string]Policy, issuers map[string][]string, c *x509.Certifi
 	return out
 }
 
+// LogConfig is one log the watcher follows.
+type LogConfig struct {
+	// URL is the log's base URL up to /ct/v1, https only.
+	URL string `json:"url"`
+	// PublicKey is the log's key, PEM or base64 DER: with it, a signed
+	// tree head whose signature does not verify is not used. Optional.
+	PublicKey string `json:"public_key,omitempty"`
+}
+
 // Config is the watcher's part of the renderer's configuration.
 type Config struct {
-	// Logs are the RFC 6962 logs followed, each a base URL up to /ct/v1.
-	Logs []string `json:"logs"`
+	// Logs are the RFC 6962 logs followed.
+	Logs []LogConfig `json:"logs"`
 	// StateFile keeps each log's next entry across restarts.
 	StateFile string `json:"state_file"`
 	// Issuers maps an authority's CAA domain to the issuer names its
@@ -204,6 +213,11 @@ func (c *Config) Check() error {
 	if c.PollSeconds < 1 || c.PollSeconds > 86400 || c.Batch < 1 || c.Batch > 1000 || c.MaxBatches < 1 || c.MaxBatches > 10000 {
 		return errors.New("watch: poll_seconds is 1 to 86400, batch 1 to 1000, max_batches 1 to 10000")
 	}
+	for _, l := range c.Logs {
+		if _, err := NewRFC6962(l.URL, l.PublicKey, 0, nil); err != nil {
+			return fmt.Errorf("watch: %w", err)
+		}
+	}
 	for ca, names := range c.Issuers {
 		if len(names) == 0 {
 			return fmt.Errorf("watch: issuers %q names no issuer", ca)
@@ -220,10 +234,21 @@ type Watcher struct {
 	mu       sync.Mutex
 	zones    map[string]Policy
 	pos      map[string]uint64
-	seen     map[string]bool // issuer and serial of each certificate reported, bounded
+	seen     map[string]bool   // issuer and serial of each certificate reported, bounded
+	size     map[string]uint64 // the largest tree size each log has shown
 	Report   func(Finding)
 	Position func(log string, next uint64)
 	Error    func(log string, err error)
+	// ParseError is an entry of a log that is a certificate entry but does
+	// not parse: it is passed over, and counted.
+	ParseError func(log string, index uint64, err error)
+	// Shrunk is a log whose tree head is smaller than one it showed
+	// before, or than the position kept: a log must only grow. The
+	// position is not moved back.
+	Shrunk func(log string, size, before uint64)
+	// BadSTH is a tree head whose signature does not verify under the
+	// log's key: it is not used.
+	BadSTH func(log string, err error)
 }
 
 // maxSeen bounds the certificates remembered as reported: a final
@@ -233,7 +258,7 @@ const maxSeen = 4096
 
 // New is a watcher over logs, its positions read from the state file.
 func New(cfg Config, logs []Log) (*Watcher, error) {
-	w := &Watcher{cfg: cfg, logs: logs, zones: map[string]Policy{}, pos: map[string]uint64{}, seen: map[string]bool{}}
+	w := &Watcher{cfg: cfg, logs: logs, zones: map[string]Policy{}, pos: map[string]uint64{}, seen: map[string]bool{}, size: map[string]uint64{}}
 	b, err := os.ReadFile(cfg.StateFile)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -276,7 +301,12 @@ func (w *Watcher) save() error {
 // stood.
 func (w *Watcher) Round(ctx context.Context) {
 	for _, l := range w.logs {
-		if err := w.follow(ctx, l); err != nil && w.Error != nil {
+		err := w.follow(ctx, l)
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrBadSTH) && w.BadSTH != nil:
+			w.BadSTH(l.Name(), err)
+		case w.Error != nil:
 			w.Error(l.Name(), err)
 		}
 	}
@@ -289,6 +319,15 @@ func (w *Watcher) follow(ctx context.Context, l Log) error {
 	}
 	w.mu.Lock()
 	next, known := w.pos[l.Name()]
+	before := max(w.size[l.Name()], next)
+	if size < before {
+		w.mu.Unlock()
+		if w.Shrunk != nil {
+			w.Shrunk(l.Name(), size, before)
+		}
+		return nil
+	}
+	w.size[l.Name()] = size
 	if !known {
 		if !w.cfg.FromStart {
 			next = size
@@ -305,9 +344,14 @@ func (w *Watcher) follow(ctx context.Context, l Log) error {
 			break
 		}
 		end := min(next+uint64(w.cfg.Batch)-1, size-1) //nolint:gosec // 1 to 1000
-		entries, read, err := l.Entries(ctx, next, end)
+		entries, failed, read, err := l.Entries(ctx, next, end)
 		if err != nil {
 			return err
+		}
+		if w.ParseError != nil {
+			for _, f := range failed {
+				w.ParseError(l.Name(), f.Index, f.Err)
+			}
 		}
 		if read == 0 {
 			return fmt.Errorf("get-entries %d to %d: no entries", next, end)

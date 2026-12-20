@@ -154,8 +154,8 @@ func New(c *Config) (*Renderer, error) {
 	}
 	if c.Watch != nil {
 		var logs []watch.Log
-		for _, u := range c.Watch.Logs {
-			l, err := watch.NewRFC6962(u, time.Minute)
+		for _, lc := range c.Watch.Logs {
+			l, err := watch.NewRFC6962(lc.URL, lc.PublicKey, time.Minute, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -169,6 +169,18 @@ func New(c *Config) (*Renderer, error) {
 			r.Metrics.watchFinding(f.Zone, f.Name, f.Reason)
 		}
 		r.watch.Position = func(log string, next uint64) { r.Metrics.watchPosition(log, next) }
+		r.watch.ParseError = func(log string, index uint64, err error) {
+			r.Metrics.watchParseError(log)
+			r.logf("watch: log %s entry %d: a certificate entry that does not parse: %v", log, index, err)
+		}
+		r.watch.Shrunk = func(log string, size, before uint64) {
+			r.Metrics.watchShrunk(log)
+			r.logf("watch: log %s: its tree head shows %d entries, fewer than %d seen before; the position stays", log, size, before)
+		}
+		r.watch.BadSTH = func(log string, err error) {
+			r.Metrics.watchBadSTH(log)
+			r.logf("watch: log %s: %v; the tree head is not used", log, err)
+		}
 		r.watch.Error = func(log string, err error) {
 			r.Metrics.watchError(log)
 			r.logOnce("watch "+log, fmt.Sprintf("watch: log %s: %v", log, err))
