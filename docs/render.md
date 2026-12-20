@@ -605,6 +605,11 @@ member cannot list a key it does not hold and black-hole the name's
 `TLSA` clients, and a name moves from unsigned to signed only with
 handshakes.
 
+`tls_port` is the member's own port from its host record: the checker
+dials a port the member chose, on an address the member chose, limited
+only by the public-address rule and `AllowRanges`. Operators keep
+`AllowRanges` to the public ranges they expect members in.
+
 **`GET /v1/advertised?site=<64 hex>[&fresh=1]`**, for an advert name. One
 entry for each live, verified advertisement of the site and each address
 its URL's host resolves to, each challenged at its own pinned address.
