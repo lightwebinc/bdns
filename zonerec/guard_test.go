@@ -120,8 +120,19 @@ func TestProtectedWildcard(t *testing.T) {
 		{txt(zonerec.Name{"*"}, zonerec.TypeTXT), true},
 		{txt(zonerec.Name{"*", "www"}, zonerec.TypeTXT), true},
 		{txt(zonerec.Name{"_bweb", "www"}, zonerec.TypeTXT), true},
+		// Every label of bcommon's binding registry is protected, not only _bweb.
+		{txt(zonerec.Name{"_overlay"}, zonerec.TypeTXT), true},
+		{txt(zonerec.Name{"_trust", "www"}, zonerec.TypeTXT), true},
+		{txt(zonerec.Name{"_bdns", "shop"}, zonerec.TypeA), true},
+		{txt(zonerec.Name{"_mail", "www"}, zonerec.TypeTXT), false},
+		{txt(zonerec.Name{"www", "_overlay"}, zonerec.TypeTXT), false},
 		{txt(zonerec.Name{"www"}, zonerec.TypeTXT), false},
-		{txt(zonerec.Name{"*"}, zonerec.TypeA), false},
+		// Any type at a wildcard, and any DNAME, can answer for a binding
+		// name below it: protected.
+		{txt(zonerec.Name{"*"}, zonerec.TypeA), true},
+		{txt(zonerec.Name{"*", "www"}, zonerec.TypeCNAME), true},
+		{txt(zonerec.Name{"www"}, zonerec.TypeDNAME), true},
+		{txt(zonerec.Name{"www"}, zonerec.TypeCNAME), false},
 	} {
 		if got := zonerec.Protected(c.l); got != c.want {
 			t.Errorf("Protected(%v type %d) = %v", c.l.Name, c.l.Type, got)
@@ -332,10 +343,10 @@ func TestProtectedIn(t *testing.T) {
 		{zonetest.A(zonerec.Name{"www"}, 1), false},
 		{zonetest.A(nil, 1), false},
 		{zonetest.A(zonerec.Name{"a", "ns1"}, 1), false},
-		{zonetest.A(zonerec.Name{"*", "ns1"}, 1), false},
-		{alias(ns1, zonerec.TypeDNAME, "evil"), false},
+		{zonetest.A(zonerec.Name{"*", "ns1"}, 1), true}, // every wildcard and DNAME is protected (bindings below)
+		{alias(ns1, zonerec.TypeDNAME, "evil"), true},   // every wildcard and DNAME is protected (bindings below)
 		{typed(ns1, zonerec.TypeTXT, 'x'), false},
-		{zonetest.A(zonerec.Name{"*", "www"}, 1), false},
+		{zonetest.A(zonerec.Name{"*", "www"}, 1), true}, // every wildcard and DNAME is protected (bindings below)
 	} {
 		if got := p(c.l); got != c.want {
 			t.Errorf("%v type %d: %v", c.l.Name, c.l.Type, got)

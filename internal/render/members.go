@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,8 +18,10 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/miekg/dns"
 
+	"github.com/lightwebinc/bcommon/binding"
 	"github.com/lightwebinc/bdns/internal/chainread"
 	"github.com/lightwebinc/bdns/internal/present"
+	"github.com/lightwebinc/bdns/internal/watch"
 	"github.com/lightwebinc/bdns/module"
 	"github.com/lightwebinc/bdns/zonerec"
 )
@@ -38,10 +39,11 @@ const (
 	RefusedNoSite     = "no-site"     // the checker does not know the bound site
 	RefusedNoChecker  = "no-checker"  // no local checker is configured
 	RefusedDenied     = "denied"      // the refusal list names the bound site, or the name (site: or host:)
+	RefusedNoTLS      = "no-tls-key"  // a signed front door's member whose host record lists no TLS key
 )
 
 // MemberRefusals are every value of the reason label.
-var MemberRefusals = []string{RefusedNotGranted, RefusedOrgUnread, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoChecker, RefusedDenied}
+var MemberRefusals = []string{RefusedNotGranted, RefusedOrgUnread, RefusedNoHost, RefusedAddress, RefusedChallenge, RefusedUnjudged, RefusedNoBinding, RefusedNoSite, RefusedNoChecker, RefusedDenied, RefusedNoTLS}
 
 // rule is one member rule the origin answers: a name and its rule.
 type rule struct {
@@ -119,11 +121,9 @@ func Written(answer []*zonerec.Leaf, domain string) (kept []*zonerec.Leaf, ruled
 	return kept, ruled, skipped
 }
 
-var bindingText = regexp.MustCompile(`^v=bweb1 site=([0-9a-f]{64})$`)
-
 // binding is the site _bweb.<name> binds, spec section 11: false when the
 // name has none, or its texts name no site or more than one.
-func binding(leaves []*zonerec.Leaf, name zonerec.Name) ([32]byte, bool) {
+func siteBinding(leaves []*zonerec.Leaf, name zonerec.Name) ([32]byte, bool) {
 	want := append(zonerec.Name{zonerec.LabelBinding}, name...)
 	var site [32]byte
 	found := false
@@ -132,11 +132,12 @@ func binding(leaves []*zonerec.Leaf, name zonerec.Name) ([32]byte, bool) {
 			continue
 		}
 		for _, d := range l.Data {
-			m := bindingText.FindStringSubmatch(txtString(d.Wire(nil)))
-			if m == nil {
+			// The one form of bcommon's binding registry: v=bweb1 site=<64 hex>.
+			bd, err := binding.Parse(txtString(d.Wire(nil)))
+			if err != nil || bd.Label != "bweb" || bd.Version != 1 {
 				continue
 			}
-			b, _ := hex.DecodeString(m[1])
+			b, _ := hex.DecodeString(bd.Get("site"))
 			id := [32]byte(b)
 			if found && id != site {
 				return [32]byte{}, false
@@ -209,6 +210,21 @@ type server struct {
 	// member, the advertisement's URL for an advert member.
 	url     string
 	hostRec *zonerec.Host
+	// carrier is a grant member's member record's outpoint, for a
+	// profile's explanation.
+	carrier string
+	// pins is a signed front door's server's TLS key hashes, its host
+	// record's key 10, which the checker holds the key it presents to.
+	pins [][32]byte
+}
+
+// pinKey names a server's pins: a change of them is a new verdict.
+func (s *server) pinKey() string {
+	var b strings.Builder
+	for _, p := range s.pins {
+		b.WriteString(hex.EncodeToString(p[:]))
+	}
+	return b.String()
 }
 
 func (s *server) key() string { return hex.EncodeToString(s.member) + "|" + s.addr.String() }
@@ -216,7 +232,11 @@ func (s *server) key() string { return hex.EncodeToString(s.member) + "|" + s.ad
 // healthKey names the server's verdict for a site: its URL and the address
 // the checker dialed.
 func (s *server) healthKey(site [32]byte) string {
-	return hex.EncodeToString(site[:]) + " " + s.url + " " + s.addr.String()
+	k := hex.EncodeToString(site[:]) + " " + s.url + " " + s.addr.String()
+	if len(s.pins) > 0 {
+		k += " tls " + s.pinKey()
+	}
+	return k
 }
 
 // health is the last verdict on one server for one site, and when the
@@ -344,6 +364,15 @@ type nameOutcome struct {
 	refused  map[string]int
 	fallback bool
 	topics   int
+	// signed is a name that is a cut of a signed origin: its members are
+	// the child zone's, each must list a TLS key, and TLSA is written.
+	signed bool
+	// site is the site the name is bound to, when it is.
+	site  [32]byte
+	bound bool
+	// hosts are a grant name's admitted members' host records: what the
+	// certificate watcher allows for the name.
+	hosts []*zonerec.Host
 }
 
 // memberPass is what the members phase made of one zone.
@@ -420,15 +449,19 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 	var add, childAdded []*zonerec.Leaf
 	ttl := uint32(r.cfg.Members.TTLSeconds) //nolint:gosec // 1 to 60
 	for _, ru := range v.rules {
-		o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
+		c := v.childAt(ru.name, z.cfg.Domain)
+		o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2, signed: c != nil}
 		if !mp.stale {
-			o = r.memberName(ctx, z.cfg.Domain, st, recs, v.answer, ru, triggered, unjudged, now)
+			o = r.memberName(ctx, z.cfg.Domain, st, recs, v.answer, ru, c != nil, triggered, unjudged, now)
 		}
 		mp.names = append(mp.names, o)
+		if r.admitOnly {
+			r.keepFacts(z.cfg.Domain, o)
+		}
 		name := ru.name
 		acme := append(zonerec.Name{"_acme-challenge"}, name...)
 		leaves := r.memberLeaves(o, recs, ttl, now)
-		if c := v.childAt(name, z.cfg.Domain); c != nil {
+		if c != nil {
 			// A signed zone: the name is a cut, its members the child zone's.
 			fitted, skipped := addToChild(c, name, z.cfg.Domain, leaves)
 			childAdded = append(childAdded, fitted...)
@@ -443,6 +476,9 @@ func (r *Renderer) members(ctx context.Context, z *zone, v *verdict) {
 				l.Name.Equal(acme) && l.Type == zonerec.TypeTXT
 		})
 		add = append(add, leaves...)
+	}
+	if r.watch != nil && !mp.stale {
+		r.watch.SetPolicy(z.cfg.Domain, watchPolicy(z.cfg.Domain, mp.names))
 	}
 	kept := make([]*zonerec.Leaf, 0, len(v.zone.Leaves)+len(add))
 	for _, l := range v.zone.Leaves {
@@ -517,10 +553,11 @@ func (r *Renderer) granted(ctx context.Context, domain string, ru rule, writer [
 // memberName decides one name: its servers by its rule and the public-address rule, each
 // judged by the local checker when due, the answered set, and the last
 // good set when every admitted server fails.
-func (r *Renderer) memberName(ctx context.Context, domain string, st *memberState, recs *records, answer []*zonerec.Leaf, ru rule, triggered, unjudged map[string]bool, now time.Time) *nameOutcome {
-	o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2}
+func (r *Renderer) memberName(ctx context.Context, domain string, st *memberState, recs *records, answer []*zonerec.Leaf, ru rule, signed bool, triggered, unjudged map[string]bool, now time.Time) *nameOutcome {
+	o := &nameOutcome{name: ru.name, grant: ru.mr.Rule == zonerec.RuleGrant, refused: map[string]int{}, topics: 2, signed: signed}
 	cfg := &r.cfg.Members
-	site, ok := binding(answer, ru.name)
+	site, ok := siteBinding(answer, ru.name)
+	o.site, o.bound = site, ok
 	members := recs.membersAt(ru.name)
 	if !ok {
 		o.refused[RefusedNoBinding] += max(len(members), 1)
@@ -537,7 +574,7 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 		o.refused[RefusedDenied] += max(len(members), 1)
 		return o
 	}
-	if r.checker == nil {
+	if r.checker == nil && (!r.admitOnly || !o.grant) {
 		o.refused[RefusedNoChecker] += max(len(members), 1)
 		return o
 	}
@@ -554,11 +591,19 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 				o.refused[RefusedNoHost]++
 				continue
 			}
+			// At a signed front door a TLS key is part of admission (spec
+			// section 10): a client that checks the rendered TLSA fails
+			// against a member that lists none, so it is not answered.
+			if signed && len(h.TLS) == 0 {
+				o.refused[RefusedNoTLS]++
+				continue
+			}
 			if why := r.granted(ctx, domain, ru, m.Writer()); why != "" {
 				o.refused[why]++
 				continue
 			}
 			o.admitted++
+			o.hosts = append(o.hosts, h)
 			// An IPv4-mapped address is its IPv4 address: one server, asked
 			// about and written as IPv4.
 			mine := map[netip.Addr]bool{}
@@ -573,9 +618,19 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 					o.refused[RefusedAddress]++
 					continue
 				}
-				servers = append(servers, &server{member: m.Writer(), host: m.Names, addr: addr, hostRec: h,
+				var pins [][32]byte
+				if signed {
+					pins = h.TLS
+				}
+				servers = append(servers, &server{member: m.Writer(), host: m.Names, addr: addr, hostRec: h, pins: pins, carrier: m.Outpoint.String(),
 					url: "http://" + netip.AddrPortFrom(addr, uint16(cfg.ChallengePort)).String()}) //nolint:gosec // 1 to 65535
 			}
+		}
+		if r.admitOnly {
+			// The profile (docs/profile.md): what the records admit,
+			// before local health. Nothing is challenged.
+			o.answered = servers
+			return o
 		}
 		// Ask for every server that is due: never judged, judged a lifetime
 		// ago, or named by a new finding, which asks for a fresh challenge.
@@ -613,10 +668,27 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 			}
 		}
 		noSite := false
+		// A signed front door's servers are asked one host's pins and port
+		// at a time: the checker holds every address of a question to them.
+		var asks []ask
 		for i, batch := range batches {
-			if len(batch) == 0 {
-				continue
+			byPins := map[string]int{}
+			for _, sv := range batch {
+				k := ""
+				if len(sv.pins) > 0 {
+					k = sv.pinKey() + " " + strconv.Itoa(int(sv.hostRec.Port))
+				}
+				j, ok := byPins[k]
+				if !ok {
+					j = len(asks)
+					byPins[k] = j
+					asks = append(asks, ask{fresh: i == 1})
+				}
+				asks[j].servers = append(asks[j].servers, sv)
 			}
+		}
+		for _, q := range asks {
+			batch := q.servers
 			var addrs []netip.Addr
 			seen := map[netip.Addr]bool{}
 			for _, sv := range batch {
@@ -625,8 +697,22 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 					addrs = append(addrs, sv.addr)
 				}
 			}
+			var pin *tlsCheck
+			if len(batch[0].pins) > 0 {
+				pin = &tlsCheck{port: int(batch[0].hostRec.Port), pins: batch[0].pins, established: map[netip.Addr]bool{}}
+				// The last good set holds servers answered at the name,
+				// signed or not: each must now show a listed key.
+				if g := st.good[nk]; g != nil {
+					for _, sv := range batch {
+						if g.keys[sv.key()] {
+							pin.established[sv.addr] = true
+						}
+					}
+				}
+			}
 			start := time.Now()
-			a, err := r.checker.check(ctx, site, addrs, cfg.ChallengePort, i == 1)
+			a, err := r.checker.check(ctx, site, full, addrs, cfg.ChallengePort, q.fresh, pin)
+			pin.hold(a)
 			// A verdict is matched by its parsed address, never by its text.
 			got := r.judged(domain, site, a, err, time.Since(start), batch, func(v Verdict) (verdictKey, bool) {
 				addr, perr := netip.ParseAddr(v.Address)
@@ -701,6 +787,12 @@ func (r *Renderer) memberName(ctx context.Context, domain string, st *memberStat
 			servers, o.admitted = set.servers, set.urls
 			o.refused[RefusedAddress] += set.refused
 		}
+	}
+	if r.admitOnly {
+		// An advert name's profile: every advertised server the
+		// public-address rule lets through, whatever its verdict.
+		o.answered = servers
+		return o
 	}
 	var answered []*server
 	for _, sv := range servers {
@@ -974,6 +1066,36 @@ func (r *Renderer) memberLeaves(o *nameOutcome, recs *records, ttl uint32, now t
 		https = append(https, &dns.HTTPS{SVCB: dns.SVCB{Hdr: hdr(dns.TypeHTTPS), Priority: 1, Target: ".", Value: kv}})
 	}
 	_ = leaf(o.name, https)
+	// TLSA at a signed front door (spec section 11): 3 1 1, one for each
+	// TLS key hash of each answered member's host record, at the host
+	// record's port. A child zone is signed, so DANE clients can read it.
+	if o.signed {
+		ports := map[uint16]map[[32]byte]bool{}
+		var portOrder []int
+		for _, sv := range o.answered {
+			p := sv.hostRec.Port
+			if ports[p] == nil {
+				ports[p] = map[[32]byte]bool{}
+				portOrder = append(portOrder, int(p))
+			}
+			for _, k := range sv.hostRec.TLS {
+				ports[p][k] = true
+			}
+		}
+		sort.Ints(portOrder)
+		for _, p := range portOrder {
+			var hashes []string
+			for k := range ports[uint16(p)] { //nolint:gosec // a port, 1 to 65535
+				hashes = append(hashes, hex.EncodeToString(k[:]))
+			}
+			sort.Strings(hashes)
+			var tlsa []dns.RR
+			for _, h := range hashes {
+				tlsa = append(tlsa, &dns.TLSA{Hdr: hdr(dns.TypeTLSA), Usage: 3, Selector: 1, MatchingType: 1, Certificate: h})
+			}
+			_ = leaf(append(zonerec.Name{"_" + strconv.Itoa(p), "_tcp"}, o.name...), tlsa)
+		}
+	}
 	// _acme-challenge: the live texts of members answered at the name.
 	var texts []dns.RR
 	for _, c := range recs.challenges {
@@ -1050,4 +1172,33 @@ func (r *Renderer) pruneHealth() {
 	if len(r.logged) > 1<<16 {
 		clear(r.logged)
 	}
+}
+
+// watchPolicy is what admission allows for each grant name of a zone: the
+// TLS keys and authorities of its admitted members' host records. A name
+// that admits no member allows no key and no authority, as its CAA
+// forbids issuance.
+func watchPolicy(domain string, names []*nameOutcome) watch.Policy {
+	p := watch.Policy{}
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+	for _, o := range names {
+		if !o.grant {
+			continue
+		}
+		full := domain
+		if len(o.name) > 0 {
+			full = strings.ToLower(strings.Join(o.name, ".")) + "." + domain
+		}
+		a := watch.Allowed{Keys: map[[32]byte]bool{}, CAs: map[string]bool{}}
+		for _, h := range o.hosts {
+			for _, k := range h.TLS {
+				a.Keys[k] = true
+			}
+			if h.CA != "" {
+				a.CAs[h.CA] = true
+			}
+		}
+		p[full] = a
+	}
+	return p
 }

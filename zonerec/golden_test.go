@@ -56,6 +56,8 @@ func golden(t *testing.T) map[string]string {
 		"finding": finding(), "challenge": challenge(), "member_rule_grant": grantTwo(t), "member_rule_grant_org": grantOrgLeaf(t), "member_rule_advert": advertLeaf(t),
 		"record_set_guarded": guardedSet(t), "origin_guarded": guardedOrigin(t),
 		"origin_signed": so, "origin_signed_sigs": sso,
+		// Version 4: a host record listing TLS key hashes (key 10).
+		"host_tls": hostTLS(),
 	} {
 		raw, err := r.Encode()
 		if err != nil {

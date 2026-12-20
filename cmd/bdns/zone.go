@@ -437,6 +437,12 @@ func (c *cli) write(ctx context.Context, t *target, g *guardChange,
 		c.printf("no change: the latest state holds exactly this")
 		return nil
 	}
+	if c.plan != nil {
+		if g != nil && !bytes.Equal(tip.Guard(), g.key) {
+			c.printf("guard    the guard changes: the old guard's key signs this change")
+		}
+		return c.planReport(ctx, p.domain, before, leaves)
+	}
 	d, err := h.next(p.id, p.c, leaves, nil)
 	if err != nil {
 		return err

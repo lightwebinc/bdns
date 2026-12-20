@@ -3,14 +3,72 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
-## Unreleased
+## 0.18.0 - 2026-12-20
 
 ### Changed
 
-- Pins borg v0.15.0 (the custody key), bcommon v0.56.1 and bcommon devkit
+- The guard protects every label of bcommon's binding registry (`_bweb`,
+  `_bdns`, `_overlay`, `_trust`, and any label added there), not only
+  `_bweb` (spec section 5.1; derived configuration, step C1), and every
+  leaf at a wildcard name and every DNAME, which can answer for a binding
+  name below them. A change of
+  any binding needs the guard's signature. The renderer and `bdns bind`
+  read and write `_bweb` through bcommon's `binding` package, in the same
+  one form as before.
+- Pins borg v0.15.0 (the custody key), bcommon (now v0.59.0) and bcommon devkit
   v0.3.0, the versions overlay-engine pins, so a release passes
   `pin-check` (tracker R170). No quickstart counts group members: no
   expected output changes.
+- Pins bcommon v0.59.0 (package `binding`).
+
+### Added
+
+- Host record key 10 (spec section 10, version 4): 1 to 4 SHA-256 hashes
+  of the TLS keys the host may present, optional, added above the last
+  key so earlier records keep their bytes. `bdns host -tls` sets it from
+  hashes or PEM files. At a cut of a signed origin a member that lists no
+  key is not answered (`no-tls-key`), its servers are asked with their
+  pins (checker contract, `name`, `tls_port`, `pin`, the verdict's `tls`;
+  no handshake passes only a server not yet answered at the name),
+  and the child zone carries `_<port>._tcp.<name> TLSA 3 1 1` for the
+  answered members' keys (derived configuration, step C2).
+
+- `bdns prove` reads the state's leaves after a proof that holds and
+  applies checks C2 to C7 and the guard check, exiting 5 when one fails
+  (tracker R62); `-no-leaves` skips the read.
+
+- The profile and the commands that read it (derived configuration,
+  step C5; [docs/profile.md](docs/profile.md)): `bdns profile` computes
+  what a reader should observe at a name, as one canonical document with a
+  digest; `bdns probe` compares what the name's nameservers and servers
+  answer with it; `bdns explain` names the record behind each part;
+  `bdns plan COMMAND` shows what a write would change, with the checks
+  across services, and signs nothing. They read a renderer's
+  configuration; members count as the records admit them, before local
+  health. The checker contract gains `GET /v1/observe` (render.md section
+  5.4), which bweb 0.20.0's checker answers. The probe skips addresses
+  that are not global unicast unless `-allow-private` is given, asks only
+  well-formed paths, and names cookies without their values.
+
+- The certificate watcher (derived configuration step C6, requirement
+  B19, tracker R62): with a `watch` block the renderer follows
+  Certificate Transparency logs (RFC 6962) and reports each certificate
+  or precertificate for a grant name whose key no admitted member's host
+  record lists, or whose issuer is not one of their authorities
+  (render.md section 5.7; `bdns_watch_findings_total`). It reports and
+  changes no answer. Logs are read over `https` with no redirect; a log's
+  optional `public_key` verifies each signed tree head; a tree head that
+  shrinks, and an entry that does not parse, are reported and counted.
+
+### Upgrade
+
+- A signed front door needs every member's host record to list its TLS
+  key (`bdns host -tls`) and a checker that knows pins (bweb 0.20.0): a
+  member without a key, or a checker that leaves `tls` out, answers no
+  member there.
+- Hosts and renderers upgrade together: a host of 0.17.0 admits a change
+  of an `_overlay` or `_trust` binding without the guard's signature,
+  which this release refuses.
 
 ## 0.17.0 - 2026-12-19
 

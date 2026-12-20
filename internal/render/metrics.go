@@ -67,6 +67,13 @@ type Metrics struct {
 	recordsBad     *prometheus.GaugeVec     // zone
 
 	sigExpires *prometheus.GaugeVec // zone
+
+	watchFindings *prometheus.CounterVec // zone, name, reason
+	watchNext     *prometheus.GaugeVec   // log
+	watchErrors   *prometheus.CounterVec // log
+	watchParse    *prometheus.CounterVec // log
+	watchShrink   *prometheus.CounterVec // log
+	watchSTH      *prometheus.CounterVec // log
 }
 
 // NewMetrics are metrics for one renderer, with the Go runtime's and the
@@ -120,7 +127,49 @@ func NewMetrics(version string) *Metrics {
 	m.nameTopics = gauge("bdns_render_name_topics", "Topics one front-door name costs this node: the origin's, the record set's, the bound site's and its bucket's records topic, as far as they are known.", "zone", "name")
 	m.recordsBad = gauge("bdns_render_records_bad", "Records a host answered for the zone at the last pass that do not hold to their writer's signature, chain or expiry, and were left out.", "zone")
 	m.sigExpires = gauge("bdns_render_zone_signatures_expire_timestamp_seconds", "A signed zone: the earliest expiration of the RRSIGs last rendered, in Unix seconds; 0 for a zone not signed.", "zone")
+	m.watchFindings = counter("bdns_watch_findings_total", "Certificates logged for a grant name that the watcher reported, by reason: key (no admitted member's host record lists its key), issuer (not an authority the admitted members allow).", "zone", "name", "reason")
+	m.watchNext = gauge("bdns_watch_log_next_entry", "The next entry the watcher reads of a Certificate Transparency log.", "log")
+	m.watchErrors = counter("bdns_watch_log_errors_total", "Rounds in which a Certificate Transparency log could not be read.", "log")
+	m.watchParse = counter("bdns_watch_parse_errors_total", "Certificate entries of a log that do not parse, passed over.", "log")
+	m.watchShrink = counter("bdns_watch_log_shrunk_total", "Rounds in which a log's tree head showed fewer entries than seen before; the position is not moved back.", "log")
+	m.watchSTH = counter("bdns_watch_sth_bad_total", "Signed tree heads whose signature did not verify under the log's key, not used.", "log")
 	return m
+}
+
+func (m *Metrics) watchParseError(log string) {
+	if m != nil {
+		m.watchParse.WithLabelValues(log).Inc()
+	}
+}
+
+func (m *Metrics) watchShrunk(log string) {
+	if m != nil {
+		m.watchShrink.WithLabelValues(log).Inc()
+	}
+}
+
+func (m *Metrics) watchBadSTH(log string) {
+	if m != nil {
+		m.watchSTH.WithLabelValues(log).Inc()
+	}
+}
+
+func (m *Metrics) watchFinding(zone, name, reason string) {
+	if m != nil {
+		m.watchFindings.WithLabelValues(zone, name, reason).Inc()
+	}
+}
+
+func (m *Metrics) watchPosition(log string, next uint64) {
+	if m != nil {
+		m.watchNext.WithLabelValues(log).Set(float64(next))
+	}
+}
+
+func (m *Metrics) watchError(log string) {
+	if m != nil {
+		m.watchErrors.WithLabelValues(log).Inc()
+	}
 }
 
 // signatures sets a zone's earliest RRSIG expiration, 0 when unsigned.

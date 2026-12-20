@@ -20,6 +20,7 @@ import (
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/borg/hostclient"
 
+	"github.com/lightwebinc/bdns/internal/watch"
 	"github.com/lightwebinc/bdns/module"
 	"github.com/lightwebinc/bdns/zonerec"
 )
@@ -64,6 +65,9 @@ type Config struct {
 	// Members is how names with a member rule are answered (docs/render.md
 	// section 5). Optional: without a checker, such a name answers no member.
 	Members MembersConfig `json:"members,omitzero"`
+	// Watch follows Certificate Transparency for the zones' grant names
+	// (docs/render.md section 11). Optional.
+	Watch *watch.Config `json:"watch,omitempty"`
 }
 
 // MembersConfig is how the renderer answers a name with a member rule.
@@ -315,7 +319,13 @@ const DefaultCatalogZone = "bdns.catalog.invalid"
 
 // LoadConfig reads and checks a configuration file. A member the file
 // names that this version does not know is an error.
-func LoadConfig(path string) (*Config, error) {
+func LoadConfig(path string) (*Config, error) { return loadConfig(path, false) }
+
+// LoadProfileConfig reads a configuration for a profiler (bdns profile,
+// probe, explain): the renderer's own file, or one with no back ends.
+func LoadProfileConfig(path string) (*Config, error) { return loadConfig(path, true) }
+
+func loadConfig(path string, profiler bool) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -325,6 +335,10 @@ func LoadConfig(path string) (*Config, error) {
 	var c Config
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if profiler && len(c.Backends) == 0 {
+		// Nothing is written: a stand-in back end passes the check.
+		c.Backends = []BackendConfig{{Kind: "dnsmasq", HostsDir: os.TempDir()}}
 	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -409,6 +423,11 @@ func (c *Config) check() error {
 	}
 	if err := c.Members.check(); err != nil {
 		return err
+	}
+	if c.Watch != nil {
+		if err := c.Watch.Check(); err != nil {
+			return err
+		}
 	}
 	if len(c.Zones) == 0 {
 		return errors.New("zones names at least one zone")

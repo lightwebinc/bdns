@@ -909,10 +909,75 @@ bdns follow [-zone ID | -origin ID] [-host URL] [-from SEQ] [-interval D] [-once
 
 Streams the chain's changes as JSON lines. See [follow.md](follow.md).
 
+### profile, probe, explain
+
+```text
+bdns profile -config FILE [-path P]... [-json] NAME
+bdns probe -config FILE [-ns HOST:PORT]... [-port N] [-roots FILE] [-allow-private] [-path P]... [-json] NAME
+bdns explain -config FILE [-json] URL
+```
+
+They read the zones a renderer's configuration names (`bdns render`'s
+file; back ends are not needed and nothing is written) and take no
+`-home`. `profile` prints NAME's profile ([profile.md](profile.md)) and its
+digest; `-json` prints the canonical document alone. `probe` computes the
+profile, then asks each nameserver (`-ns`, default the zone's apex NS
+names with their glue) for every record set, connects to each answered
+address at `-port` (443) and holds its TLS key to the host records'
+hashes, fetches the profile's paths (`-path`, default `/` and
+`/manifest.json`) and reads `/manifest.json` against the bindings. An
+address that is not global unicast (loopback, private, link-local,
+shared), answered or a zone nameserver's, is skipped with a note unless
+`-allow-private` is given, so a record cannot point the probe into the
+prober's own network. A path starts with `/` and holds no backslash,
+query, fragment or control character, from `-path` or from the checker.
+It prints each difference and exits 1 when there is one; for `Set-Cookie`
+it prints the cookie names, never their values. It publishes nothing. `explain` names, for what a reader sees at URL, the record behind
+it: the zone and its states, the binding, each admitted member with its
+member record, their TLS keys and authorities, members refused and why,
+and from the checker the path's status, redirect and headers with the site
+token that decides them.
+
+```text
+$ bdns explain -config render.json https://www.example.com/docs/
+name      www.example.com                          zone example.com, origin state <outpoint>
+binding   _bweb                                    site <id>, record set state <outpoint>
+member    192.0.2.10                               member record <outpoint>, host <key>, writer <key>
+tls key   sha256 <hash>                            host record key 10, host <key>
+authority ca.example, account <uri>                host record keys 5, 6, 9, host <key>
+object    /docs/ 200 "<etag>"                      site token <outpoint>
+redirect  none
+header    cache-control: no-cache                  site record, site token <outpoint>
+```
+
+### plan
+
+```text
+bdns plan [-json] [-config FILE] COMMAND ARGS...
+```
+
+Runs a write command (`set`, `delete`, `import`, `grant`, `advert`,
+`bind`, `cut`, `guard set`, `guard drop`; any other is refused) as far as the leaves it would write and prints the difference
+from the latest state instead of signing it: each record set added (`+`),
+removed (`-`) or changed (`~`), which of them the guard protects, and the
+checks across services (spec section 11): a site a `_bweb` binding names
+is known to the local checker and its record answers the name, and a
+name's `/manifest.json` agrees with its `_overlay` and `_trust` bindings.
+`-config` names the renderer configuration whose checker is asked; without
+it those checks are not made and the plan says so. Nothing is signed, paid
+or sent. `-json` prints the machine form alone.
+
+```text
+$ bdns plan -config render.json set -home ~/.bdns www2 300 A 192.0.2.9
+plan     example.com: 1 change(s), nothing signed
++ dns www2.example.com A: ttl 300: 192.0.2.9
+check    site www.example.com: ok: site <id> answers the name, token <outpoint>
+```
+
 ### prove
 
 ```text
-bdns prove [-zone ID | -origin ID] [-scope ORIGIN] [-host URL] [-out FILE] [-state-out FILE] NAME [TYPE]
+bdns prove [-zone ID | -origin ID] [-scope ORIGIN] [-host URL] [-out FILE] [-state-out FILE] [-no-leaves] NAME [TYPE]
 bdns prove -verify FILE -state FILE
 ```
 
@@ -924,8 +989,10 @@ the question asked. Prints `present` with the records, or `absent`, and
 exits with code 6 when the proof does not hold. When the latest state
 fails one of checks C2 to C7, or the guard check, a host gives no proof against it: `prove`
 reads its leaves, prints the check, and exits with code 5. A proof a host
-does give is held to the state's root; `prove` does not read the leaves
-to apply the checks then.
+does give is held to the state's root, and then `prove` reads the state's
+leaves too and applies the same checks: a state that fails one exits 5
+although the proof holds, since no renderer writes it. `-no-leaves` skips
+that read (the proof alone, as before 0.18.0).
 
 `-scope` names an origin by its identifier or by the domain the home
 keeps for it, as `set -scope` does.
@@ -1185,7 +1252,7 @@ most 1,000 outputs.
 
 ```text
 bdns host [-addr IP,...] [-port N] [-alpn LIST] [-ca DOMAIN] [-account URI]
-          [-methods LIST] [-location IATA] [-force]
+          [-methods LIST] [-location IATA] [-tls LIST] [-force]
 bdns host -drop
 ```
 
@@ -1195,6 +1262,19 @@ certificate authority's CAA domain, the account URI there, the ACME
 validation methods (RFC 8657) and an IATA metro code. The first needs
 `-addr`; later ones change only the fields their flags name. The record
 is held to the spec's rules before it is kept.
+
+`-tls` lists the TLS keys the server may present, at most four, each the
+SHA-256 of the key's SubjectPublicKeyInfo in 64 hexadecimal digits or a
+PEM file (certificate, public key or private key) whose key is hashed;
+`-tls ""` lists none. At a signed front door a member that lists none is
+not answered, and the renderer writes `TLSA 3 1 1` from them (spec
+section 10). To roll a key, list the next beside the current one, wait
+two lifetimes of the address set, deploy it, then list it alone. The
+hash of a key in a file:
+
+```text
+openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | sha256sum
+```
 
 A host record goes on the topic of a zone whose member names its host,
 after the member: a host refuses it before (`unnamed`). So `host` writes

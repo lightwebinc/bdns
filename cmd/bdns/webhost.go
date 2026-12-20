@@ -51,6 +51,9 @@ type HostSpec struct {
 	Account   string   `json:"account,omitempty"`
 	Methods   []string `json:"methods,omitempty"`
 	Location  string   `json:"location,omitempty"`
+	// TLS is the hashes of the TLS keys the server may present, 64
+	// lower-case hexadecimal digits each, ascending (key 10).
+	TLS []string `json:"tls,omitempty"`
 }
 
 // Rec is one record this home writes and renews.
@@ -142,6 +145,13 @@ func (h *home) recordBytes(r *Rec) ([]byte, string, error) {
 		}
 		rec := &zonerec.Host{Host: h.genesis(), Port: w.Port, Protocols: w.Protocols, CA: w.CA, Account: w.Account,
 			Location: w.Location, Expiry: r.Expiry, Methods: w.Methods}
+		for _, t := range w.TLS {
+			b, err := hex.DecodeString(t)
+			if err != nil || len(b) != 32 {
+				return nil, "", fmt.Errorf("tls key hash %q is not 64 hexadecimal digits", t)
+			}
+			rec.TLS = append(rec.TLS, [32]byte(b))
+		}
 		for _, a := range w.Addresses {
 			ip, err := netip.ParseAddr(a)
 			if err != nil {
@@ -490,14 +500,22 @@ func (c *cli) cmdMember(ctx context.Context, args []string) error {
 }
 
 const hostSynopsis = `host [-addr IP,...] [-port N] [-alpn LIST] [-ca DOMAIN] [-account URI]
-     [-methods LIST] [-location IATA] [-force]
+     [-methods LIST] [-location IATA] [-tls LIST] [-force]
 host -drop
 
 Write this home's host record (spec section 10): where its server answers,
 signed by this home's publisher key. Flags change the record this home
 keeps (the first needs -addr); with none it is written again as it is. It
 goes on the topic of each zone where a member of this home names it,
-after the member, and bdns keep renews it. -drop stops renewing it.`
+after the member, and bdns keep renews it. -drop stops renewing it.
+
+-tls lists the TLS keys the server may present, at most four: each a
+SHA-256 hash of the key's SubjectPublicKeyInfo in 64 hexadecimal digits,
+or a PEM file (a certificate, a public key or a private key) whose key is
+hashed. At a signed front door a member whose host record lists none is
+not answered, and the renderer writes TLSA 3 1 1 from them. To roll a key,
+list the next one, wait two lifetimes of the record, deploy it, then list
+the new one alone. -tls "" lists none.`
 
 func (c *cli) cmdHost(ctx context.Context, args []string) error {
 	fs := c.flagSet("host", hostSynopsis)
@@ -508,6 +526,7 @@ func (c *cli) cmdHost(ctx context.Context, args []string) error {
 	account := fs.String("account", "", "the account URI at that authority")
 	methods := fs.String("methods", "", "ACME validation methods, comma separated, such as dns-01 (RFC 8657)")
 	location := fs.String("location", "", "an IATA metro code, three letters")
+	tlsKeys := fs.String("tls", "", "TLS keys the server may present: SPKI SHA-256 hashes or PEM files, comma separated, at most 4")
 	drop := fs.Bool("drop", false, "stop renewing the host record")
 	force := fs.Bool("force", false, "write the host record again although it is live, unchanged and not due")
 	rest, err := fs.parse(args)
@@ -575,6 +594,13 @@ func (c *cli) cmdHost(ctx context.Context, args []string) error {
 	}
 	if set["location"] {
 		spec.Location = strings.ToUpper(*location)
+	}
+	if set["tls"] {
+		hashes, err := tlsHashes(splitList(*tlsKeys))
+		if err != nil {
+			return usagef("-tls: %v", err)
+		}
+		spec.TLS = hashes
 	}
 	if len(spec.Addresses) == 0 {
 		return usagef("host needs -addr: the server's addresses")
@@ -866,4 +892,33 @@ func (c *cli) keepMint(ctx context.Context, dir string) ([]*outgoing, []error, e
 		errs = append(errs, err)
 	}
 	return outs, errs, nil
+}
+
+// tlsHashes reads -tls's items: a SPKI SHA-256 hash in hexadecimal, or a
+// PEM file whose key is hashed. The hashes come back distinct, ascending,
+// at most zonerec.MaxTLS.
+func tlsHashes(items []string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, it := range items {
+		h := strings.ToLower(it)
+		if b, err := hex.DecodeString(h); err != nil || len(b) != 32 {
+			pem, rerr := os.ReadFile(it) //nolint:gosec // the operator's own file
+			if rerr != nil {
+				return nil, fmt.Errorf("%q is neither 64 hexadecimal digits nor a readable file", it)
+			}
+			if h, err = present.SPKIHash(pem); err != nil {
+				return nil, fmt.Errorf("%s: %v", it, err)
+			}
+		}
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	if len(out) > zonerec.MaxTLS {
+		return nil, fmt.Errorf("%d keys: a host record lists at most %d", len(out), zonerec.MaxTLS)
+	}
+	sort.Strings(out)
+	return out, nil
 }
