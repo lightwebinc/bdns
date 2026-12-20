@@ -3,6 +3,15 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the configuration.
 
+## Unreleased
+
+### Changed
+
+- Pins borg v0.15.0 (the custody key), bcommon v0.56.1 and bcommon devkit
+  v0.3.0, the versions overlay-engine pins, so a release passes
+  `pin-check` (tracker R170). No quickstart counts group members: no
+  expected output changes.
+
 ## 0.17.0 - 2026-12-19
 
 ### Changed
