@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif">
+  <title id="t">bdns: a zone from its publisher to competing DNS servers</title>
+  <desc id="d">A publisher signs each change of a zone as a new state with the bdns command. Overlay hosts admit the state, and every operator that takes the zone receives it once. Each operator's renderer verifies it and writes zone files for an ordinary DNS server, which answers resolvers on port 53.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#9aa3b5"/>
+    </marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#5b93f5"/>
+    </marker>
+    <style>
+      .box { fill: #14171e; stroke: #4a5366; stroke-width: 1.5; }
+      .node { fill: #0b1426; stroke: #5b93f5; stroke-width: 1.5; }
+      .key { fill: #2f6fde; }
+      .h { font-size: 15px; font-weight: 650; fill: #eef1f7; }
+      .s { font-size: 12.5px; fill: #b4bccb; }
+      .w { font-size: 15px; font-weight: 650; fill: #ffffff; }
+      .wb { font-size: 12px; font-weight: 500; fill: #ffffff; }
+      .lab { font-size: 12px; fill: #b4bccb; }
+      .line { stroke: #9aa3b5; stroke-width: 1.6; fill: none; }
+      .plane { stroke: #5b93f5; stroke-width: 2.4; fill: none; }
+    </style>
+  </defs>
+  <rect width="960" height="400" fill="#000000"/>
+
+  <!-- publisher -->
+  <rect class="box" x="24" y="150" width="150" height="100" rx="12"/>
+  <text class="h" x="40" y="180">Publisher</text>
+  <text class="s" x="40" y="202">bdns: signs each</text>
+  <text class="s" x="40" y="219">change as a new</text>
+  <text class="s" x="40" y="236">state of the zone</text>
+  <path class="line" d="M174 200H210" marker-end="url(#a)"/>
+
+  <!-- hosts -->
+  <rect class="box" x="214" y="150" width="170" height="100" rx="12"/>
+  <text class="h" x="230" y="180">Overlay hosts</text>
+  <text class="s" x="230" y="202">admit each state</text>
+  <text class="s" x="230" y="219">by the same rules,</text>
+  <text class="s" x="230" y="236">answer lookups</text>
+
+  <path class="plane" d="M384 200H426V107H468" marker-end="url(#b)"/>
+  <path class="plane" d="M426 200V303H468" marker-end="url(#b)"/>
+  <text class="lab" x="440" y="196">each change, once, to every</text>
+  <text class="lab" x="440" y="212">operator that takes the zone</text>
+
+  <rect class="node" x="472" y="40" width="300" height="112" rx="14"/>
+  <text class="h" x="488" y="65">DNS operator</text>
+  <rect class="key" x="488" y="76" width="130" height="62" rx="9"/>
+  <text class="w" x="502" y="102">bdns render</text>
+  <text class="wb" x="502" y="121">verifies, renders</text>
+  <rect class="box" x="634" y="76" width="124" height="62" rx="9"/>
+  <text class="h" x="648" y="102">DNS server</text>
+  <text class="s" x="648" y="121">Knot, dnsmasq</text>
+  <path class="line" d="M618 107H630" marker-end="url(#a)"/>
+  <rect class="node" x="472" y="236" width="300" height="112" rx="14"/>
+  <text class="h" x="488" y="261">DNS operator</text>
+  <rect class="key" x="488" y="272" width="130" height="62" rx="9"/>
+  <text class="w" x="502" y="298">bdns render</text>
+  <text class="wb" x="502" y="317">verifies, renders</text>
+  <rect class="box" x="634" y="272" width="124" height="62" rx="9"/>
+  <text class="h" x="648" y="298">DNS server</text>
+  <text class="s" x="648" y="317">Knot, dnsmasq</text>
+  <path class="line" d="M618 303H630" marker-end="url(#a)"/>
+
+  <!-- resolvers -->
+  <circle class="box" cx="890" cy="200" r="48"/>
+  <text class="h" x="890" y="205" text-anchor="middle">Resolvers</text>
+  <path class="line" d="M758 107H890V148" marker-end="url(#a)"/>
+  <path class="line" d="M758 303H890V252" marker-end="url(#a)"/>
+  <text class="lab" x="786" y="97">answers on port 53</text>
+
+  <text class="lab" x="24" y="386">Each renderer verifies every state and every signature before its DNS server answers. The publisher may sign the zone with DNSSEC.</text>
+</svg>

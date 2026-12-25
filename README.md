@@ -18,6 +18,8 @@ zone is a chain of signed records carried by a BSV overlay. Every operator
 that takes the zone receives each change once, renders it for an ordinary DNS
 server, and answers on port 53.
 
+![A publisher signs a zone's changes, overlay hosts carry them, and each operator's bdns renderer verifies them for an ordinary DNS server](docs/figures/zone.svg)
+
 ## What is built
 
 | Piece | What | Where |
