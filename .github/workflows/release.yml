@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: lightwebinc/ci/pin-check@5de03747eaeb8385fde504087a3e78c0e221d2df # v0.8.1
+      - uses: lightwebinc/ci/pin-check@55ab3aeb944123dd61d187a606b0000f6a265c18 # v0.8.3
 
   # bdns is a command somebody installs, so a release carries the binary:
   # four platforms, each a static binary in a tarball beside the licenses.
