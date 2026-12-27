@@ -248,7 +248,7 @@ leg, is refused when the home is opened.
 ### 2.5 Flags
 
 Flags come before arguments. Every command below but `render`, `profile`,
-`probe` and `explain` also takes `-home` (section 2.1), and each takes `-h`. What each command does, and what its arguments
+`probe` and `explain` also takes `-home` (section 2.1; `plan` passes it to the command it wraps), and each takes `-h`. What each command does, and what its arguments
 are, is in [command.md](command.md) section 4; the flag lists there match
 the code.
 
