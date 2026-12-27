@@ -74,7 +74,7 @@ const usage = `bdns <command> [flags]
   probe     compare what a name's servers answer with its profile
   explain   for a URL, the record behind each thing a reader sees
   plan      run a write command as far as its difference; sign nothing
-  key       show, ksk: the home's DNSSEC keys (DNSKEY and DS)
+  key       show, ksk, bundle: the home's DNSSEC keys (DNSKEY and DS), and signatures made ahead
   sign      sign what an origin answers: a signed origin state (DNSSEC)
   roll      zsk, ksk, status: roll a DNSSEC key in three timed steps
   version   print the version

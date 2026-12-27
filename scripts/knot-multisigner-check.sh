@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R134: real Knot DNS 3.6.2, two operators of one child zone, policy bdns-multi.
+# Real Knot DNS 3.6.2, two operators of one child zone, policy bdns-multi.
 # Checks: (1) incremental keeps a DNSKEY loaded from the zone file, across a
 # forced re-sign and a restart; (2) a catalog member moved from group
 # bdns-child to bdns-multi starts keeping it; (3) cross-validation of the

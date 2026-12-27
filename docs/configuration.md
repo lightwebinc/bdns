@@ -115,7 +115,9 @@ zero.
 
 ### 2.1 The home
 
-Every command but `render` works in a home: one directory, mode 0700.
+Every command but `render`, `profile`, `probe` and `explain` works in a
+home: one directory, mode 0700. Those four read a renderer's configuration
+(section 3).
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -133,10 +135,11 @@ A command run on a directory with no `config.json` exits 2:
 | `config.json` | the settings of section 2.2 | `bdns init` |
 | `wallet/identity.json` | the identity key, when the home holds it | `bdns init` |
 | `wallet/wallet.json` | the wallet's coin | `bdns init`, `bdns fund` |
-| `state.json` | the pool, the chains this home writes with their domains, a web host's host record and the records it renews | `bdns fund` and every later command that changes it |
-| `objects/` | each state's leaves object, named by its SHA-256 | a publishing command |
+| `state.json` | the pool, the chains this home writes with their domains, the DNSSEC keys on record and in use, a web host's host record and the records it renews | `bdns fund` and every later command that changes it |
+| `objects/` | each state's leaves object, and each signed origin state's signatures object, named by its SHA-256 | a publishing command, `bdns sign` |
 | `pieces/` | the carriers of the latest two states' leaves pieces, and those `confirm -repiece` made | a publishing command |
 | `records/` | a web host's: the latest carrier of each record it renews | `bdns member`, `host`, `challenge`, `finding` |
+| `withdrawals/` | the notice of each withdrawal, `TXID.json` | `bdns withdraw -yes` |
 | `lock` | held by the process that has the home open | any command |
 | `lease` | the host that uses the home | the first command that opens it, and `-take-lease` |
 
@@ -163,6 +166,7 @@ check refuses, makes every command exit 2 and name the file.
 | `context` | none: the publisher key a wallet gives every home with no context. A new home with `wallet_url` and no `-context` is given a random one, `home-` and 20 hexadecimal digits, unless `init -linked` | set by `init -context`. The publisher key is the wallet's context key for `bdns/zone/<context>` ([command.md](command.md) section 1) | not a label: refused. A `/` in it: refused at `init`, and in a home with no key on record and no coin; a home 0.10.0 made with one keeps opening. Changed, added or taken away after the first command that opened the home: every command exits 1, `the wallet or the home's context changed`; set it back, or in a home that holds nothing use `bdns init -context NAME -repin` ([command.md](command.md) section 1). Set on a home that writes under its identity key: refused |
 | `guard` | none | where the guard key is when `-guard` names none: a key file or a loopback wallet URL, `http://` or `json+http://` as `wallet_url` takes them, never the home's own wallet as a new guard ([command.md](command.md) section 4, guard) | a file that is a symbolic link, is readable by group or others, or does not hold 64 hexadecimal digits: the command exits 2 |
 | `ksk_wallet` | none: `bdns key ksk` names it with `-ksk-wallet` | the KSK source, kept apart from the home: a key file or a loopback wallet URL, as `guard` takes them ([command.md](command.md) section 1, DNSSEC signing keys). Needed only to make, sign with or roll the KSK | a URL that is not loopback: refused. The home's own wallet: `key ksk` exits 2 unless `-hot-ksk` |
+| `signing` | `dnskey_ttl` 3600, `inception_seconds` 3600, `lifetime_seconds` 4838400 (56 days), `refresh_seconds` 3024000 (35 days) | how long the signatures `bdns sign` makes last, and when `bdns keep -sign` makes them again ([command.md](command.md) section 4, sign) | a time over 31622400 seconds (366 days), a `dnskey_ttl` over 2147483647, or `refresh_seconds` not less than `lifetime_seconds`: refused. `0` reads as the default |
 | `lapse_seconds` | `21600` (6 hours) | how long a state this home publishes is believed before it mines. Each new state carries the time it was built plus this | `0` reads as the default. Too short for the state to mine in: hosts and renderers go back to the state before it until they learn that it mined ([limits.md](limits.md) section 3) |
 | `lock_wait_seconds` | `60` | how long a command waits for a home another `bdns` process holds | `0` reads as the default. Past it the command exits 1: `the home is in use by another bdns process` |
 | `pool` | section 2.3 | the pool's depths | section 2.3 |
@@ -243,8 +247,8 @@ leg, is refused when the home is opened.
 
 ### 2.5 Flags
 
-Flags come before arguments. Every command below also takes `-home`
-(section 2.1) and `-h`. What each command does, and what its arguments
+Flags come before arguments. Every command below but `render`, `profile`,
+`probe` and `explain` also takes `-home` (section 2.1; `plan` passes it to the command it wraps), and each takes `-h`. What each command does, and what its arguments
 are, is in [command.md](command.md) section 4; the flag lists there match
 the code.
 
@@ -260,12 +264,18 @@ the code.
 | `fund` | `-txid` | none | take a mined payment to the fund address by its txid |
 | | `-beef` | none | take a payment handed over as BEEF: a file, or `-` for standard input |
 | | `-refuse-unmined` | off | with `-beef`, take a mined payment only |
+| | `-pay` | none | have a BRC-100 wallet on this machine pay this many satoshis to the fund address, and take the payment it hands back |
+| | `-wallet` | `wallet_url` in `config.json` | with `-pay`, the wallet that pays |
 | | `-blocks` | `0` | regtest only, with `settle` `rpc:URL` and `chain` `asset:URL`: blocks to mine to the fund address |
 | | `-from`, `-to` | `0`; `-to` defaults to the tip | regtest only: block heights to take coinbase from |
 | | `-no-split` | off | take the payment and build nothing |
 | | `-wait` | `0`: do not wait | wait this long for the split's block; exit 3 if it has none by then |
 | | `-record-sets`, `-origins`, `-leaves-record-set`, `-leaves-origin`, `-fees`, `-attach`, `-host` | the `pool` block | a depth for this run |
 | `pool` | `-json` | off | print one JSON object |
+| `withdraw` | `-sats` | every free coin, less the fee | pay this many satoshis back to the home's BRC-100 wallet and keep the change |
+| | `-yes` | off | pay; without it the command prints what it would pay and spends nothing |
+| | `-redeliver` | none | hand an earlier withdrawal to the wallet again, by its txid; spends nothing |
+| | `-wallet` | `wallet_url` in `config.json` | the wallet paid; loopback only |
 | `create` | `-domain` | none | the origin's domain, kept in the home only |
 | | `-recovery` | none | a public key, 66 hexadecimal digits; its SHA-256 goes in the origin |
 | | `-linked` | off | in a home that holds a zone already: write this one too, under the same publisher key. Without it the command exits 2 |
@@ -283,6 +293,13 @@ the code.
 | | `-drop` | off | take keys, or with `-org` the organization, off the grant; with neither, remove the member rule |
 | `bind` | `-ttl` | `300` | the binding's TTL in seconds |
 | | `-drop` | off | remove the binding |
+| `cut` | `-origin` | the home's one origin | the origin whose own leaves hold the delegation |
+| | `-wait`, `-guard` | as `set` | as `set` |
+| | `-ds` | none: the delegation is insecure | a DS of the child zone, repeated for more: its data, or a whole DS, CDS, DNSKEY or CDNSKEY record |
+| | `-digest` | `2` | the digest type of a DS made from a DNSKEY: 2 (SHA-256) or 4 (SHA-384) |
+| | `-dnskey` | none: the cut keeps the keys it has | an operator's ZSK, for a child zone signed by several operators, repeated for more; `none` clears the cut's keys |
+| | `-ttl` | `3600` | the TTL of the NS and DS records |
+| | `-drop` | off | remove the delegation, its keys and its glue |
 | `guard set`, `guard drop` | `-zone`, `-origin`, `-wait`, `-guard` | as `set` | no `-scope`: a guard is a chain's |
 | `confirm` | `-zone`, `-origin` | every chain of the home | one chain |
 | | `-wait` | `0` | wait this long for a block |
@@ -296,9 +313,11 @@ the code.
 | `prove` | `-scope` | none | the leaf's scope: an origin |
 | | `-out`, `-state-out` | none | write the proof's bytes, and the state token's BEEF, to files |
 | | `-verify`, `-state` | none | check a kept proof against a kept state; needs no home |
+| | `-no-leaves` | off | do not read the state's leaves to apply the checks: the proof alone |
 | `host` | `-addr` | none; required the first time | the server's addresses, comma separated |
 | | `-port` | `443` | the HTTPS port |
 | | `-alpn`, `-ca`, `-account`, `-methods`, `-location` | none | ALPN protocols, the certificate authority's CAA domain, the account URI there, ACME validation methods, an IATA metro code |
+| | `-tls` | none | the TLS keys the server may present, at most 4, comma separated: each the SHA-256 of a key's SubjectPublicKeyInfo in 64 hexadecimal digits, or a PEM file whose key is hashed. `""` lists none |
 | | `-force` | off | write the record again although it is live, unchanged and not due |
 | | `-drop` | off | stop renewing the host record |
 | `member` | `-host` | this home's publisher key | another host's key |
@@ -306,10 +325,42 @@ the code.
 | `challenge` | `-force`, `-drop` | off | as `host` |
 | `keep` | `-interval` | `30s` | the time between passes |
 | | `-once` | off | run one pass and exit; exit 7 when a host did not take a record |
+| | `-sign` | off | sign the home's signed origins again when their record set moves on or their signatures are due |
+| `key show` | `-zone` | the home's context | the zone's apex |
+| | `-zsk` | `1` | the ZSK's generation |
+| | `-ttl` | `3600` | the TTL the records are printed with |
+| `key ksk` | `-zone`, `-ttl` | as `key show` | as `key show` |
+| | `-generation` | `1` | the KSK's generation; a roll takes the next |
+| | `-ksk-wallet` | `ksk_wallet` in `config.json` | the KSK source: a key file or a wallet URL |
+| | `-hot-ksk` | off | take the KSK from the home's own wallet: for a lab or a test |
+| `key bundle` | `-origin` | every signed origin of the home | one origin |
+| | `-ksk-wallet` | `ksk_wallet` in `config.json` | the KSK source |
+| | `-span` | `2160h` (90 days) | how long the bundle serves |
+| `sign` | `-origin` | the home's one origin | the origin to sign |
+| | `-domain` | the domain the home keeps | the origin's domain, when the home keeps none for it |
+| | `-wait` | `0` | wait this long for the origin's latest state to mine |
+| | `-ksk-wallet` | `ksk_wallet` in `config.json` | the KSK source |
+| | `-ksk` | off | have the KSK sign the DNSKEY set even when its signature is not due |
+| | `-mname`, `-rname`, `-soa-ttl`, `-refresh`, `-retry`, `-expire`, `-minimum` | the latest signed state's, else the renderer's defaults (section 3.2) | the SOA's fields |
+| `roll zsk`, `roll ksk` | `-propagation` | `1h` | how long a signed state takes to reach every server, beyond the TTLs |
+| | `-ksk-wallet` | `ksk_wallet` in `config.json` | the KSK source |
+| | `-wait` | `0` | wait this long for each origin's latest state to mine |
+| `roll ksk` | `-generation` | the next KSK on record | the KSK rolled in |
+| | `-ds-ttl` | `24h` | the DS TTL at the parent |
 | `render` | `-config` | none; required | the renderer's configuration file (section 3) |
 | | `-once` | off | render every zone once and exit 1 when a zone was not rendered |
+| `profile`, `probe`, `explain` | `-config` | none; required | a renderer's configuration file (section 3); back ends are not needed |
+| | `-json` | off | print the machine form |
+| `profile`, `probe` | `-path` | `/` and `/manifest.json` | a path whose answer the profile holds, repeated for more, at most 16 |
+| `probe` | `-ns` | the zone's apex NS names with their glue | a nameserver to ask, `host:port`, repeated for more |
+| | `-port` | `443` | the HTTPS port |
+| | `-roots` | the system's | a PEM file of authorities for a server whose key is not pinned |
+| | `-allow-private` | off | probe addresses that are not global unicast (loopback, private, link-local) |
+| `plan` | `-config` | none | a renderer's configuration, whose checker is asked for the checks across services; without it those checks are not made |
+| | `-json` | off | print the machine form |
 
-`guard new FILE` and `finding ZONE NAME HOST` take no flag of their own.
+`guard new FILE`, `finding ZONE NAME HOST` and `roll status` take no flag
+of their own.
 A duration is written as Go writes one: `30s`, `10m`, `2h`.
 
 Exit codes are in [command.md](command.md) section 2.
@@ -340,6 +391,7 @@ table adds the bounds and what a wrong value does.
 | `workers` | `8` | 1 to 256 | outside: refused |
 | `zone_timeout_seconds` | `30` | 1 to 3600 | outside: refused. Too low for a slow host: the zone is `unreachable` for the pass |
 | `members` | section 3.3 | | |
+| `watch` | section 3.4a | | |
 
 `0` for `poll_ms`, `workers`, `zone_timeout_seconds` and
 `engine.ask_ttl_seconds` reads as the default.
@@ -472,6 +524,9 @@ for a network.
 | | `-height` | `700` | the height of the tip before anything is mined |
 | | `-journal` | none | a file every accepted RPC call is appended to, and replayed from at start |
 | | `-version` | | print the version and exit |
+| `devchain fund` | `-wallet` | none; required | pay a BRC-100 wallet coin of a running `devchain`: `http://127.0.0.1:3301` (the wallet wire) or `json+http://127.0.0.1:3321` (a desktop wallet's JSON interface). Nothing it pays is money |
+| | `-chain` | `http://127.0.0.1:8080` | the `devchain`'s base URL |
+| | `-sats` | `100000000` | satoshis to pay the wallet |
 | `devhost` | `-headers` | none; required | the header source, in the forms of `headers` in section 2.2 |
 | | `-listen` | `127.0.0.1:8481` | the address to serve on |
 | | `-network` | `regtest` | `main`, `test` or `regtest`: the header source's network, and the activation heights an unmined token's scripts run under, as `BDNS_NETWORK` |

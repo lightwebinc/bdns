@@ -11,9 +11,10 @@ bdns <command> [flags] [arguments]
 
 Every command takes `-home DIR` (default `$BDNS_HOME`, else `~/.bdns`),
 `-take-lease` and `-host-id ID` (default `$BDNS_HOST_ID`; the home's lease,
-section 1) and `-h` for its own flags. Flags come before arguments. The one exception is
-`bdns render`, the renderer, which takes a configuration file and no home:
-[render.md](render.md). `bdns version` prints the version.
+section 1) and `-h` for its own flags. Flags come before arguments. The
+exceptions take a renderer's configuration file and no home: `bdns render`,
+the renderer ([render.md](render.md)), and `bdns profile`, `probe` and
+`explain` (section 4). `bdns version` prints the version.
 
 ## 1. The home
 
@@ -30,6 +31,7 @@ take no lock. A command that finds the home held waits for it, up to
 | `objects/` | each state's leaves object, and each signed origin state's signatures object, named by its SHA-256 |
 | `pieces/` | the carriers of the latest two states' leaves pieces |
 | `records/` | a web host's: the latest carrier of each record it renews |
+| `withdrawals/` | the notice of each withdrawal, `TXID.json` (section 4, withdraw) |
 | `lock` | held by the process that has the home open |
 | `lease` | the host that uses the home ([below](#one-host-at-a-time)) |
 
@@ -81,6 +83,7 @@ An unknown key is refused.
 | `guard` | where the guard key is when `-guard` names none: a key file or a wallet URL, `http://` or `json+http://` (section 4, guard). Kept here, the guard is on the home's machine: it then guards against a theft of the wallet alone | none |
 | `headers` | the header source that proofs are checked against | `woc:<network>` |
 | `hosts` | the overlay hosts: every state is submitted to each, and a read asks the first that answers. A host a read asks must answer the lookup service `ls_bdns` (an overlay engine): an overlay-bridge facade takes submissions and answers `/lookup` with 404, so a home whose only host is a facade cannot read; name an engine too, or read with `-host` | none |
+| `ksk_wallet` | the KSK source, kept apart from the home: a key file or a wallet URL, as `guard` takes them (DNSSEC signing keys, below) | none: `-ksk-wallet` names it |
 | `lapse_seconds` | how long a state is believed before it mines (spec section 5, `lapse`) | 21600 |
 | `lock_wait_seconds` | how long a command waits for the home while another bdns process holds it | 60 |
 | `network` | `main`, `test` or `regtest` | set by `init` |

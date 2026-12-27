@@ -87,6 +87,7 @@ One JSON file. An unknown key is refused.
 | `refuse_file` | no | none | the refusal list (section 7) |
 | `listen` | no | none | an address for `/metrics` and `/health` (section 9). Loopback or a private address |
 | `members` | no | none | how names with a member rule are answered (section 5) |
+| `watch` | no | none | the certificate watcher (section 5.7) |
 | `poll_ms` | no | 2000 | how often each zone's chains are read again, at least 100 |
 | `workers` | no | 8 | how many zones are read and judged at once, 1 to 256 |
 | `zone_timeout_seconds` | no | 30 | the bound on reading one zone's chains in one pass. A host or a zone that is slow holds no other zone back longer; the zone is `unreachable` for that pass |

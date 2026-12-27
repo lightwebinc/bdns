@@ -239,7 +239,7 @@ func headersLine(h map[string]string, location string) string {
 	return strings.Join(out, "; ")
 }
 
-const probeSynopsis = `probe -config FILE [-ns HOST:PORT]... [-port N] [-roots FILE] [-path P]... [-json] NAME
+const probeSynopsis = `probe -config FILE [-ns HOST:PORT]... [-port N] [-roots FILE] [-allow-private] [-path P]... [-json] NAME
 
 Compute NAME's profile, then observe: ask each nameserver (-ns, default
 the zone's NS names and their glue) for every record set, connect to each
