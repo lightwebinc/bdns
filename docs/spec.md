@@ -1,6 +1,6 @@
 # bdns record specification
 
-Status: draft for versions 1 to 3. Nothing here is frozen yet: everything
+Status: draft for versions 1 to 4. Nothing here is frozen yet: everything
 here freezes when the first token is minted on a chain that is kept.
 
 This file states the records, their encodings, the root a state commits to

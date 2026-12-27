@@ -28,7 +28,8 @@ server, and answers on port 53.
 | overlay module | admits a zone's records on a host and answers lookups (`tm_bdns_<z>`, `ls_bdns`) | `module/` |
 | `bdns` | a publisher's command: create a zone, change its records, read them back verified | `cmd/bdns/`, [docs/command.md](docs/command.md) |
 | DNSSEC | the publisher signs: `bdns sign` publishes a signed origin state, `bdns keep -sign` keeps it signed, `bdns roll` rolls the keys, `bdns cut` delegates a child zone. ECDSA P-384 keys, the ZSK from the home's wallet, the KSK from a source kept apart | `internal/dnskey/`, `internal/zonesign/`, [docs/command.md](docs/command.md) sections 1 and 4 |
-| `bdns render` | the renderer: follows zones on an overlay host, verifies each state and each signature, and writes Knot DNS zone files with a catalog zone, child zones its server signs, and dnsmasq hosts files | `internal/render/`, [docs/render.md](docs/render.md) |
+| `bdns render` | the renderer: follows zones on an overlay host, verifies each state and each signature, and writes Knot DNS zone files with a catalog zone, child zones its server signs, and dnsmasq hosts files. With a `watch` block it also follows Certificate Transparency logs and reports each certificate logged for a granted name that its members' host records do not allow | `internal/render/`, `internal/watch/`, [docs/render.md](docs/render.md) |
+| the profile | what a reader should observe at a name, computed from the records: `bdns profile` prints it, `bdns probe` compares the name's servers with it, `bdns explain` names the record behind each part, and `bdns plan` shows what a write would change before it is signed | `internal/profile/`, [docs/profile.md](docs/profile.md) |
 
 A follower of another kind reads the stream `bdns follow` prints:
 [docs/follow.md](docs/follow.md).
@@ -78,6 +79,7 @@ $ make docker-build   # the image, built locally
 | Publish a zone, change its records and read them back | [docs/command.md](docs/command.md) |
 | Serve a site behind a publisher's name | [docs/command.md](docs/command.md) section 5 |
 | Run the renderer beside a DNS server | [docs/render.md](docs/render.md) |
+| Check what a name should answer, and what its servers do answer | [docs/profile.md](docs/profile.md) |
 | Follow a zone's changes from another program | [docs/follow.md](docs/follow.md) |
 | Look up a setting, its default and what a wrong value does | [docs/configuration.md](docs/configuration.md) |
 | See every bound, every refusal label and what is not built | [docs/limits.md](docs/limits.md) |

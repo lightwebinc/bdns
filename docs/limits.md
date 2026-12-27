@@ -91,6 +91,7 @@ state past serial 4,294,967,295.
 | the certificate authority's domain | 253 bytes |
 | the account URI | 512 bytes; none without a certificate authority |
 | the location | three upper-case letters |
+| a host record's TLS key hashes | 0 to 4, each a SHA-256 of 32 bytes, distinct |
 | keys one grant lists | 1 to 64; 0 to 64 when the grant names an organization |
 | organizations one grant names | 1 |
 | the permission a grant asks of an organization, `bdns/write/<domain>/<name>` | the resource part at most 192 bytes; a longer name admits no writer through the organization |
@@ -260,7 +261,7 @@ clock, or what else the topic holds.
 | `signed` | a signed origin state's keys 19 to 22 are malformed (a DNSKEY not 100 bytes of flags 256 or 257, protocol 3, algorithm 14; none with flags 257), not present together, or disagree with the `signed` extension (spec section 6.1) |
 | `member`, `finding`, `challenge` | the body of an attached record is not of its form |
 | `soa`, `set`, `nsec`, `rrsig`, `key-tag` | a signatures object is not of its form (spec section 6.1): its SOA, a signed set, an NSEC record, an RRSIG (algorithm 14, the set's type, a 96-byte signature), or a key tag that names no key of the state. The codec's labels: a host does not read the object in this version |
-| `address`, `protocol`, `ca`, `account`, `methods`, `location` | a field of a host record breaks its rule (section 2.3) |
+| `address`, `protocol`, `ca`, `account`, `methods`, `location`, `tls` | a field of a host record breaks its rule (section 2.3) |
 
 The command holds every record to the same codec before it signs, so a
 record written by `bdns` does not meet these at a host.
